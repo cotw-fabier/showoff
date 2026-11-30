@@ -1,0 +1,36 @@
+# Pinned Flutter SDK checkout (tool/flutter creates it)
+.toolchain/
+
+# Dart and Flutter
+.dart_tool/
+**/.dart_tool/
+build/
+**/build/
+pubspec_overrides.yaml
+*.iml
+.flutter-plugins-dependencies
+
+# Rust (this machine may also use a shared target dir outside the repo)
+target/
+**/target/
+
+# Swift
+.build/
+**/.build/
+
+# Spike output media
+spikes/**/out/
+
+# Xcode
+**/xcuserdata/
+**/DerivedData/
+**/macos/Flutter/ephemeral/
+
+# Agents and editors
+.claude/
+.cursor/
+.vscode/
+.idea/
+.worktrees/
+
+.DS_Store

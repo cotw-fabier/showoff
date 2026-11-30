@@ -1,0 +1,10 @@
+ShowOff
+Copyright (c) 2026 ShowOff contributors
+Licensed under MIT OR Apache-2.0.
+
+Third-party code under licences that ask for a notice is listed here as it is
+added.
+
+MPL-2.0 dependencies, linked unmodified (source at the linked location):
+  symphonia 0.5.5 and 0.6.1 and their symphonia-* crates, through FilmCraft
+  (filmcraft-codecs, craft-audio). https://github.com/pdeljanov/Symphonia

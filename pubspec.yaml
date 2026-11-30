@@ -1,0 +1,11 @@
+name: showoff_workspace
+publish_to: none
+
+environment:
+  sdk: ^3.12.0
+
+workspace:
+  - packages/showoff_core_api
+  - packages/showoff_core_fake
+  - packages/showoff_core
+  - showoff_flutter

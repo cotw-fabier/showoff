@@ -1,0 +1,22 @@
+#!/bin/sh
+# Runs the Flutter SDK this repo is pinned to (tool/flutter.version, a
+# master-channel commit; see docs/spec/SPEC.md section 4.3). The checkout
+# lives in .toolchain/flutter and is created on first use. It never touches a
+# Flutter install on PATH. Invoke as tool/flutter or, for Dart, tool/dart.
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd)
+want=$(tr -d '[:space:]' < "$root/tool/flutter.version")
+sdk="$root/.toolchain/flutter"
+if [ ! -d "$sdk/.git" ]; then
+  echo "tool/flutter: cloning Flutter into .toolchain/flutter (about 2 GB, once)" >&2
+  mkdir -p "$root/.toolchain"
+  git clone --filter=blob:none --no-checkout https://github.com/flutter/flutter.git "$sdk" >&2
+fi
+have=$(git -C "$sdk" rev-parse HEAD 2>/dev/null || echo none)
+if [ "$have" != "$want" ]; then
+  echo "tool/flutter: moving the SDK to $want" >&2
+  git -C "$sdk" fetch --filter=blob:none origin "$want" >&2 || git -C "$sdk" fetch origin >&2
+  git -C "$sdk" checkout --detach "$want" >&2
+  "$sdk/bin/flutter" config --enable-windowing >&2
+fi
+exec "$sdk/bin/$(basename "$0")" "$@"
