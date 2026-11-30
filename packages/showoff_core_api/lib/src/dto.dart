@@ -1,0 +1,1153 @@
+import 'annot.dart';
+
+/// The ABI version this package speaks. Matches `showoff_types::ABI_VERSION`.
+const int showoffAbiVersion = 3;
+
+/// Why a core call failed. Mirrors `showoff_types::ErrorCode`.
+enum CoreErrorCode {
+  /// The op code is not in the table.
+  unknownOp('unknown_op'),
+
+  /// The payload did not decode, or a field was out of range.
+  invalidArgument('invalid_argument'),
+
+  /// Not available on this platform or in this host process.
+  unsupported('unsupported'),
+
+  /// The thing named already exists.
+  alreadyExists('already_exists'),
+
+  /// The thing named does not exist.
+  notFound('not_found'),
+
+  /// The operating system refused.
+  platform('platform'),
+
+  /// A privacy permission is missing. The message names it.
+  permissionDenied('permission_denied'),
+
+  /// The user or a newer request cancelled the operation.
+  cancelled('cancelled'),
+
+  /// Reading or writing a file failed.
+  io('io'),
+
+  /// The editing engine failed. The message says where.
+  engine('engine'),
+
+  /// A bug in the core.
+  internal('internal');
+
+  const CoreErrorCode(this.wire);
+
+  /// The name used on the wire.
+  final String wire;
+
+  /// The code for a wire name; [internal] for one this version does not know.
+  static CoreErrorCode fromWire(String wire) => values.firstWhere(
+    (code) => code.wire == wire,
+    orElse: () => CoreErrorCode.internal,
+  );
+}
+
+/// A failed core call.
+class CoreException implements Exception {
+  /// Creates the exception.
+  const CoreException(this.code, this.message);
+
+  /// Machine-readable reason.
+  final CoreErrorCode code;
+
+  /// Detail for logs. Not user-facing copy.
+  final String message;
+
+  @override
+  String toString() => 'CoreException(${code.wire}): $message';
+}
+
+typedef _Json = Map<String, Object?>;
+
+_Json _map(Object? value) => (value! as Map).cast<String, Object?>();
+
+double _f64(Object? value) => (value! as num).toDouble();
+
+/// Reply to `core.ping`.
+class PingReply {
+  /// Creates the reply.
+  const PingReply({required this.version, required this.abi});
+
+  /// Decodes the wire form.
+  factory PingReply.fromJson(Map<String, Object?> json) =>
+      PingReply(version: json['version']! as String, abi: json['abi']! as int);
+
+  /// The core's version.
+  final String version;
+
+  /// The core's ABI version.
+  final int abi;
+}
+
+/// Reply to `core.info`.
+class CoreInfo {
+  /// Creates the reply.
+  const CoreInfo({
+    required this.version,
+    required this.abi,
+    required this.dataDir,
+    required this.libraryDir,
+  });
+
+  /// Decodes the wire form.
+  factory CoreInfo.fromJson(Map<String, Object?> json) => CoreInfo(
+    version: json['version']! as String,
+    abi: json['abi']! as int,
+    dataDir: json['data_dir']! as String,
+    libraryDir: json['library_dir']! as String,
+  );
+
+  /// The core's version.
+  final String version;
+
+  /// The core's ABI version.
+  final int abi;
+
+  /// The data root everything is stored under.
+  final String dataDir;
+
+  /// Where capture bundles live.
+  final String libraryDir;
+}
+
+/// A global shortcut.
+class HotkeyBinding {
+  /// Creates the binding.
+  const HotkeyBinding({required this.id, required this.accelerator});
+
+  /// The caller's name for the action, for example `capture.overlay`.
+  final String id;
+
+  /// The key combination, for example `cmd+shift+2`.
+  final String accelerator;
+
+  /// The wire form.
+  Map<String, Object?> toJson() => {'id': id, 'accelerator': accelerator};
+}
+
+/// A rectangle in points. Named so it does not collide with `dart:ui`.
+class CoreRect {
+  /// Creates the rectangle.
+  const CoreRect({
+    required this.x,
+    required this.y,
+    required this.w,
+    required this.h,
+  });
+
+  /// Decodes the wire form.
+  factory CoreRect.fromJson(Map<String, Object?> json) => CoreRect(
+    x: _f64(json['x']),
+    y: _f64(json['y']),
+    w: _f64(json['w']),
+    h: _f64(json['h']),
+  );
+
+  /// Left edge.
+  final double x;
+
+  /// Top edge.
+  final double y;
+
+  /// Width.
+  final double w;
+
+  /// Height.
+  final double h;
+
+  /// The wire form.
+  Map<String, Object?> toJson() => {'x': x, 'y': y, 'w': w, 'h': h};
+
+  @override
+  bool operator ==(Object other) =>
+      other is CoreRect &&
+      other.x == x &&
+      other.y == y &&
+      other.w == w &&
+      other.h == h;
+
+  @override
+  int get hashCode => Object.hash(x, y, w, h);
+
+  @override
+  String toString() => 'CoreRect($x, $y, $w, $h)';
+}
+
+/// A display that can be captured.
+class CaptureDisplay {
+  /// Creates the display.
+  const CaptureDisplay({
+    required this.id,
+    required this.name,
+    required this.frame,
+    required this.scale,
+    required this.main,
+  });
+
+  /// Decodes the wire form.
+  factory CaptureDisplay.fromJson(Map<String, Object?> json) => CaptureDisplay(
+    id: json['id']! as int,
+    name: json['name']! as String,
+    frame: CoreRect.fromJson(_map(json['frame'])),
+    scale: _f64(json['scale']),
+    main: json['main']! as bool,
+  );
+
+  /// The CoreGraphics display id.
+  final int id;
+
+  /// The display's name.
+  final String name;
+
+  /// Its frame in global points (origin top-left of the main display).
+  final CoreRect frame;
+
+  /// Pixels per point.
+  final double scale;
+
+  /// Whether this is the main display.
+  final bool main;
+}
+
+/// An on-screen window that can be captured.
+class CaptureWindow {
+  /// Creates the window.
+  const CaptureWindow({
+    required this.id,
+    required this.title,
+    required this.app,
+    required this.bundleId,
+    required this.pid,
+    required this.frame,
+    required this.layer,
+    required this.z,
+    required this.display,
+  });
+
+  /// Decodes the wire form.
+  factory CaptureWindow.fromJson(Map<String, Object?> json) => CaptureWindow(
+    id: json['id']! as int,
+    title: json['title']! as String,
+    app: json['app']! as String,
+    bundleId: json['bundle_id']! as String,
+    pid: json['pid']! as int,
+    frame: CoreRect.fromJson(_map(json['frame'])),
+    layer: json['layer']! as int,
+    z: json['z']! as int,
+    display: json['display']! as int,
+  );
+
+  /// The CoreGraphics window id.
+  final int id;
+
+  /// The window's title.
+  final String title;
+
+  /// The owning app's name.
+  final String app;
+
+  /// The owning app's bundle id.
+  final String bundleId;
+
+  /// The owning process.
+  final int pid;
+
+  /// Its frame in global points.
+  final CoreRect frame;
+
+  /// The window layer; 0 is a normal window.
+  final int layer;
+
+  /// Stacking order; 0 is frontmost.
+  final int z;
+
+  /// The display most of the window is on.
+  final int display;
+}
+
+/// Reply to `capture.content`.
+class CaptureContent {
+  /// Creates the reply.
+  const CaptureContent({required this.displays, required this.windows});
+
+  /// Decodes the wire form.
+  factory CaptureContent.fromJson(Map<String, Object?> json) => CaptureContent(
+    displays: [
+      for (final d in json['displays']! as List)
+        CaptureDisplay.fromJson(_map(d)),
+    ],
+    windows: [
+      for (final w in json['windows']! as List) CaptureWindow.fromJson(_map(w)),
+    ],
+  );
+
+  /// The displays.
+  final List<CaptureDisplay> displays;
+
+  /// The windows, front to back.
+  final List<CaptureWindow> windows;
+}
+
+/// What to capture.
+sealed class CaptureTarget {
+  const CaptureTarget();
+
+  /// A whole display.
+  const factory CaptureTarget.display(int display) = DisplayTarget;
+
+  /// A rectangle of a display, in display-local points.
+  const factory CaptureTarget.region(int display, CoreRect rect) = RegionTarget;
+
+  /// One window.
+  const factory CaptureTarget.window(int window) = WindowTarget;
+
+  /// The region captured last time.
+  const factory CaptureTarget.lastRegion() = LastRegionTarget;
+
+  /// The wire form.
+  Map<String, Object?> toJson();
+}
+
+/// A whole display.
+final class DisplayTarget extends CaptureTarget {
+  /// Creates the target.
+  const DisplayTarget(this.display);
+
+  /// The display id.
+  final int display;
+
+  @override
+  Map<String, Object?> toJson() => {'kind': 'display', 'display': display};
+}
+
+/// A rectangle of a display.
+final class RegionTarget extends CaptureTarget {
+  /// Creates the target.
+  const RegionTarget(this.display, this.rect);
+
+  /// The display id.
+  final int display;
+
+  /// The rectangle in display-local points.
+  final CoreRect rect;
+
+  @override
+  Map<String, Object?> toJson() => {
+    'kind': 'region',
+    'display': display,
+    'rect': rect.toJson(),
+  };
+}
+
+/// One window.
+final class WindowTarget extends CaptureTarget {
+  /// Creates the target.
+  const WindowTarget(this.window);
+
+  /// The window id.
+  final int window;
+
+  @override
+  Map<String, Object?> toJson() => {'kind': 'window', 'window': window};
+}
+
+/// The region captured last time.
+final class LastRegionTarget extends CaptureTarget {
+  /// Creates the target.
+  const LastRegionTarget();
+
+  @override
+  Map<String, Object?> toJson() => {'kind': 'last_region'};
+}
+
+/// What a library item is.
+enum CaptureKind {
+  /// A screenshot.
+  still,
+
+  /// A recording.
+  video;
+
+  /// The value for a wire name; [still] for one this version does not know.
+  static CaptureKind fromWire(String wire) => wire == 'video' ? video : still;
+}
+
+/// Where a capture came from.
+class CaptureSource {
+  /// Creates the source.
+  const CaptureSource({
+    required this.kind,
+    this.app,
+    this.windowTitle,
+    this.display,
+  });
+
+  /// Decodes the wire form.
+  factory CaptureSource.fromJson(Map<String, Object?> json) => CaptureSource(
+    kind: json['kind']! as String,
+    app: json['app'] as String?,
+    windowTitle: json['window_title'] as String?,
+    display: json['display'] as int?,
+  );
+
+  /// `display`, `region` or `window`.
+  final String kind;
+
+  /// The app, for a window capture.
+  final String? app;
+
+  /// The window title, for a window capture.
+  final String? windowTitle;
+
+  /// The display id, when known.
+  final int? display;
+
+  /// The wire form.
+  Map<String, Object?> toJson() => {
+    'kind': kind,
+    'app': ?app,
+    'window_title': ?windowTitle,
+    'display': ?display,
+  };
+}
+
+/// One capture in the library.
+class CaptureItem {
+  /// Creates the item.
+  const CaptureItem({
+    required this.id,
+    required this.kind,
+    required this.created,
+    required this.widthPx,
+    required this.heightPx,
+    required this.scale,
+    required this.title,
+    required this.source,
+    required this.bundlePath,
+    required this.mediaPath,
+    String? sourcePath,
+    required this.thumbPath,
+    required this.edited,
+    required this.bytes,
+  }) : sourcePath = sourcePath ?? mediaPath;
+
+  /// Decodes the wire form.
+  factory CaptureItem.fromJson(Map<String, Object?> json) => CaptureItem(
+    id: json['id']! as String,
+    kind: CaptureKind.fromWire(json['kind']! as String),
+    created: DateTime.fromMillisecondsSinceEpoch(
+      json['created_unix_ms']! as int,
+    ),
+    widthPx: json['width_px']! as int,
+    heightPx: json['height_px']! as int,
+    scale: _f64(json['scale']),
+    title: json['title']! as String,
+    source: CaptureSource.fromJson(_map(json['source'])),
+    bundlePath: json['bundle_path']! as String,
+    mediaPath: json['media_path']! as String,
+    sourcePath: json['source_path'] as String?,
+    thumbPath: json['thumb_path']! as String,
+    edited: json['edited']! as bool,
+    bytes: json['bytes']! as int,
+  );
+
+  /// The item's id.
+  final String id;
+
+  /// Still or video.
+  final CaptureKind kind;
+
+  /// When it was captured.
+  final DateTime created;
+
+  /// Width in pixels.
+  final int widthPx;
+
+  /// Height in pixels.
+  final int heightPx;
+
+  /// Pixels per point at capture time.
+  final double scale;
+
+  /// The display title.
+  final String title;
+
+  /// Where it came from.
+  final CaptureSource source;
+
+  /// The `.showoff` bundle on disk.
+  final String bundlePath;
+
+  /// The media to show: the edited image once there is one, otherwise the
+  /// capture itself.
+  final String mediaPath;
+
+  /// The capture as taken, never changed by editing. The same as
+  /// [mediaPath] for an unedited capture (and from a core that does not
+  /// send it).
+  final String sourcePath;
+
+  /// A small image for grids. Shown from the file; pixels never cross FFI.
+  final String thumbPath;
+
+  /// Whether the capture has edits.
+  final bool edited;
+
+  /// Size on disk.
+  final int bytes;
+
+  /// The wire form.
+  Map<String, Object?> toJson() => {
+    'id': id,
+    'kind': kind.name,
+    'created_unix_ms': created.millisecondsSinceEpoch,
+    'width_px': widthPx,
+    'height_px': heightPx,
+    'scale': scale,
+    'title': title,
+    'source': source.toJson(),
+    'bundle_path': bundlePath,
+    'media_path': mediaPath,
+    'source_path': sourcePath,
+    'thumb_path': thumbPath,
+    'edited': edited,
+    'bytes': bytes,
+  };
+}
+
+/// The file format of a still.
+enum StillFormat {
+  /// PNG.
+  png,
+
+  /// JPEG.
+  jpeg,
+
+  /// WebP.
+  webp;
+
+  /// The value for a wire name; [png] for one this version does not know.
+  static StillFormat fromWire(String wire) =>
+      values.firstWhere((f) => f.name == wire, orElse: () => png);
+}
+
+/// The last region captured, for "capture last region again".
+class LastRegion {
+  /// Creates the value.
+  const LastRegion({required this.display, required this.rect});
+
+  /// Decodes the wire form.
+  factory LastRegion.fromJson(Map<String, Object?> json) => LastRegion(
+    display: json['display']! as int,
+    rect: CoreRect.fromJson(_map(json['rect'])),
+  );
+
+  /// The display id.
+  final int display;
+
+  /// The rectangle in display-local points.
+  final CoreRect rect;
+}
+
+/// The user's settings.
+class Settings {
+  /// Creates the settings.
+  const Settings({
+    required this.primaryShortcut,
+    required this.copyAfterCapture,
+    required this.saveAfterCapture,
+    required this.showThumbnail,
+    required this.stillFormat,
+    required this.jpegQuality,
+    required this.exportDir,
+    required this.libraryDir,
+    required this.retentionDays,
+    this.lastRegion,
+  });
+
+  /// Decodes the wire form.
+  factory Settings.fromJson(Map<String, Object?> json) => Settings(
+    primaryShortcut: json['primary_shortcut']! as String,
+    copyAfterCapture: json['copy_after_capture']! as bool,
+    saveAfterCapture: json['save_after_capture']! as bool,
+    showThumbnail: json['show_thumbnail']! as bool,
+    stillFormat: StillFormat.fromWire(json['still_format']! as String),
+    jpegQuality: json['jpeg_quality']! as int,
+    exportDir: json['export_dir']! as String,
+    libraryDir: json['library_dir']! as String,
+    retentionDays: json['retention_days'] as int?,
+    lastRegion: json['last_region'] == null
+        ? null
+        : LastRegion.fromJson(_map(json['last_region'])),
+  );
+
+  /// The global capture shortcut, for example `cmd+shift+2`.
+  final String primaryShortcut;
+
+  /// Copy every capture to the clipboard.
+  final bool copyAfterCapture;
+
+  /// Save every capture as a file in [exportDir].
+  final bool saveAfterCapture;
+
+  /// Show the corner thumbnail after a capture.
+  final bool showThumbnail;
+
+  /// The format of saved stills.
+  final StillFormat stillFormat;
+
+  /// JPEG quality, 1 to 100.
+  final int jpegQuality;
+
+  /// Where exports are saved.
+  final String exportDir;
+
+  /// Where the library lives.
+  final String libraryDir;
+
+  /// Prune unedited captures after this many days; null keeps them forever.
+  final int? retentionDays;
+
+  /// The last region captured, if any.
+  final LastRegion? lastRegion;
+}
+
+/// A partial [Settings]: the fields given replace, the rest stay.
+class SettingsPatch {
+  /// Creates the patch.
+  const SettingsPatch({
+    this.primaryShortcut,
+    this.copyAfterCapture,
+    this.saveAfterCapture,
+    this.showThumbnail,
+    this.stillFormat,
+    this.jpegQuality,
+    this.exportDir,
+    this.libraryDir,
+    this.retentionDays,
+    this.keepForever = false,
+  });
+
+  /// See [Settings.primaryShortcut].
+  final String? primaryShortcut;
+
+  /// See [Settings.copyAfterCapture].
+  final bool? copyAfterCapture;
+
+  /// See [Settings.saveAfterCapture].
+  final bool? saveAfterCapture;
+
+  /// See [Settings.showThumbnail].
+  final bool? showThumbnail;
+
+  /// See [Settings.stillFormat].
+  final StillFormat? stillFormat;
+
+  /// See [Settings.jpegQuality].
+  final int? jpegQuality;
+
+  /// See [Settings.exportDir].
+  final String? exportDir;
+
+  /// See [Settings.libraryDir].
+  final String? libraryDir;
+
+  /// A new retention period in days. To keep captures forever set
+  /// [keepForever] instead: null here means "leave as is".
+  final int? retentionDays;
+
+  /// Sets retention to "keep forever" (`retention_days: null` on the wire).
+  final bool keepForever;
+
+  /// The wire form: only the keys that change.
+  Map<String, Object?> toJson() => {
+    'primary_shortcut': ?primaryShortcut,
+    'copy_after_capture': ?copyAfterCapture,
+    'save_after_capture': ?saveAfterCapture,
+    'show_thumbnail': ?showThumbnail,
+    'still_format': ?stillFormat?.name,
+    'jpeg_quality': ?jpegQuality,
+    'export_dir': ?exportDir,
+    'library_dir': ?libraryDir,
+    if (keepForever)
+      'retention_days': null
+    else
+      'retention_days': ?retentionDays,
+  };
+}
+
+/// The state of a privacy permission.
+enum Permission {
+  /// Granted.
+  granted,
+
+  /// Refused; the user must change it in System Settings.
+  denied,
+
+  /// Not asked yet, or cannot be told.
+  unknown;
+
+  /// The value for a wire name; [unknown] for one this version does not know.
+  static Permission fromWire(String wire) =>
+      values.firstWhere((p) => p.name == wire, orElse: () => unknown);
+}
+
+/// A permission that can be requested.
+enum PermissionKind {
+  /// Screen Recording.
+  screenRecording('screen_recording');
+
+  const PermissionKind(this.wire);
+
+  /// The name used on the wire.
+  final String wire;
+}
+
+/// Reply to `permission.status` and `permission.request`.
+class PermissionStatus {
+  /// Creates the reply.
+  const PermissionStatus({required this.screenRecording});
+
+  /// Decodes the wire form.
+  factory PermissionStatus.fromJson(Map<String, Object?> json) =>
+      PermissionStatus(
+        screenRecording: Permission.fromWire(
+          json['screen_recording']! as String,
+        ),
+      );
+
+  /// Screen Recording.
+  final Permission screenRecording;
+}
+
+/// A `library.list` request.
+class LibraryQuery {
+  /// Creates the query.
+  const LibraryQuery({
+    this.query,
+    this.kind,
+    required this.limit,
+    this.offset = 0,
+  });
+
+  /// Text to match against titles and sources; null or empty matches all.
+  final String? query;
+
+  /// Only this kind; null for both.
+  final CaptureKind? kind;
+
+  /// The most items to return.
+  final int limit;
+
+  /// How many matching items to skip, newest first.
+  final int offset;
+
+  /// The wire form.
+  Map<String, Object?> toJson() => {
+    if (query != null && query!.isNotEmpty) 'query': query,
+    'kind': ?kind?.name,
+    'limit': limit,
+    'offset': offset,
+  };
+}
+
+/// Reply to `library.list`.
+class LibraryPage {
+  /// Creates the reply.
+  const LibraryPage({required this.items, required this.total});
+
+  /// Decodes the wire form.
+  factory LibraryPage.fromJson(Map<String, Object?> json) => LibraryPage(
+    items: [
+      for (final i in json['items']! as List) CaptureItem.fromJson(_map(i)),
+    ],
+    total: json['total']! as int,
+  );
+
+  /// This page, newest first.
+  final List<CaptureItem> items;
+
+  /// How many items match in all.
+  final int total;
+}
+
+/// Where an export goes.
+enum ExportDestination {
+  /// The system clipboard.
+  clipboard,
+
+  /// A file.
+  file,
+}
+
+/// An `export.run` request.
+class ExportRequest {
+  /// Creates the request.
+  const ExportRequest({
+    required this.id,
+    required this.destination,
+    this.format,
+    this.quality,
+    this.path,
+  });
+
+  /// Copies the item [id] to the clipboard.
+  const ExportRequest.clipboard(this.id)
+    : destination = ExportDestination.clipboard,
+      format = null,
+      quality = null,
+      path = null;
+
+  /// The library item.
+  final String id;
+
+  /// Where it goes.
+  final ExportDestination destination;
+
+  /// The format; the settings' format when null.
+  final StillFormat? format;
+
+  /// JPEG quality; the settings' quality when null.
+  final int? quality;
+
+  /// The file to write; a templated name in the export folder when null.
+  final String? path;
+
+  /// The wire form.
+  Map<String, Object?> toJson() => {
+    'id': id,
+    'destination': destination.name,
+    'format': ?format?.name,
+    'quality': ?quality,
+    'path': ?path,
+  };
+}
+
+/// Reply to `export.run`.
+class ExportResult {
+  /// Creates the reply.
+  const ExportResult({this.path});
+
+  /// Decodes the wire form.
+  factory ExportResult.fromJson(Map<String, Object?> json) =>
+      ExportResult(path: json['path'] as String?);
+
+  /// The file written, for a file export.
+  final String? path;
+}
+
+/// The `ui.request` actions of the contract.
+abstract final class UiAction {
+  /// Open the capture overlay (`args.mode`: region, window, display). Swift.
+  static const overlayOpen = 'overlay.open';
+
+  /// Open or focus the library window. Dart.
+  static const libraryOpen = 'library.open';
+
+  /// Open or focus the settings window. Dart.
+  static const settingsOpen = 'settings.open';
+
+  /// Open the editor for `args.id`. Dart.
+  static const editorOpen = 'editor.open';
+}
+
+/// Why the library changed.
+enum LibraryChangeReason {
+  /// An item was added.
+  added,
+
+  /// An item was removed.
+  removed,
+
+  /// An item changed.
+  updated,
+
+  /// The index was rebuilt; reload everything.
+  rebuilt;
+
+  /// The value for a wire name; [rebuilt] (reload everything) for one this
+  /// version does not know.
+  static LibraryChangeReason fromWire(String wire) =>
+      values.firstWhere((r) => r.name == wire, orElse: () => rebuilt);
+}
+
+/// Something the core announces to every front-end.
+sealed class CoreEvent {
+  const CoreEvent();
+
+  /// Decodes an event envelope's `t` and `v`. Null for an event this version
+  /// does not know, so an older front-end ignores what a newer core adds.
+  static CoreEvent? fromWire(String type, Map<String, Object?> value) =>
+      switch (type) {
+        'hotkey.pressed' => HotkeyPressed(
+          id: value['id']! as String,
+          at: DateTime.fromMicrosecondsSinceEpoch(value['at_unix_us']! as int),
+        ),
+        'capture.finished' => CaptureFinished(
+          item: CaptureItem.fromJson(_map(value['item'])),
+          copied: value['copied']! as bool,
+          savedPath: value['saved_path'] as String?,
+        ),
+        'capture.failed' => CaptureFailed(
+          code: CoreErrorCode.fromWire(value['code']! as String),
+          message: value['message']! as String,
+        ),
+        'library.changed' => LibraryChanged(
+          reason: LibraryChangeReason.fromWire(value['reason']! as String),
+          id: value['id'] as String?,
+        ),
+        'settings.changed' => SettingsChanged(
+          Settings.fromJson(_map(value['settings'])),
+        ),
+        'ui.requested' => UiRequested(
+          action: value['action']! as String,
+          args: value['args'] == null ? const {} : _map(value['args']),
+        ),
+        'edit.changed' => EditChanged(
+          session: value['session']! as int,
+          revision: value['revision']! as int,
+          canUndo: value['can_undo']! as bool,
+          canRedo: value['can_redo']! as bool,
+        ),
+        'edit.closed' => EditClosed(
+          session: value['session']! as int,
+          id: value['id']! as String,
+        ),
+        _ => null,
+      };
+}
+
+/// A registered global shortcut was pressed.
+final class HotkeyPressed extends CoreEvent {
+  /// Creates the event.
+  const HotkeyPressed({required this.id, required this.at});
+
+  /// The id given at registration.
+  final String id;
+
+  /// When the core saw the press.
+  final DateTime at;
+}
+
+/// A capture was taken and is in the library.
+final class CaptureFinished extends CoreEvent {
+  /// Creates the event.
+  const CaptureFinished({
+    required this.item,
+    required this.copied,
+    this.savedPath,
+  });
+
+  /// The new library item.
+  final CaptureItem item;
+
+  /// Whether it was copied to the clipboard.
+  final bool copied;
+
+  /// The exported file, if one was saved.
+  final String? savedPath;
+}
+
+/// A capture could not be taken.
+final class CaptureFailed extends CoreEvent {
+  /// Creates the event.
+  const CaptureFailed({required this.code, required this.message});
+
+  /// Machine-readable reason.
+  final CoreErrorCode code;
+
+  /// Detail for logs.
+  final String message;
+}
+
+/// The library's contents changed.
+final class LibraryChanged extends CoreEvent {
+  /// Creates the event.
+  const LibraryChanged({required this.reason, this.id});
+
+  /// What happened.
+  final LibraryChangeReason reason;
+
+  /// The item concerned, when there is one.
+  final String? id;
+}
+
+/// The settings changed, from any front-end.
+final class SettingsChanged extends CoreEvent {
+  /// Creates the event.
+  const SettingsChanged(this.settings);
+
+  /// The settings now.
+  final Settings settings;
+}
+
+/// A front-end asked another to do something (`ui.request`).
+final class UiRequested extends CoreEvent {
+  /// Creates the event.
+  const UiRequested({required this.action, this.args = const {}});
+
+  /// The action; see [UiAction].
+  final String action;
+
+  /// The action's arguments; empty when none were given.
+  final Map<String, Object?> args;
+}
+
+/// An edit session's document changed. Sent after every change, for the
+/// windows that did not make it (the one that did has the reply). During a
+/// drag one event may stand for several commands.
+final class EditChanged extends CoreEvent {
+  /// Creates the event.
+  const EditChanged({
+    required this.session,
+    required this.revision,
+    required this.canUndo,
+    required this.canRedo,
+  });
+
+  /// The session.
+  final int session;
+
+  /// Its revision now.
+  final int revision;
+
+  /// Whether there is a step to undo.
+  final bool canUndo;
+
+  /// Whether there is a step to redo.
+  final bool canRedo;
+}
+
+/// An edit session ended: it was closed, or its capture was deleted.
+final class EditClosed extends CoreEvent {
+  /// Creates the event.
+  const EditClosed({required this.session, required this.id});
+
+  /// The session.
+  final int session;
+
+  /// The capture it was editing.
+  final String id;
+}
+
+/// The state of an edit session, as every edit op replies it.
+///
+/// A "full" state carries [document], [bounds] and [stepNumbers]; replies to
+/// `edit.apply` calls made with a gesture leave them out ([isFull] false).
+class EditState {
+  /// Creates the state.
+  const EditState({
+    required this.session,
+    required this.id,
+    required this.revision,
+    this.document,
+    this.bounds,
+    this.stepNumbers,
+    required this.outputWidthPx,
+    required this.outputHeightPx,
+    required this.canUndo,
+    required this.canRedo,
+    this.touched,
+    this.touchedBounds,
+  });
+
+  /// Decodes the wire form. Bounds and step numbers are keyed by object id,
+  /// which JSON writes as decimal strings.
+  factory EditState.fromJson(Map<String, Object?> json) {
+    final bounds = json['bounds'] as Map?;
+    final steps = json['step_numbers'] as Map?;
+    return EditState(
+      session: json['session']! as int,
+      id: json['id']! as String,
+      revision: json['revision']! as int,
+      document: json['document'] == null
+          ? null
+          : AnnotDocument.fromJson(_map(json['document'])),
+      bounds: bounds == null
+          ? null
+          : {
+              for (final MapEntry(:key, :value) in bounds.entries)
+                int.parse('$key'): PixelRect.fromJson(value),
+            },
+      stepNumbers: steps == null
+          ? null
+          : {
+              for (final MapEntry(:key, :value) in steps.entries)
+                int.parse('$key'): value as int,
+            },
+      outputWidthPx: json['output_width_px']! as int,
+      outputHeightPx: json['output_height_px']! as int,
+      canUndo: json['can_undo']! as bool,
+      canRedo: json['can_redo']! as bool,
+      touched: json['touched'] as int?,
+      touchedBounds: json['touched_bounds'] == null
+          ? null
+          : PixelRect.fromJson(json['touched_bounds']),
+    );
+  }
+
+  /// The session.
+  final int session;
+
+  /// The capture being edited.
+  final String id;
+
+  /// Counts the changes made in this session, from 0.
+  final int revision;
+
+  /// The document; null in replies to gesture calls.
+  final AnnotDocument? document;
+
+  /// Every object's bounds as rendered, base-image pixels, by object id.
+  /// Present exactly when [document] is.
+  final Map<int, PixelRect>? bounds;
+
+  /// The number each step badge shows, by object id. Present exactly when
+  /// [document] is.
+  final Map<int, int>? stepNumbers;
+
+  /// Width of the exported image (after the crop).
+  final int outputWidthPx;
+
+  /// Height of the exported image.
+  final int outputHeightPx;
+
+  /// Whether `edit.undo` would do anything.
+  final bool canUndo;
+
+  /// Whether `edit.redo` would do anything.
+  final bool canRedo;
+
+  /// In replies to `edit.apply`: the object the command added or changed.
+  final int? touched;
+
+  /// In replies to `edit.apply`: the bounds of [touched] after the command.
+  final PixelRect? touchedBounds;
+
+  /// Whether this carries the document, bounds and step numbers.
+  bool get isFull => document != null;
+
+  /// The wire form.
+  Map<String, Object?> toJson() => {
+    'session': session,
+    'id': id,
+    'revision': revision,
+    'document': ?document?.toJson(),
+    'bounds': ?bounds?.map((k, v) => MapEntry('$k', v.toJson())),
+    'step_numbers': ?stepNumbers?.map((k, v) => MapEntry('$k', v)),
+    'output_width_px': outputWidthPx,
+    'output_height_px': outputHeightPx,
+    'can_undo': canUndo,
+    'can_redo': canRedo,
+    'touched': ?touched,
+    'touched_bounds': ?touchedBounds?.toJson(),
+  };
+}

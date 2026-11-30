@@ -1,0 +1,14 @@
+name: showoff_core_api
+description: The CoreApi interface and DTOs every ShowOff front-end codes against.
+version: 0.0.1
+publish_to: none
+resolution: workspace
+
+environment:
+  sdk: ^3.12.0
+
+dependencies:
+  test: ^1.26.0
+
+dev_dependencies:
+  lints: ^6.0.0

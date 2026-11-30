@@ -1,0 +1,325 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:ffi';
+import 'dart:isolate';
+import 'dart:typed_data';
+
+import 'package:ffi/ffi.dart';
+import 'package:showoff_core_api/showoff_core_api.dart';
+
+import 'bindings.dart';
+
+/// Op codes. Mirrors `showoff_types::Op`; codes are never reused.
+abstract final class _Op {
+  static const corePing = 1;
+  static const coreInfo = 2;
+  static const hotkeyRegister = 10;
+  static const hotkeyUnregister = 11;
+  static const settingsGet = 20;
+  static const settingsSet = 21;
+  static const permissionStatus = 30;
+  static const permissionRequest = 31;
+  static const captureContent = 40;
+  // 41, capture.snapshot, is Swift's: its reply is an IOSurface token.
+  static const captureTake = 42;
+  static const libraryList = 50;
+  static const libraryGet = 51;
+  static const libraryDelete = 52;
+  static const libraryReveal = 53;
+  static const exportRun = 60;
+  static const editOpen = 70;
+  static const editApply = 71;
+  static const editEndGesture = 72;
+  static const editUndo = 73;
+  static const editRedo = 74;
+  static const editAttachTexture = 75;
+  static const editClose = 76;
+  static const editHitTest = 77;
+  static const editRevert = 78;
+  // 79 is free.
+  static const uiRequest = 80;
+}
+
+/// The core that lives in Rust.
+///
+/// One instance per isolate is enough; the Rust core itself is one per
+/// process, shared with the Swift side.
+final class RealCore implements CoreApi {
+  RealCore._(this._port, this._sink) {
+    _port.handler = _onMessage;
+  }
+
+  /// Attaches to the core, starting it if this is the first front-end.
+  ///
+  /// In the app Swift has already created the core, and this only attaches.
+  /// Where Dart is first (tests, tools), [dataDir] is the data root the core
+  /// is created with; `SHOWOFF_DATA_DIR` in the environment overrides it. The
+  /// core is one per process and the first caller's root wins: a later call
+  /// naming a different [dataDir] throws.
+  ///
+  /// Throws a [CoreException] if the native library speaks a different ABI.
+  static Future<RealCore> open({String? dataDir}) async {
+    final abi = soAbiVersion();
+    if (abi != showoffAbiVersion) {
+      throw CoreException(
+        CoreErrorCode.internal,
+        'native core speaks ABI $abi, this package speaks $showoffAbiVersion',
+      );
+    }
+    final config = utf8.encode(jsonEncode({'data_dir': ?dataDir}));
+    final configBuffer = calloc<Uint8>(config.length);
+    try {
+      configBuffer.asTypedList(config.length).setAll(0, config);
+      _check(soCoreInit(configBuffer, config.length), 'so_core_init');
+    } finally {
+      calloc.free(configBuffer);
+    }
+    _check(soInitDart(NativeApi.postCObject.cast()), 'so_init_dart');
+    final port = RawReceivePort(null, 'showoff-core');
+    final out = calloc<Uint32>();
+    try {
+      _check(
+        soAttachDartPort(port.sendPort.nativePort, out),
+        'so_attach_dart_port',
+      );
+      return RealCore._(port, out.value);
+    } catch (_) {
+      port.close();
+      rethrow;
+    } finally {
+      calloc.free(out);
+    }
+  }
+
+  final RawReceivePort _port;
+  final int _sink;
+  final _pending = <int, Completer<Object?>>{};
+  final _events = StreamController<CoreEvent>.broadcast();
+  var _nextId = 1;
+  var _closed = false;
+
+  static void _check(int status, String what) {
+    if (status == 0) return;
+    final message = soLastError();
+    try {
+      throw CoreException(
+        CoreErrorCode.internal,
+        '$what failed ($status): '
+        '${message == nullptr ? 'no detail' : message.toDartString()}',
+      );
+    } finally {
+      if (message != nullptr) soFreeString(message);
+    }
+  }
+
+  // An exception thrown from a port handler is unhandled and takes the
+  // isolate down, so everything is caught here.
+  void _onMessage(Object? message) {
+    try {
+      if (message is! Uint8List) return;
+      final envelope = jsonDecode(utf8.decode(message)) as Map<String, Object?>;
+      switch (envelope['k']) {
+        case 'res':
+          final completer = _pending.remove(envelope['id']);
+          if (completer == null) return;
+          final err = envelope['err'] as Map<String, Object?>?;
+          if (err == null) {
+            completer.complete(envelope['ok']);
+          } else {
+            completer.completeError(
+              CoreException(
+                CoreErrorCode.fromWire(err['code']! as String),
+                err['message']! as String,
+              ),
+            );
+          }
+        case 'evt':
+          final event = CoreEvent.fromWire(
+            envelope['t']! as String,
+            (envelope['v'] as Map<String, Object?>?) ?? const {},
+          );
+          if (event != null && !_events.isClosed) _events.add(event);
+      }
+    } on Object catch (error, stack) {
+      if (!_events.isClosed) _events.addError(error, stack);
+    }
+  }
+
+  Future<Object?> _call(int op, [Object? payload]) {
+    if (_closed) {
+      throw const CoreException(CoreErrorCode.internal, 'core is closed');
+    }
+    final id = _nextId++;
+    final completer = Completer<Object?>();
+    _pending[id] = completer;
+    final bytes = payload == null
+        ? Uint8List(0)
+        : utf8.encode(jsonEncode(payload));
+    final buffer = calloc<Uint8>(bytes.isEmpty ? 1 : bytes.length);
+    try {
+      buffer.asTypedList(bytes.length).setAll(0, bytes);
+      _check(soCall(_sink, id, op, buffer, bytes.length), 'so_call');
+    } catch (_) {
+      _pending.remove(id);
+      rethrow;
+    } finally {
+      // Rust copied the payload before returning.
+      calloc.free(buffer);
+    }
+    return completer.future;
+  }
+
+  Future<Map<String, Object?>> _callMap(int op, [Object? payload]) async =>
+      ((await _call(op, payload))! as Map).cast<String, Object?>();
+
+  @override
+  Future<PingReply> ping() async =>
+      PingReply.fromJson(await _callMap(_Op.corePing));
+
+  @override
+  Future<CoreInfo> info() async =>
+      CoreInfo.fromJson(await _callMap(_Op.coreInfo));
+
+  @override
+  Future<void> registerHotkey(HotkeyBinding binding) =>
+      _call(_Op.hotkeyRegister, binding.toJson());
+
+  @override
+  Future<void> unregisterHotkey(String id) =>
+      _call(_Op.hotkeyUnregister, {'id': id});
+
+  @override
+  Future<Settings> getSettings() async =>
+      Settings.fromJson(await _callMap(_Op.settingsGet));
+
+  @override
+  Future<Settings> setSettings(SettingsPatch patch) async =>
+      Settings.fromJson(await _callMap(_Op.settingsSet, patch.toJson()));
+
+  @override
+  Future<PermissionStatus> permissionStatus() async =>
+      PermissionStatus.fromJson(await _callMap(_Op.permissionStatus));
+
+  @override
+  Future<PermissionStatus> requestPermission(PermissionKind kind) async =>
+      PermissionStatus.fromJson(
+        await _callMap(_Op.permissionRequest, {'kind': kind.wire}),
+      );
+
+  @override
+  Future<CaptureContent> captureContent() async =>
+      CaptureContent.fromJson(await _callMap(_Op.captureContent));
+
+  @override
+  Future<CaptureItem> take(
+    CaptureTarget target, {
+    bool? copy,
+    bool? save,
+  }) async => CaptureItem.fromJson(
+    await _callMap(_Op.captureTake, {
+      'target': target.toJson(),
+      'copy': ?copy,
+      'save': ?save,
+    }),
+  );
+
+  @override
+  Future<LibraryPage> libraryList(LibraryQuery query) async =>
+      LibraryPage.fromJson(await _callMap(_Op.libraryList, query.toJson()));
+
+  @override
+  Future<CaptureItem> libraryGet(String id) async =>
+      CaptureItem.fromJson(await _callMap(_Op.libraryGet, {'id': id}));
+
+  @override
+  Future<void> libraryDelete(String id) => _call(_Op.libraryDelete, {'id': id});
+
+  @override
+  Future<void> libraryReveal(String id) => _call(_Op.libraryReveal, {'id': id});
+
+  @override
+  Future<ExportResult> export(ExportRequest request) async {
+    // `{}` and an absent `ok` both mean "no path".
+    final reply = await _call(_Op.exportRun, request.toJson());
+    return ExportResult.fromJson(
+      reply is Map ? reply.cast<String, Object?>() : const {},
+    );
+  }
+
+  Future<EditState> _edit(int op, Map<String, Object?> payload) async =>
+      EditState.fromJson(await _callMap(op, payload));
+
+  @override
+  Future<EditState> editOpen(String id) => _edit(_Op.editOpen, {'id': id});
+
+  @override
+  Future<EditState> editApply(
+    int session,
+    EditCommand command, {
+    int? gesture,
+  }) => _edit(_Op.editApply, {
+    'session': session,
+    'command': command.toJson(),
+    'gesture': ?gesture,
+  });
+
+  @override
+  Future<EditState> editEndGesture(int session) =>
+      _edit(_Op.editEndGesture, {'session': session});
+
+  @override
+  Future<EditState> editUndo(int session) =>
+      _edit(_Op.editUndo, {'session': session});
+
+  @override
+  Future<EditState> editRedo(int session) =>
+      _edit(_Op.editRedo, {'session': session});
+
+  @override
+  Future<void> editAttachTexture(int session, int texture) =>
+      _call(_Op.editAttachTexture, {'session': session, 'texture': texture});
+
+  @override
+  Future<CaptureItem> editClose(int session) async =>
+      CaptureItem.fromJson(await _callMap(_Op.editClose, {'session': session}));
+
+  @override
+  Future<List<int>> editHitTest(
+    int session,
+    PixelPoint point, {
+    double tolerance = 4,
+  }) async {
+    final reply = await _callMap(_Op.editHitTest, {
+      'session': session,
+      'point': point.toJson(),
+      'tolerance': tolerance,
+    });
+    return [for (final id in reply['ids']! as List) id as int];
+  }
+
+  @override
+  Future<EditState> editRevert(int session) =>
+      _edit(_Op.editRevert, {'session': session});
+
+  @override
+  Future<void> uiRequest(String action, {Map<String, Object?>? args}) =>
+      _call(_Op.uiRequest, {'action': action, 'args': ?args});
+
+  @override
+  Stream<CoreEvent> get events => _events.stream;
+
+  @override
+  Future<void> close() async {
+    if (_closed) return;
+    _closed = true;
+    soDetach(_sink);
+    _port.close();
+    for (final completer in _pending.values) {
+      completer.completeError(
+        const CoreException(CoreErrorCode.internal, 'core closed mid-call'),
+      );
+    }
+    _pending.clear();
+    await _events.close();
+  }
+}
