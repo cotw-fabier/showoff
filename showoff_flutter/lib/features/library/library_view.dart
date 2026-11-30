@@ -1,0 +1,879 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:showoff_core_api/showoff_core_api.dart';
+
+import '../../app/core_provider.dart';
+import '../../app/platform_bridge.dart';
+import '../../app/shortcuts.dart';
+import '../../ui/controls.dart';
+import '../../ui/theme.dart';
+import '../settings/settings_controller.dart';
+import 'library_controller.dart';
+
+const _gridPadding = 16.0;
+const _gridSpacing = 12.0;
+const _minTileWidth = 172.0;
+const _captionHeight = 42.0;
+
+/// The library window: a grid of captures with search, a kind filter, a
+/// Quick Look style preview and the quick actions. Everything is reachable
+/// from the keyboard, and every shortcut is on screen.
+class LibraryView extends ConsumerStatefulWidget {
+  /// Creates the page.
+  const LibraryView({super.key});
+
+  @override
+  ConsumerState<LibraryView> createState() => _LibraryViewState();
+}
+
+class _LibraryViewState extends ConsumerState<LibraryView> {
+  final _gridFocus = FocusNode(debugLabel: 'library grid');
+  final _searchFocus = FocusNode(debugLabel: 'library search');
+  final _search = TextEditingController();
+  final _scroll = ScrollController();
+  StreamSubscription<CoreEvent>? _events;
+  var _columns = 1;
+  var _rowExtent = 1.0;
+  var _previewing = false;
+
+  // Bumped when a capture's files are rewritten in place (an edit), so its
+  // images are read again: an evicted cache entry alone does not make an
+  // `Image` showing the same path load it again.
+  final _generation = <String, int>{};
+
+  LibraryController get _controller => ref.read(libraryProvider.notifier);
+  LibraryState get _state => ref.read(libraryProvider);
+
+  @override
+  void initState() {
+    super.initState();
+    _searchFocus.onKeyEvent = _onSearchKey;
+    _scroll.addListener(() {
+      if (_scroll.position.extentAfter < 600) unawaited(_controller.loadMore());
+    });
+    // A capture's files are rewritten in place when it is edited, and the
+    // image cache is keyed by path.
+    _events = ref.read(coreProvider).events.listen((event) {
+      if (event is! LibraryChanged) return;
+      if (event.reason == LibraryChangeReason.added ||
+          event.reason == LibraryChangeReason.removed) {
+        return;
+      }
+      for (final item in _state.items) {
+        if (event.id != null && event.id != item.id) continue;
+        unawaited(FileImage(File(item.thumbPath)).evict());
+        unawaited(FileImage(File(item.mediaPath)).evict());
+        _generation[item.id] = (_generation[item.id] ?? 0) + 1;
+      }
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    unawaited(_events?.cancel());
+    _gridFocus.dispose();
+    _searchFocus.dispose();
+    _search.dispose();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  // Selection and actions.
+
+  void _withSelected(void Function(CaptureItem item) action) {
+    final item = _state.selected;
+    if (item != null) action(item);
+  }
+
+  void _move(int delta) {
+    _controller.moveSelection(delta);
+    _revealSelection();
+  }
+
+  void _moveTo(int index) {
+    _controller.selectIndex(index);
+    _revealSelection();
+  }
+
+  void _revealSelection() {
+    final index = _state.selectedIndex;
+    if (index < 0 || !_scroll.hasClients) return;
+    final position = _scroll.position;
+    final top = _gridPadding + (index ~/ _columns) * _rowExtent;
+    final bottom = top + _rowExtent;
+    if (top - _gridPadding < position.pixels) {
+      position.jumpTo(top - _gridPadding);
+    } else if (bottom > position.pixels + position.viewportDimension) {
+      position.jumpTo(
+        (bottom - position.viewportDimension).clamp(
+          0,
+          position.maxScrollExtent,
+        ),
+      );
+    }
+  }
+
+  void _focusSearch() {
+    setState(() => _previewing = false);
+    _searchFocus.requestFocus();
+    _search.selection = TextSelection(
+      baseOffset: 0,
+      extentOffset: _search.text.length,
+    );
+  }
+
+  void _clearSearch() {
+    _search.clear();
+    unawaited(_controller.setQuery(''));
+  }
+
+  void _togglePreview() {
+    if (_state.selected == null) return;
+    setState(() => _previewing = !_previewing);
+  }
+
+  void _setKind(CaptureKind? kind) => unawaited(_controller.setKind(kind));
+
+  // Keys.
+
+  Map<ShortcutActivator, VoidCallback> get _shortcuts {
+    const on = SingleActivator.new;
+    // A key typed into a native panel is the panel's, even when the view
+    // under it hears it too.
+    return _unlessPanel({
+      on(LogicalKeyboardKey.keyF, meta: true): _focusSearch,
+      on(LogicalKeyboardKey.keyN, meta: true): _controller.newCapture,
+      on(LogicalKeyboardKey.comma, meta: true): _controller.openSettings,
+      on(LogicalKeyboardKey.digit1, meta: true): () => _setKind(null),
+      on(LogicalKeyboardKey.digit2, meta: true): () =>
+          _setKind(CaptureKind.still),
+      on(LogicalKeyboardKey.digit3, meta: true): () =>
+          _setKind(CaptureKind.video),
+      on(LogicalKeyboardKey.keyC, meta: true): () =>
+          _withSelected(_controller.copy),
+      on(LogicalKeyboardKey.keyS, meta: true): () =>
+          _withSelected(_controller.saveAs),
+      on(LogicalKeyboardKey.keyR, meta: true): () =>
+          _withSelected(_controller.reveal),
+      on(LogicalKeyboardKey.keyE, meta: true): () =>
+          _withSelected(_controller.openInEditor),
+      on(LogicalKeyboardKey.backspace, meta: true): () =>
+          _withSelected(_controller.delete),
+      on(LogicalKeyboardKey.keyZ, meta: true): _controller.undoDelete,
+    });
+  }
+
+  static Map<ShortcutActivator, VoidCallback> _unlessPanel(
+    Map<ShortcutActivator, VoidCallback> bindings,
+  ) => {
+    for (final MapEntry(:key, :value) in bindings.entries)
+      key: () {
+        if (!PlatformBridge.panelHasTheKeys) value();
+      },
+  };
+
+  // Unmodified keys act on the grid only while the grid itself has the
+  // focus, so they still type into the search field.
+  KeyEventResult _onGridKey(FocusNode node, KeyEvent event) {
+    if (!node.hasPrimaryFocus ||
+        event is KeyUpEvent ||
+        PlatformBridge.panelHasTheKeys) {
+      return KeyEventResult.ignored;
+    }
+    final keys = HardwareKeyboard.instance;
+    if (keys.isMetaPressed || keys.isControlPressed || keys.isAltPressed) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.arrowRight) {
+      _move(1);
+    } else if (key == LogicalKeyboardKey.arrowLeft) {
+      _move(-1);
+    } else if (key == LogicalKeyboardKey.arrowDown) {
+      _move(_columns);
+    } else if (key == LogicalKeyboardKey.arrowUp) {
+      _move(-_columns);
+    } else if (key == LogicalKeyboardKey.home) {
+      _moveTo(0);
+    } else if (key == LogicalKeyboardKey.end) {
+      _moveTo(_state.items.length - 1);
+    } else if (event is KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    } else if (key == LogicalKeyboardKey.space) {
+      _togglePreview();
+    } else if (key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter) {
+      _withSelected(_controller.openInEditor);
+    } else if (key == LogicalKeyboardKey.delete) {
+      _withSelected(_controller.delete);
+    } else if (key == LogicalKeyboardKey.slash) {
+      _focusSearch();
+    } else if (key == LogicalKeyboardKey.escape) {
+      if (_previewing) {
+        setState(() => _previewing = false);
+      } else if (_state.query.isNotEmpty) {
+        _clearSearch();
+      } else {
+        return KeyEventResult.ignored;
+      }
+    } else {
+      return KeyEventResult.ignored;
+    }
+    return KeyEventResult.handled;
+  }
+
+  KeyEventResult _onSearchKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.escape) {
+      if (_search.text.isNotEmpty) _clearSearch();
+      _gridFocus.requestFocus();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowDown ||
+        key == LogicalKeyboardKey.enter) {
+      _gridFocus.requestFocus();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = ref.watch(libraryProvider);
+    final c = context.colors;
+    final selected = state.selected;
+    return CallbackShortcuts(
+      bindings: _shortcuts,
+      child: Focus(
+        focusNode: _gridFocus,
+        autofocus: true,
+        onKeyEvent: _onGridKey,
+        child: Column(
+          children: [
+            _Toolbar(
+              search: _search,
+              searchFocus: _searchFocus,
+              state: state,
+              onQuery: (text) => unawaited(_controller.setQuery(text)),
+              onKind: _setKind,
+              onNewCapture: _controller.newCapture,
+            ),
+            Divider(height: 1, thickness: 1, color: c.border),
+            Expanded(
+              child: Stack(
+                children: [
+                  Positioned.fill(child: _body(state)),
+                  if (_previewing && selected != null)
+                    Positioned.fill(
+                      child: _Preview(
+                        item: selected,
+                        generation: _generation[selected.id] ?? 0,
+                        onClose: () => setState(() => _previewing = false),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            Divider(height: 1, thickness: 1, color: c.border),
+            _ActionBar(
+              selected: selected,
+              previewing: _previewing,
+              onPreview: _togglePreview,
+              controller: _controller,
+            ),
+            _StatusBar(state: state, onUndo: _controller.undoDelete),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _body(LibraryState state) {
+    if (!state.loaded) return const SizedBox.shrink();
+    if (state.items.isEmpty) {
+      return state.isFiltered
+          ? const _EmptyState(
+              title: 'No captures match',
+              detail: 'Esc clears the search. ⌘1 shows every kind.',
+            )
+          : _NoCaptures(onNewCapture: _controller.newCapture);
+    }
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final usable = constraints.maxWidth - 2 * _gridPadding + _gridSpacing;
+        _columns = (usable ~/ (_minTileWidth + _gridSpacing)).clamp(1, 24);
+        final tileWidth = usable / _columns - _gridSpacing;
+        final tileHeight = tileWidth * 0.625 + _captionHeight;
+        _rowExtent = tileHeight + _gridSpacing;
+        return GridView.builder(
+          controller: _scroll,
+          padding: const EdgeInsets.all(_gridPadding),
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: _columns,
+            mainAxisExtent: tileHeight,
+            crossAxisSpacing: _gridSpacing,
+            mainAxisSpacing: _gridSpacing,
+          ),
+          itemCount: state.items.length,
+          itemBuilder: (context, index) {
+            final item = state.items[index];
+            return _Tile(
+              key: ValueKey(item.id),
+              item: item,
+              generation: _generation[item.id] ?? 0,
+              selected: item.id == state.selectedId,
+              onSelect: () {
+                _gridFocus.requestFocus();
+                _controller.select(item.id);
+              },
+              onOpen: () => _controller.openInEditor(item),
+              onDrag: () => unawaited(
+                ref.read(platformBridgeProvider).startFileDrag([
+                  item.mediaPath,
+                ]),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+}
+
+class _Toolbar extends StatelessWidget {
+  const _Toolbar({
+    required this.search,
+    required this.searchFocus,
+    required this.state,
+    required this.onQuery,
+    required this.onKind,
+    required this.onNewCapture,
+  });
+
+  final TextEditingController search;
+  final FocusNode searchFocus;
+  final LibraryState state;
+  final ValueChanged<String> onQuery;
+  final ValueChanged<CaptureKind?> onKind;
+  final VoidCallback onNewCapture;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    // A narrow window drops the filter's key legends (the shortcuts still
+    // work).
+    final roomy = MediaQuery.sizeOf(context).width >= 640;
+    return Container(
+      color: c.bar,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      child: Row(
+        children: [
+          Flexible(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 260),
+              child: TextField(
+                controller: search,
+                focusNode: searchFocus,
+                onChanged: onQuery,
+                style: const TextStyle(fontSize: 13),
+                decoration: InputDecoration(
+                  hintText: 'Search',
+                  prefixIcon: Icon(Icons.search, size: 16, color: c.secondary),
+                  prefixIconConstraints: const BoxConstraints(
+                    minWidth: 28,
+                    minHeight: controlHeight,
+                  ),
+                  suffixIcon: const Padding(
+                    padding: EdgeInsets.only(right: 6),
+                    child: Keycap('⌘F'),
+                  ),
+                  suffixIconConstraints: const BoxConstraints(),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Segmented<CaptureKind?>(
+            selected: state.kind,
+            onSelected: onKind,
+            segments: [
+              (null, 'All', roomy ? '⌘1' : null),
+              (CaptureKind.still, 'Stills', roomy ? '⌘2' : null),
+              (CaptureKind.video, 'Videos', roomy ? '⌘3' : null),
+            ],
+          ),
+          const Spacer(),
+          const SizedBox(width: 12),
+          ActionButton(
+            label: 'New Capture',
+            shortcut: '⌘N',
+            primary: true,
+            onPressed: onNewCapture,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Tile extends StatelessWidget {
+  const _Tile({
+    super.key,
+    required this.item,
+    required this.generation,
+    required this.selected,
+    required this.onSelect,
+    required this.onOpen,
+    required this.onDrag,
+  });
+
+  final CaptureItem item;
+  final int generation;
+  final bool selected;
+  final VoidCallback onSelect;
+  final VoidCallback onOpen;
+  final VoidCallback onDrag;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Semantics(
+      label: item.title,
+      selected: selected,
+      button: true,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTapDown: (_) => onSelect(),
+        onDoubleTap: onOpen,
+        onPanStart: (_) => onDrag(),
+        child: Container(
+          decoration: BoxDecoration(
+            color: selected ? c.selection : null,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(
+              width: 2,
+              color: selected ? c.accent : const Color(0x00000000),
+            ),
+          ),
+          padding: const EdgeInsets.all(4),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    _Thumbnail(path: item.thumbPath, generation: generation),
+                    if (item.kind == CaptureKind.video)
+                      const Align(
+                        alignment: Alignment.bottomLeft,
+                        child: _Badge('Video'),
+                      ),
+                    if (item.edited)
+                      const Align(
+                        alignment: Alignment.bottomRight,
+                        child: _Badge('Edited'),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                item.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              Text(
+                '${formatCaptureTime(item.created)} · '
+                '${item.widthPx} × ${item.heightPx}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 11, color: c.secondary),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _Thumbnail extends StatelessWidget {
+  const _Thumbnail({required this.path, required this.generation});
+
+  final String path;
+  final int generation;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(5),
+      child: ColoredBox(
+        color: c.well,
+        child: Image.file(
+          File(path),
+          key: ValueKey((path, generation)),
+          fit: BoxFit.contain,
+          gaplessPlayback: true,
+          filterQuality: FilterQuality.medium,
+          excludeFromSemantics: true,
+          errorBuilder: (context, _, _) => Center(
+            child: Icon(Icons.image_outlined, size: 20, color: c.secondary),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _Badge extends StatelessWidget {
+  const _Badge(this.label);
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.all(4),
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+      decoration: BoxDecoration(
+        color: const Color(0xB3000000),
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: Text(
+        label,
+        style: const TextStyle(fontSize: 10.5, color: Color(0xFFFFFFFF)),
+      ),
+    );
+  }
+}
+
+class _EmptyState extends StatelessWidget {
+  const _EmptyState({required this.title, required this.detail, this.action});
+
+  final String title;
+  final String detail;
+  final Widget? action;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(title, style: text.titleMedium),
+          const SizedBox(height: 6),
+          Text(
+            detail,
+            textAlign: TextAlign.center,
+            style: TextStyle(color: context.colors.secondary),
+          ),
+          if (action != null) ...[const SizedBox(height: 14), action!],
+        ],
+      ),
+    );
+  }
+}
+
+class _NoCaptures extends ConsumerWidget {
+  const _NoCaptures({required this.onNewCapture});
+
+  final VoidCallback onNewCapture;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final shortcut = ref.watch(settingsProvider).value?.primaryShortcut;
+    return _EmptyState(
+      title: 'No captures yet',
+      detail: shortcut == null
+          ? 'Take one from the menu bar, or with New Capture.'
+          : 'Press ${formatAccelerator(shortcut)} in any app to take one.',
+      action: ActionButton(
+        label: 'New Capture',
+        shortcut: '⌘N',
+        onPressed: onNewCapture,
+      ),
+    );
+  }
+}
+
+class _Preview extends StatelessWidget {
+  const _Preview({
+    required this.item,
+    required this.generation,
+    required this.onClose,
+  });
+
+  final CaptureItem item;
+  final int generation;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final still = item.kind == CaptureKind.still;
+    final source = [
+      item.source.app,
+      item.source.windowTitle,
+    ].whereType<String>().join(', ');
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onClose,
+      child: Semantics(
+        label: 'Preview of ${item.title}',
+        container: true,
+        child: ColoredBox(
+          color: c.well.withValues(alpha: 0.97),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(24, 20, 24, 12),
+            child: Column(
+              children: [
+                Expanded(
+                  child: Image.file(
+                    // A video's frames arrive with recording; show its poster.
+                    File(still ? item.mediaPath : item.thumbPath),
+                    key: ValueKey((item.mediaPath, generation)),
+                    fit: BoxFit.contain,
+                    gaplessPlayback: true,
+                    filterQuality: FilterQuality.medium,
+                    excludeFromSemantics: true,
+                    errorBuilder: (context, _, _) => Center(
+                      child: Text(
+                        'This capture cannot be shown.',
+                        style: TextStyle(color: c.secondary),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  item.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  [
+                    formatCaptureTime(item.created),
+                    if (item.edited) 'Edited',
+                    '${item.widthPx} × ${item.heightPx} px',
+                    formatBytes(item.bytes),
+                    if (source.isNotEmpty) source,
+                  ].join(' · '),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 11.5, color: c.secondary),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ActionBar extends StatelessWidget {
+  const _ActionBar({
+    required this.selected,
+    required this.previewing,
+    required this.onPreview,
+    required this.controller,
+  });
+
+  final CaptureItem? selected;
+  final bool previewing;
+  final VoidCallback onPreview;
+  final LibraryController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final item = selected;
+    VoidCallback? on(void Function(CaptureItem) action) =>
+        item == null ? null : () => action(item);
+    return Container(
+      color: c.bar,
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+      child: Row(
+        children: [
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  ActionButton(
+                    label: previewing ? 'Close Preview' : 'Preview',
+                    shortcut: 'Space',
+                    onPressed: item == null ? null : onPreview,
+                  ),
+                  ActionButton(
+                    label: 'Edit',
+                    shortcut: 'Return',
+                    onPressed: on(controller.openInEditor),
+                  ),
+                  ActionButton(
+                    label: 'Copy',
+                    shortcut: '⌘C',
+                    onPressed: on(controller.copy),
+                  ),
+                  ActionButton(
+                    label: 'Save As',
+                    shortcut: '⌘S',
+                    onPressed: on(controller.saveAs),
+                  ),
+                  ActionButton(
+                    label: 'Reveal',
+                    shortcut: '⌘R',
+                    onPressed: on(controller.reveal),
+                  ),
+                  ActionButton(
+                    label: 'Delete',
+                    shortcut: '⌘⌫',
+                    danger: true,
+                    onPressed: on(controller.delete),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The bottom line of the window: what just happened, with Undo when it can
+/// be taken back, and how many captures match. It has its own row so that a
+/// message never takes room from the actions above it.
+class _StatusBar extends StatelessWidget {
+  const _StatusBar({required this.state, required this.onUndo});
+
+  final LibraryState state;
+  final VoidCallback onUndo;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final notice = state.notice;
+    final small = TextStyle(fontSize: 11.5, color: c.secondary);
+    return Container(
+      color: c.bar,
+      height: 26,
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      child: Row(
+        children: [
+          Expanded(
+            child: Row(
+              children: [
+                if (notice != null)
+                  Flexible(
+                    child: Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        notice.text,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: notice.isError
+                            ? small.copyWith(color: c.danger)
+                            : small,
+                      ),
+                    ),
+                  ),
+                if (notice != null && notice.canUndo) ...[
+                  const SizedBox(width: 8),
+                  _UndoLink(onUndo: onUndo),
+                ],
+              ],
+            ),
+          ),
+          if (state.loaded) ...[
+            const SizedBox(width: 12),
+            Text(
+              state.total == 1 ? '1 capture' : '${state.total} captures',
+              style: small,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _UndoLink extends StatelessWidget {
+  const _UndoLink({required this.onUndo});
+
+  final VoidCallback onUndo;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Semantics(
+      button: true,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onUndo,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                'Undo',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  color: c.accent,
+                ),
+              ),
+              const SizedBox(width: 5),
+              const Keycap('⌘Z'),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+const _months = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', //
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+];
+
+/// When a capture was taken, briefly: `Today 15:35`, `Yesterday 09:02`,
+/// `28 Nov 15:35`, or with the year when it is not [now]'s.
+String formatCaptureTime(DateTime time, {DateTime? now}) {
+  now ??= DateTime.now();
+  String two(int n) => n.toString().padLeft(2, '0');
+  final clock = '${two(time.hour)}:${two(time.minute)}';
+  final days = DateTime(
+    now.year,
+    now.month,
+    now.day,
+  ).difference(DateTime(time.year, time.month, time.day)).inDays;
+  if (days == 0) return 'Today $clock';
+  if (days == 1) return 'Yesterday $clock';
+  final date = '${time.day} ${_months[time.month - 1]}';
+  return time.year == now.year ? '$date $clock' : '$date ${time.year}';
+}
+
+/// A file size, briefly.
+String formatBytes(int bytes) {
+  if (bytes < 1000) return '$bytes B';
+  if (bytes < 1000 * 1000) return '${(bytes / 1000).round()} KB';
+  return '${(bytes / 1e6).toStringAsFixed(1)} MB';
+}

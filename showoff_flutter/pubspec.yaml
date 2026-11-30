@@ -1,0 +1,26 @@
+name: showoff_flutter
+description: ShowOff, a keyboard-first screenshot and screen recording app.
+publish_to: none
+version: 0.0.1+1
+resolution: workspace
+
+environment:
+  sdk: ^3.15.0-192.0.dev
+
+dependencies:
+  ffi: ^2.2.0
+  flutter:
+    sdk: flutter
+  flutter_riverpod: ^3.0.0
+  material_ui: ^1.1.0
+  showoff_core: any
+  showoff_core_api: any
+
+dev_dependencies:
+  flutter_lints: ^6.0.0
+  flutter_test:
+    sdk: flutter
+  showoff_core_fake: any
+
+flutter:
+  uses-material-design: true
