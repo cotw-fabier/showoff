@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc de01266114b3210fd8f2b4ff5b73429f30b12c4298bbd7cdfe93bd511cc56f7c # shrinks to shapes = [Rectangle(Rectangle { rect: Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, stroke: Stroke { color: Color { r: 0, g: 0, b: 0, a: 0 }, width: 0.0 }, fill: None, corner_radius: 0.0, opacity: 0.19690183074961226 })], crop = None
+cc d5442c1c4c6c1ca8c756a829ced0ea56cc6e9d5f711705eb3244c904800367bc # shrinks to s = Arrow(Arrow { from: Point { x: 0.0, y: 0.0 }, to: Point { x: 0.0, y: 0.0 }, stroke: Stroke { color: Color { r: 0, g: 0, b: 0, a: 0 }, width: 0.0 }, head: None, opacity: 0.9043803029354753 }), id = 0, index = 0, crop = None
+cc 4a3515cc8d78b8194a57d4cb8a12a9ac50aa82829ff139c865608d077fbd53ac # shrinks to ops = [Add(Arrow(Arrow { from: Point { x: 0.0, y: 0.0 }, to: Point { x: 0.0, y: 0.0 }, stroke: Stroke { color: Color { r: 0, g: 0, b: 0, a: 0 }, width: 0.0 }, head: None, opacity: 0.0 }), None), Move(0, 0.0, 11.324025389800141, Some(1)), Redo, Move(0, 0.0, -8.628468676518366, Some(1))]

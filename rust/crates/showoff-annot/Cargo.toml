@@ -1,0 +1,20 @@
+[package]
+name = "showoff-annot"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+# `float_roundtrip`: a number read back from JSON is the number written.
+# Without it serde_json may be one ulp off, and documents would not round-trip.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+
+[lints]
+workspace = true

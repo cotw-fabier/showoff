@@ -1,0 +1,46 @@
+[package]
+name = "showoff-craft"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+showoff-annot = { workspace = true }
+filmcraft-engine = { workspace = true }
+filmcraft-project = { workspace = true }
+filmcraft-render = { workspace = true }
+filmcraft-gpu = { workspace = true }
+filmcraft-time = { workspace = true }
+filmcraft-frame = { workspace = true }
+filmcraft-geom = { workspace = true }
+wgpu = { workspace = true }
+wgpu-hal = { workspace = true }
+objc2-metal = { workspace = true }
+objc2-io-surface = { workspace = true }
+objc2-core-foundation = { workspace = true }
+pollster = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+png = { workspace = true }
+tempfile = { workspace = true }
+
+[[example]]
+name = "render_sample"
+
+# `unsafe` is denied, not forbidden, so that exactly one module
+# (`src/surface.rs`, the IOSurface import) can allow it. Every block there
+# carries a SAFETY comment. Keep the rest in step with [workspace.lints].
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+dbg_macro = "deny"
+todo = "warn"
