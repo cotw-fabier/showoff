@@ -1,0 +1,41 @@
+[package]
+name = "showoff-dest"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror = { workspace = true }
+log = { workspace = true }
+png = { workspace = true }
+image-webp = { workspace = true }
+libc = { workspace = true }
+objc2 = { workspace = true }
+objc2-foundation = { workspace = true }
+objc2-app-kit = { workspace = true }
+objc2-core-foundation = { workspace = true }
+objc2-core-graphics = { workspace = true }
+objc2-image-io = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+proptest = { workspace = true }
+# Only the example uses it, to measure ImageIO's JPEG against pure Rust.
+jpeg-encoder = { workspace = true }
+
+# The pasteboard, ImageIO and `localtime_r` are C and Objective-C calls.
+# `unsafe` is allowed in this crate and confined to `src/sys.rs`, which is
+# the only module that lifts the crate-level `deny`. Every block carries a
+# SAFETY comment. Keep the rest in step with [workspace.lints].
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+dbg_macro = "deny"
+todo = "warn"
