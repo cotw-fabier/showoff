@@ -1,0 +1,110 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.95"
+publish = false
+
+# Every dependency is declared here once; crates say `{ workspace = true }`.
+[workspace.dependencies]
+showoff-types = { path = "crates/showoff-types" }
+showoff-hotkey = { path = "crates/showoff-hotkey" }
+showoff-core = { path = "crates/showoff-core" }
+showoff-api = { path = "crates/showoff-api" }
+showoff-capture = { path = "crates/showoff-capture" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+log = "0.4"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time"] }
+parking_lot = "0.12"
+clap = { version = "4", features = ["derive"] }
+# Posts to a Dart native port without linking the Dart SDK.
+allo-isolate = { version = "0.1.27", default-features = false }
+# Carbon hotkeys on macOS; no permission needed.
+global-hotkey = "0.10"
+# Main-queue dispatch on Apple platforms.
+dispatch2 = "0.3"
+# ScreenCaptureKit (showoff-capture; showoff-record in M2). Builds a Swift
+# bridge: the final binary needs `-Wl,-rpath,/usr/lib/swift`.
+screencapturekit = { version = "12.0", features = ["macos_15_0", "async"] }
+# Objective-C messaging (NSScreen names in showoff-capture).
+objc2 = "0.6"
+# PNG: written by showoff-dest and the showoff-capture example, read by
+# showoff-library (thumbnails) and showoff-core (re-encoded exports).
+png = "0.18"
+
+# showoff-dest and showoff-library (wave 20261130153507-3).
+showoff-dest = { path = "crates/showoff-dest" }
+showoff-library = { path = "crates/showoff-library" }
+# Pasteboard, ImageIO, colour spaces and local time for showoff-dest.
+objc2-foundation = "0.3"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard", "NSPasteboardItem"] }
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+objc2-image-io = "0.3"
+libc = "0.2"
+# Lossless WebP, pure Rust (ImageIO cannot write WebP).
+image-webp = "0.2"
+# JPEG, pure Rust. Dev-dependency of showoff-dest only: its example measures
+# it against ImageIO, which is what ships.
+jpeg-encoder = { version = "0.7", features = ["simd"] }
+# The library index. SQLite itself is public domain and built in.
+rusqlite = { version = "0.43", features = ["bundled"] }
+ulid = "1"
+# Moves a bundle to the Trash through NSFileManager (no Finder scripting).
+trash = { version = "5.4", default-features = false }
+tempfile = "3"
+proptest = "1"
+
+# showoff-annot and showoff-craft (wave 20261130153507-4).
+showoff-annot = { path = "crates/showoff-annot" }
+showoff-craft = { path = "crates/showoff-craft" }
+# FilmCraft, pinned at the M0 rev. Only showoff-craft may depend on these.
+filmcraft-engine = { git = "https://github.com/storytold/filmcraft", rev = "431d5df1b1d0d2f4732e7b3d9140787ea96df575" }
+filmcraft-project = { git = "https://github.com/storytold/filmcraft", rev = "431d5df1b1d0d2f4732e7b3d9140787ea96df575" }
+filmcraft-render = { git = "https://github.com/storytold/filmcraft", rev = "431d5df1b1d0d2f4732e7b3d9140787ea96df575" }
+filmcraft-gpu = { git = "https://github.com/storytold/filmcraft", rev = "431d5df1b1d0d2f4732e7b3d9140787ea96df575" }
+filmcraft-time = { git = "https://github.com/storytold/filmcraft", rev = "431d5df1b1d0d2f4732e7b3d9140787ea96df575" }
+filmcraft-frame = { git = "https://github.com/storytold/filmcraft", rev = "431d5df1b1d0d2f4732e7b3d9140787ea96df575" }
+filmcraft-geom = { git = "https://github.com/storytold/filmcraft", rev = "431d5df1b1d0d2f4732e7b3d9140787ea96df575" }
+# Same major as filmcraft-gpu (wgpu types cross that boundary); Metal is chosen here.
+wgpu = { version = "30", default-features = false, features = ["wgsl", "metal"] }
+wgpu-hal = { version = "30", default-features = false, features = ["metal"] }
+# IOSurface import for the preview texture (showoff-craft).
+objc2-metal = { version = "0.3.2", features = ["objc2-io-surface"] }
+objc2-io-surface = "0.3.2"
+pollster = "1"
+
+[workspace.lints.rust]
+# Crates that need `unsafe` (capture, record, audio, input, ffi) override this
+# in their own manifest. See docs/CONVENTIONS.md.
+unsafe_code = "forbid"
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+dbg_macro = "deny"
+todo = "warn"
+
+[profile.dev]
+# Line tables keep file and line in backtraces at a fraction of the disk cost.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+opt-level = 1
+
+[profile.release]
+# `unwind`, not `abort`: every FFI entry point relies on `catch_unwind`.
+panic = "unwind"
+lto = "thin"
+codegen-units = 16
+strip = "debuginfo"

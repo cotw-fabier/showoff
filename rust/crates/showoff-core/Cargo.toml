@@ -1,0 +1,29 @@
+[package]
+name = "showoff-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+showoff-types = { workspace = true }
+showoff-hotkey = { workspace = true }
+showoff-capture = { workspace = true }
+showoff-library = { workspace = true }
+showoff-dest = { workspace = true }
+# The edit session: the document model, and the engine that draws it. The
+# engine is only ever called from the `showoff-engine` thread (src/edit.rs).
+showoff-annot = { workspace = true }
+showoff-craft = { workspace = true }
+png = { workspace = true }
+log = { workspace = true }
+parking_lot = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

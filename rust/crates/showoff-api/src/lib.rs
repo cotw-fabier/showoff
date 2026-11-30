@@ -1,0 +1,219 @@
+//! The transport-neutral protocol: op dispatch over a [`CoreBackend`].
+//!
+//! `showoff-ffi` puts a C ABI on this; `showoff-cli` calls it in process. A
+//! test backend can stand in for the real core.
+
+use std::sync::Arc;
+
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+use showoff_core::{Core, CoreConfig, RetainedSurface};
+use showoff_types::{
+    CoreError, EditApplyRequest, EditAttachTextureRequest, EditHitTestRequest, EditSessionRef,
+    Empty, Envelope, ErrorCode, Event, ExportRequest, HotkeyBinding, HotkeyId, ItemId,
+    LibraryListRequest, Op, PermissionRequest, SnapshotRequest, TakeRequest, UiRequest,
+};
+use tokio::sync::broadcast;
+
+pub use showoff_core::BoxFuture;
+
+/// What the dispatcher needs from a core.
+pub trait CoreBackend: Send + Sync + 'static {
+    /// Perform one op.
+    fn call(&self, op: Op, payload: Vec<u8>) -> BoxFuture<'_, Result<Value, CoreError>>;
+
+    /// Listen for events.
+    fn subscribe(&self) -> broadcast::Receiver<Event>;
+
+    /// Redeem a surface token from a reply (`so_surface_take`). Tokens live
+    /// 10 seconds and work once.
+    fn take_surface(&self, token: u64) -> Option<Box<dyn RetainedSurface>>;
+}
+
+fn decode<T: DeserializeOwned>(op: Op, payload: &[u8]) -> Result<T, CoreError> {
+    serde_json::from_slice(payload)
+        .map_err(|e| CoreError::new(ErrorCode::InvalidArgument, format!("{}: {e}", op.name())))
+}
+
+fn encode<T: serde::Serialize>(value: &T) -> Result<Value, CoreError> {
+    serde_json::to_value(value).map_err(|e| CoreError::new(ErrorCode::Internal, e.to_string()))
+}
+
+/// The reply of an op with nothing to say: `{}`.
+fn empty() -> Result<Value, CoreError> {
+    encode(&Empty {})
+}
+
+impl CoreBackend for Core {
+    fn call(&self, op: Op, payload: Vec<u8>) -> BoxFuture<'_, Result<Value, CoreError>> {
+        Box::pin(async move {
+            match op {
+                // Ops without a payload ignore whatever was sent.
+                Op::CorePing => encode(&self.ping()),
+                Op::CoreInfo => encode(&self.info()),
+                Op::HotkeyRegister => {
+                    let binding: HotkeyBinding = decode(op, &payload)?;
+                    self.register_hotkey(binding).await?;
+                    empty()
+                }
+                Op::HotkeyUnregister => {
+                    let id: HotkeyId = decode(op, &payload)?;
+                    self.unregister_hotkey(id.id).await?;
+                    empty()
+                }
+                Op::SettingsGet => encode(&self.settings()),
+                Op::SettingsSet => {
+                    let patch: Value = decode(op, &payload)?;
+                    encode(&self.set_settings(&patch).await?)
+                }
+                Op::PermissionStatus => encode(&self.permission_status().await?),
+                Op::PermissionRequest => {
+                    let request: PermissionRequest = decode(op, &payload)?;
+                    encode(&self.request_permission(request.kind).await?)
+                }
+                Op::CaptureContent => encode(&self.content().await?),
+                Op::CaptureSnapshot => {
+                    let request: SnapshotRequest = decode(op, &payload)?;
+                    encode(&self.snapshot(request.display).await?)
+                }
+                Op::CaptureTake => {
+                    let request: TakeRequest = decode(op, &payload)?;
+                    encode(&self.take(request).await?)
+                }
+                Op::LibraryList => {
+                    let request: LibraryListRequest = decode(op, &payload)?;
+                    encode(&self.library_list(request).await?)
+                }
+                Op::LibraryGet => {
+                    let id: ItemId = decode(op, &payload)?;
+                    encode(&self.library_get(id.id).await?)
+                }
+                Op::LibraryDelete => {
+                    let id: ItemId = decode(op, &payload)?;
+                    self.library_delete(id.id).await?;
+                    empty()
+                }
+                Op::LibraryReveal => {
+                    let id: ItemId = decode(op, &payload)?;
+                    self.library_reveal(id.id).await?;
+                    empty()
+                }
+                Op::ExportRun => {
+                    let request: ExportRequest = decode(op, &payload)?;
+                    encode(&self.export(request).await?)
+                }
+                Op::EditOpen => {
+                    let id: ItemId = decode(op, &payload)?;
+                    encode(&self.edit_open(id.id).await?)
+                }
+                Op::EditApply => {
+                    let request: EditApplyRequest = decode(op, &payload)?;
+                    encode(&self.edit_apply(request).await?)
+                }
+                Op::EditEndGesture => {
+                    let request: EditSessionRef = decode(op, &payload)?;
+                    encode(&self.edit_end_gesture(request.session).await?)
+                }
+                Op::EditUndo => {
+                    let request: EditSessionRef = decode(op, &payload)?;
+                    encode(&self.edit_undo(request.session).await?)
+                }
+                Op::EditRedo => {
+                    let request: EditSessionRef = decode(op, &payload)?;
+                    encode(&self.edit_redo(request.session).await?)
+                }
+                Op::EditAttachTexture => {
+                    let request: EditAttachTextureRequest = decode(op, &payload)?;
+                    self.edit_attach_texture(request.session, request.texture)
+                        .await?;
+                    empty()
+                }
+                Op::EditClose => {
+                    let request: EditSessionRef = decode(op, &payload)?;
+                    encode(&self.edit_close(request.session).await?)
+                }
+                Op::EditHitTest => {
+                    let request: EditHitTestRequest = decode(op, &payload)?;
+                    encode(&self.edit_hit_test(request).await?)
+                }
+                Op::EditRevert => {
+                    let request: EditSessionRef = decode(op, &payload)?;
+                    encode(&self.edit_revert(request.session).await?)
+                }
+                Op::UiRequest => {
+                    let request: UiRequest = decode(op, &payload)?;
+                    self.ui_request(request)?;
+                    empty()
+                }
+            }
+        })
+    }
+
+    fn subscribe(&self) -> broadcast::Receiver<Event> {
+        Core::subscribe(self)
+    }
+
+    fn take_surface(&self, token: u64) -> Option<Box<dyn RetainedSurface>> {
+        Core::take_surface(self, token)
+    }
+}
+
+/// One front-end's view of the core.
+#[derive(Clone)]
+pub struct Session {
+    backend: Arc<dyn CoreBackend>,
+}
+
+impl Session {
+    /// A session over a new real core.
+    pub fn open(config: CoreConfig) -> Result<Self, CoreError> {
+        Ok(Self::over(Arc::new(Core::open(config)?)))
+    }
+
+    /// A session over a core the caller keeps a handle on.
+    pub fn over(core: Arc<Core>) -> Self {
+        Self::with_backend(core)
+    }
+
+    /// A session over any backend.
+    pub fn with_backend(backend: Arc<dyn CoreBackend>) -> Self {
+        Self { backend }
+    }
+
+    /// Perform the op with this wire code and wrap the outcome for the wire.
+    /// Never fails: an error is a response too.
+    pub async fn call(&self, request_id: u64, op_code: u32, payload: Vec<u8>) -> Envelope {
+        let result = match Op::from_code(op_code) {
+            Some(op) => self.backend.call(op, payload).await,
+            None => Err(CoreError::new(
+                ErrorCode::UnknownOp,
+                format!("op {op_code}"),
+            )),
+        };
+        match result {
+            Ok(value) => Envelope::Response {
+                id: request_id,
+                ok: Some(value),
+                err: None,
+            },
+            Err(err) => Envelope::Response {
+                id: request_id,
+                ok: None,
+                err: Some(err),
+            },
+        }
+    }
+
+    /// Listen for events.
+    pub fn subscribe(&self) -> broadcast::Receiver<Event> {
+        self.backend.subscribe()
+    }
+
+    /// Redeem a surface token from a reply.
+    pub fn take_surface(&self, token: u64) -> Option<Box<dyn RetainedSurface>> {
+        self.backend.take_surface(token)
+    }
+}
+
+#[cfg(test)]
+mod tests;

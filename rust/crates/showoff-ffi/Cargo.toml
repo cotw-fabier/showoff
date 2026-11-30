@@ -1,0 +1,39 @@
+[package]
+name = "showoff-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+# No `name =` override: native_toolchain_rust derives the artifact file name
+# from the package name, so the library must stay `showoff_ffi`.
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[dependencies]
+showoff-types = { workspace = true }
+showoff-api = { workspace = true }
+showoff-core = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+allo-isolate = { workspace = true }
+log = { workspace = true }
+parking_lot = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+png = { workspace = true }
+
+# The C ABI: `unsafe extern "C"` is the point of this crate.
+[lints.rust]
+unsafe_code = "allow"
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+dbg_macro = "deny"
+todo = "warn"

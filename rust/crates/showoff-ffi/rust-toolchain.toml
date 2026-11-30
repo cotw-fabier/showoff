@@ -1,0 +1,8 @@
+# The compiler every crate builds with. Bumped deliberately, in its own wave.
+# rust/crates/showoff-ffi/rust-toolchain.toml is a byte-identical copy: the
+# native_toolchain_rust hook reads the toolchain file from the crate it builds.
+# `make check` diffs the two.
+[toolchain]
+channel = "1.100.0"
+components = ["rustfmt", "clippy"]
+targets = ["aarch64-apple-darwin"]

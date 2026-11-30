@@ -1,0 +1,23 @@
+# Spec section 9: permissive licences, plus MPL-2.0 for dependencies linked
+# unmodified (FilmCraft pulls in symphonia).
+[licenses]
+allow = [
+  "MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "Zlib", "BSD-2-Clause",
+  "BSD-3-Clause", "ISC", "Unicode-3.0", "CC0-1.0", "BSL-1.0", "0BSD", "MPL-2.0",
+]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "allow"
+deny = [
+  # AGPL; spec section 9.
+  { crate = "gifski" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-git = []
+
+[sources.allow-org]
+github = ["storytold"]
