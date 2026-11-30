@@ -1,0 +1,8 @@
+[toolchain]
+# native_toolchain_rust refuses `stable`; it wants an exact version.
+# 1.99.0 is already installed on the spike machine. Pinning 1.100.0 would make
+# rustup download a second copy of the toolchain (the installed 1.100.0 is
+# registered under the name `stable`), which the wave rules forbid.
+channel = "1.99.0"
+# Only the host target: rustup auto-installs every target listed here.
+targets = ["aarch64-apple-darwin"]

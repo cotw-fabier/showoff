@@ -1,0 +1,52 @@
+[package]
+name = "craft-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+
+# Standalone: not part of any other workspace in this repo.
+[workspace]
+
+# The cdylib is what the Flutter spike loads at runtime (spike 1 end to end); the rlib keeps the
+# bins working.
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+filmcraft-engine = { git = "https://github.com/storytold/filmcraft", rev = "431d5df1b1d0d2f4732e7b3d9140787ea96df575" }
+filmcraft-project = { git = "https://github.com/storytold/filmcraft", rev = "431d5df1b1d0d2f4732e7b3d9140787ea96df575" }
+filmcraft-render = { git = "https://github.com/storytold/filmcraft", rev = "431d5df1b1d0d2f4732e7b3d9140787ea96df575" }
+filmcraft-gpu = { git = "https://github.com/storytold/filmcraft", rev = "431d5df1b1d0d2f4732e7b3d9140787ea96df575" }
+filmcraft-export = { git = "https://github.com/storytold/filmcraft", rev = "431d5df1b1d0d2f4732e7b3d9140787ea96df575" }
+filmcraft-platform = { git = "https://github.com/storytold/filmcraft", rev = "431d5df1b1d0d2f4732e7b3d9140787ea96df575" }
+filmcraft-media = { git = "https://github.com/storytold/filmcraft", rev = "431d5df1b1d0d2f4732e7b3d9140787ea96df575" }
+filmcraft-codecs = { git = "https://github.com/storytold/filmcraft", rev = "431d5df1b1d0d2f4732e7b3d9140787ea96df575" }
+filmcraft-time = { git = "https://github.com/storytold/filmcraft", rev = "431d5df1b1d0d2f4732e7b3d9140787ea96df575" }
+filmcraft-geom = { git = "https://github.com/storytold/filmcraft", rev = "431d5df1b1d0d2f4732e7b3d9140787ea96df575" }
+filmcraft-frame = { git = "https://github.com/storytold/filmcraft", rev = "431d5df1b1d0d2f4732e7b3d9140787ea96df575" }
+# Same major as filmcraft-gpu; the Metal backend is selected here (filmcraft-gpu asks for none).
+wgpu = { version = "30", default-features = false, features = ["wgsl", "metal"] }
+serde_json = "1"
+# IOSurface interop (question 3). Same versions the wgpu Metal backend already resolves to.
+wgpu-hal = { version = "30", default-features = false, features = ["metal"] }
+objc2 = "0.6"
+objc2-metal = { version = "0.3.2", features = ["objc2-io-surface"] }
+objc2-io-surface = "0.3.2"
+objc2-core-foundation = "0.3.2"
+pollster = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+# Mirror upstream's dev profile: codecs are unusable at opt-level 0.
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+# Upstream ships with lto = "thin", codegen-units = 1 (measured once for question 1: see notes).
+# The spike iterates without LTO: the thin-LTO link alone is ~47 s per change.
+[profile.release]
+debug = false

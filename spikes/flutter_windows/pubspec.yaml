@@ -1,0 +1,22 @@
+name: flutter_windows
+description: "ShowOff spike 2: Flutter master multi-window + IOSurface external texture."
+publish_to: 'none'
+version: 0.0.1+1
+
+# Standalone on purpose: no `resolution: workspace`.
+environment:
+  sdk: ^3.15.0-192.0.dev
+
+dependencies:
+  flutter:
+    sdk: flutter
+  ffi: ^2.1.0
+  hooks: ^2.1.0
+  code_assets: ^2.2.0
+  native_toolchain_rust: ^1.1.1
+
+dev_dependencies:
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: false

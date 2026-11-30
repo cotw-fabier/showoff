@@ -1,0 +1,10 @@
+[package]
+name = "spike_hello"
+version = "0.0.1"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "staticlib"]
+
+[workspace]
