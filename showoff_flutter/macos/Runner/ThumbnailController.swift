@@ -1,0 +1,388 @@
+import AppKit
+
+/// The corner preview shown after a capture (spec 4.4): the thumbnail the
+/// core wrote, for a few seconds, in a small floating panel that never takes
+/// key status or activates the app.
+///
+/// - Hovering pauses the countdown and shows the actions.
+/// - Dragging it out drops the capture's file into another app.
+/// - A click asks Dart to open the editor (`ui.request editor.open`).
+/// - While hovered, the action keys are temporary global hotkeys with
+///   Command held, so they cannot collide with the overlay's bare keys.
+/// - A new capture replaces what is shown.
+@MainActor
+final class ThumbnailController: NSObject, NSDraggingSource {
+  private static let lifetime: TimeInterval = 6
+  private static let lifetimeAfterHover: TimeInterval = 3
+  private static let margin: CGFloat = 20
+
+  private let client: CoreClient
+  private let panel: ThumbnailPanel
+  private let view: ThumbnailView
+  private let keys: TemporaryHotkeys
+  private var item: CaptureItem?
+  private var filePath: String?
+  private var timer: Timer?
+  private var hovered = false
+  private var dragging = false
+
+  static let keyMap: [(name: String, accelerator: String)] = [
+    ("copy", "cmd+KeyC"), ("save", "cmd+KeyS"), ("reveal", "cmd+KeyR"), ("delete", "cmd+Backspace"),
+  ]
+
+  init(client: CoreClient) {
+    self.client = client
+    panel = ThumbnailPanel()
+    view = ThumbnailView(frame: NSRect(x: 0, y: 0, width: 240, height: 150))
+    keys = TemporaryHotkeys(client: client, prefix: "thumb.key.", keys: Self.keyMap)
+    super.init()
+    panel.contentView = view
+    view.controller = self
+  }
+
+  var isVisible: Bool { panel.isVisible }
+  var frameOnScreen: NSRect { panel.frame }
+
+  // MARK: Showing
+
+  func show(_ finished: CaptureFinished) {
+    let capture = finished.item
+    item = capture
+    // What a drag hands over: the exported file if one was saved, else the
+    // capture's media file inside its library bundle.
+    filePath = finished.savedPath ?? capture.mediaPath
+    let image = capture.thumbPath.flatMap { NSImage(contentsOfFile: $0) } ?? NSImage(contentsOfFile: capture.mediaPath)
+    let pixels = "\(capture.widthPx) \u{00D7} \(capture.heightPx)"
+    view.showCapture(image: image, caption: finished.copied == true ? "\(pixels)  \u{00B7}  copied" : pixels)
+    present(size: ThumbnailView.fittingSize(for: image))
+  }
+
+  /// A short notice in the same corner: a failed capture, or an action's result.
+  func showMessage(_ text: String) {
+    item = nil
+    filePath = nil
+    view.showMessage(text)
+    present(size: CGSize(width: 300, height: 64))
+  }
+
+  private func present(size: CGSize) {
+    let mouse = NSEvent.mouseLocation
+    let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.screens.first
+    guard let area = screen?.visibleFrame else { return }
+    let frame = NSRect(
+      x: area.maxX - size.width - Self.margin, y: area.minY + Self.margin, width: size.width, height: size.height)
+    panel.setFrame(frame, display: true)
+    panel.orderFrontRegardless()
+    setHovered(NSMouseInRect(mouse, frame, false))
+    if !hovered { startTimer(Self.lifetime) }
+  }
+
+  func dismiss() {
+    timer?.invalidate()
+    timer = nil
+    hovered = false
+    keys.deactivate()
+    panel.orderOut(nil)
+    view.clear()
+    item = nil
+    filePath = nil
+  }
+
+  private func startTimer(_ seconds: TimeInterval) {
+    timer?.invalidate()
+    timer = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { [weak self] _ in
+      MainActor.assumeIsolated { self?.dismiss() }
+    }
+  }
+
+  // MARK: Hover
+
+  func setHovered(_ inside: Bool) {
+    guard panel.isVisible else { return }
+    hovered = inside
+    view.setActionsVisible(inside && item != nil)
+    if inside {
+      timer?.invalidate()
+      timer = nil
+      if item != nil { keys.activate() }
+    } else {
+      keys.deactivate()
+      if !dragging { startTimer(Self.lifetimeAfterHover) }
+    }
+  }
+
+  // MARK: Actions
+
+  enum Action: String {
+    case copy, save, reveal, delete
+  }
+
+  /// A `hotkey.pressed` id. Returns false if it is not one of the thumbnail's.
+  func handleHotkey(id: String) -> Bool {
+    guard let name = keys.name(forEvent: id) else { return false }
+    if let action = Action(rawValue: name) { perform(action) }
+    return true
+  }
+
+  func perform(_ action: Action) {
+    guard let capture = item else { return }
+    Task {
+      do {
+        switch action {
+        case .copy:
+          let _: ExportReply = try await client.call(.exportRun, ExportRequest(id: capture.id, destination: "clipboard"))
+          finish("Copied")
+        case .save:
+          let reply: ExportReply = try await client.call(.exportRun, ExportRequest(id: capture.id, destination: "file"))
+          finish(reply.path.map { "Saved \(($0 as NSString).lastPathComponent)" } ?? "Saved")
+        case .reveal:
+          try await client.send(.libraryReveal, ItemId(id: capture.id))
+          dismiss()
+        case .delete:
+          try await client.send(.libraryDelete, ItemId(id: capture.id))
+          finish("Deleted")
+        }
+      } catch {
+        let reason = (error as? CoreError)?.message ?? String(describing: error)
+        showMessage("Could not \(action.rawValue): \(reason)")
+      }
+    }
+  }
+
+  private func finish(_ text: String) {
+    keys.deactivate()
+    showMessage(text)
+    startTimer(1.5)
+  }
+
+  /// A click that was not a drag: open the capture in the editor.
+  func clicked() {
+    guard let capture = item else {
+      dismiss()
+      return
+    }
+    Task {
+      try? await client.send(.uiRequest, UiRequest(action: "editor.open", args: UiArgs(id: capture.id)))
+    }
+    dismiss()
+  }
+
+  // MARK: Drag out
+
+  func beginDrag(with event: NSEvent) {
+    guard let path = filePath, FileManager.default.fileExists(atPath: path) else { return }
+    let dragItem = NSDraggingItem(pasteboardWriter: NSURL(fileURLWithPath: path))
+    dragItem.setDraggingFrame(view.bounds, contents: view.dragImage())
+    dragging = true
+    timer?.invalidate()
+    view.beginDraggingSession(with: [dragItem], event: event, source: self)
+  }
+
+  nonisolated func draggingSession(
+    _ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext
+  ) -> NSDragOperation {
+    context == .outsideApplication ? .copy : []
+  }
+
+  nonisolated func draggingSession(
+    _ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation
+  ) {
+    MainActor.assumeIsolated {
+      dragging = false
+      if operation.isEmpty {
+        setHovered(NSMouseInRect(NSEvent.mouseLocation, panel.frame, false))
+      } else {
+        dismiss()
+      }
+    }
+  }
+}
+
+final class ThumbnailPanel: NSPanel {
+  override var canBecomeKey: Bool { false }
+  override var canBecomeMain: Bool { false }
+
+  init() {
+    super.init(
+      contentRect: NSRect(x: 0, y: 0, width: 240, height: 150), styleMask: [.borderless, .nonactivatingPanel],
+      backing: .buffered, defer: false)
+    isOpaque = false
+    backgroundColor = .clear
+    hasShadow = true
+    isFloatingPanel = true
+    level = .statusBar  // After isFloatingPanel, which resets it.
+    collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+    hidesOnDeactivate = false
+    isReleasedWhenClosed = false
+    animationBehavior = .utilityWindow
+    isMovable = false
+  }
+}
+
+/// A button that works in a window that is not key.
+private final class ThumbnailButton: NSButton {
+  override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+final class ThumbnailView: NSView {
+  weak var controller: ThumbnailController?
+  private let imageView = NSImageView()
+  private let caption = NSTextField(labelWithString: "")
+  private let message = NSTextField(wrappingLabelWithString: "")
+  private let actions = NSView()
+  private let hint = NSTextField(labelWithString: "\u{2318}C copy   \u{2318}S save   \u{2318}R reveal   \u{2318}\u{232B} delete")
+  private var downPoint: NSPoint?
+  private var dragStarted = false
+
+  static func fittingSize(for image: NSImage?) -> CGSize {
+    guard let size = image?.size, size.width > 0, size.height > 0 else { return CGSize(width: 240, height: 150) }
+    let fit = min(260 / size.width, 170 / size.height, 1)
+    return CGSize(width: max(size.width * fit, 200), height: max(size.height * fit, 96))
+  }
+
+  override init(frame: NSRect) {
+    super.init(frame: frame)
+    wantsLayer = true
+    layer?.cornerRadius = 10
+    layer?.masksToBounds = true
+    layer?.backgroundColor = NSColor(white: 0.1, alpha: 0.96).cgColor
+    layer?.borderWidth = 1
+    layer?.borderColor = NSColor(white: 1, alpha: 0.25).cgColor
+
+    imageView.imageScaling = .scaleProportionallyUpOrDown
+    imageView.autoresizingMask = [.width, .height]
+    imageView.frame = bounds
+    imageView.unregisterDraggedTypes()
+    addSubview(imageView)
+
+    caption.font = .monospacedDigitSystemFont(ofSize: 10, weight: .medium)
+    caption.textColor = .white
+    caption.drawsBackground = true
+    caption.backgroundColor = NSColor(white: 0, alpha: 0.6)
+    addSubview(caption)
+
+    message.font = .systemFont(ofSize: 12, weight: .medium)
+    message.textColor = .white
+    message.alignment = .center
+    message.maximumNumberOfLines = 3
+    message.isHidden = true
+    addSubview(message)
+
+    actions.wantsLayer = true
+    actions.layer?.backgroundColor = NSColor(white: 0, alpha: 0.55).cgColor
+    actions.autoresizingMask = [.width, .height]
+    actions.frame = bounds
+    actions.isHidden = true
+    addSubview(actions)
+
+    hint.font = .systemFont(ofSize: 10, weight: .regular)
+    hint.textColor = NSColor(white: 1, alpha: 0.85)
+    hint.alignment = .center
+    actions.addSubview(hint)
+
+    let specs: [(String, String, ThumbnailController.Action)] = [
+      ("doc.on.doc", "Copy", .copy), ("square.and.arrow.down", "Save", .save),
+      ("folder", "Reveal in Finder", .reveal), ("trash", "Delete", .delete),
+    ]
+    for (index, spec) in specs.enumerated() {
+      let image = NSImage(systemSymbolName: spec.0, accessibilityDescription: spec.1) ?? NSImage()
+      let button = ThumbnailButton(image: image, target: self, action: #selector(buttonPressed(_:)))
+      button.tag = index
+      button.isBordered = false
+      button.contentTintColor = .white
+      button.symbolConfiguration = .init(pointSize: 17, weight: .medium)
+      button.toolTip = spec.1
+      button.setAccessibilityLabel(spec.1)
+      actions.addSubview(button)
+    }
+
+    addTrackingArea(
+      NSTrackingArea(
+        rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil))
+  }
+
+  required init?(coder: NSCoder) { fatalError("not used") }
+
+  override func layout() {
+    super.layout()
+    caption.sizeToFit()
+    caption.frame.origin = NSPoint(x: 6, y: 6)
+    let room = bounds.insetBy(dx: 12, dy: 8)
+    let needed = min(message.sizeThatFits(NSSize(width: room.width, height: 400)).height, room.height)
+    message.frame = NSRect(x: room.minX, y: room.midY - needed / 2, width: room.width, height: needed)
+    hint.sizeToFit()
+    hint.frame = NSRect(x: 0, y: bounds.height - hint.frame.height - 8, width: bounds.width, height: hint.frame.height)
+    let buttons = actions.subviews.compactMap { $0 as? NSButton }
+    let spacing: CGFloat = 44
+    let start = bounds.midX - spacing * CGFloat(buttons.count - 1) / 2
+    for (index, button) in buttons.enumerated() {
+      button.frame = NSRect(x: start + spacing * CGFloat(index) - 16, y: bounds.midY - 22, width: 32, height: 32)
+    }
+  }
+
+  func showCapture(image: NSImage?, caption text: String) {
+    imageView.image = image
+    imageView.isHidden = false
+    caption.stringValue = " \(text) "
+    caption.isHidden = false
+    message.isHidden = true
+    needsLayout = true
+  }
+
+  func showMessage(_ text: String) {
+    imageView.image = nil
+    imageView.isHidden = true
+    caption.isHidden = true
+    actions.isHidden = true
+    message.stringValue = text
+    message.isHidden = false
+    needsLayout = true
+  }
+
+  func clear() {
+    imageView.image = nil
+    actions.isHidden = true
+  }
+
+  func setActionsVisible(_ visible: Bool) {
+    actions.isHidden = !visible
+  }
+
+  func dragImage() -> NSImage {
+    imageView.image ?? NSImage(size: bounds.size)
+  }
+
+  @objc private func buttonPressed(_ sender: NSButton) {
+    let all: [ThumbnailController.Action] = [.copy, .save, .reveal, .delete]
+    controller?.perform(all[sender.tag])
+  }
+
+  override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+  override func mouseEntered(with event: NSEvent) { controller?.setHovered(true) }
+  override func mouseExited(with event: NSEvent) { controller?.setHovered(false) }
+
+  override func mouseDown(with event: NSEvent) {
+    downPoint = event.locationInWindow
+    dragStarted = false
+  }
+
+  override func mouseDragged(with event: NSEvent) {
+    guard let down = downPoint, !dragStarted else { return }
+    let here = event.locationInWindow
+    if hypot(here.x - down.x, here.y - down.y) > 4 {
+      dragStarted = true
+      controller?.beginDrag(with: event)
+    }
+  }
+
+  override func mouseUp(with event: NSEvent) {
+    if downPoint != nil, !dragStarted { controller?.clicked() }
+    downPoint = nil
+  }
+
+  // The image view and labels must not swallow the mouse.
+  override func hitTest(_ point: NSPoint) -> NSView? {
+    let hit = super.hitTest(point)
+    return hit is NSButton ? hit : (hit == nil ? nil : self)
+  }
+}

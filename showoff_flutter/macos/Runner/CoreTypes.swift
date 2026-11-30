@@ -1,0 +1,252 @@
+import CoreGraphics
+import Foundation
+
+// The contract of wave 20261130153507 (docs/notes/WAVE_20261130153507.md) as
+// Swift sees it. Field names are the wire names in camelCase; the coders
+// convert to and from snake_case. Fields Swift does not read are left out or
+// optional, so an addition on the core side never breaks decoding here.
+
+/// Op codes. Stable; mirrors `showoff-types`.
+enum CoreOp: UInt32 {
+  case corePing = 1
+  case coreInfo = 2
+  case hotkeyRegister = 10
+  case hotkeyUnregister = 11
+  case settingsGet = 20
+  case settingsSet = 21
+  case permissionStatus = 30
+  case permissionRequest = 31
+  case captureContent = 40
+  case captureSnapshot = 41
+  case captureTake = 42
+  case libraryList = 50
+  case libraryGet = 51
+  case libraryDelete = 52
+  case libraryReveal = 53
+  case exportRun = 60
+  // Edit session (wave 20261130164613). Swift itself uses these only in the
+  // texture self-test (`TextureSelfTest.swift`); the editor is Dart's.
+  case editOpen = 70
+  case editApply = 71
+  case editAttachTexture = 75
+  case editClose = 76
+  case uiRequest = 80
+}
+
+/// An error from the core, or from the transport (`code == "transport"`).
+struct CoreError: Error, Codable, CustomStringConvertible {
+  let code: String
+  let message: String
+
+  var description: String { "\(code): \(message)" }
+
+  /// The op is not implemented by this build of the core.
+  var isUnsupported: Bool { code == "unsupported" || code == "unknown_op" }
+  var isPermissionDenied: Bool { code == "permission_denied" }
+}
+
+struct EmptyReply: Codable {}
+
+/// `{"x","y","w","h"}` in points.
+struct CoreRect: Codable, Equatable {
+  var x: Double
+  var y: Double
+  var w: Double
+  var h: Double
+
+  init(_ rect: CGRect) {
+    x = rect.origin.x
+    y = rect.origin.y
+    w = rect.width
+    h = rect.height
+  }
+
+  var cgRect: CGRect { CGRect(x: x, y: y, width: w, height: h) }
+}
+
+struct CoreInfo: Codable {
+  let version: String
+  let abi: UInt32
+  let dataDir: String?
+  let libraryDir: String?
+}
+
+struct CoreDisplay: Codable {
+  let id: UInt32
+  let name: String?
+  /// CoreGraphics global space: origin top-left of the main display, y down.
+  let frame: CoreRect
+  let scale: Double?
+  let main: Bool?
+}
+
+struct CoreWindow: Codable {
+  let id: UInt32
+  let title: String?
+  let app: String?
+  let bundleId: String?
+  let pid: Int32?
+  /// CoreGraphics global space.
+  let frame: CoreRect
+  let layer: Int32?
+  /// 0 is frontmost.
+  let z: UInt32?
+  let display: UInt32?
+}
+
+struct CaptureContent: Codable {
+  let displays: [CoreDisplay]
+  /// Front to back.
+  let windows: [CoreWindow]
+}
+
+/// What to capture.
+enum CaptureTarget: Encodable {
+  case display(UInt32)
+  /// `rect` is in display-local points, origin top-left, y down.
+  case region(display: UInt32, rect: CoreRect)
+  case window(UInt32)
+  case lastRegion
+
+  private enum Key: String, CodingKey { case kind, display, rect, window }
+
+  func encode(to encoder: Encoder) throws {
+    var c = encoder.container(keyedBy: Key.self)
+    switch self {
+    case .display(let id):
+      try c.encode("display", forKey: .kind)
+      try c.encode(id, forKey: .display)
+    case .region(let display, let rect):
+      try c.encode("region", forKey: .kind)
+      try c.encode(display, forKey: .display)
+      try c.encode(rect, forKey: .rect)
+    case .window(let id):
+      try c.encode("window", forKey: .kind)
+      try c.encode(id, forKey: .window)
+    case .lastRegion:
+      try c.encode("last_region", forKey: .kind)
+    }
+  }
+}
+
+struct CaptureTakeRequest: Encodable {
+  let target: CaptureTarget
+}
+
+struct SnapshotRequest: Encodable {
+  let display: UInt32
+}
+
+struct SnapshotReply: Codable {
+  let surfaceToken: UInt64
+  let widthPx: Int
+  let heightPx: Int
+}
+
+struct CaptureSource: Codable {
+  let kind: String
+  let app: String?
+  let windowTitle: String?
+  let display: UInt32?
+}
+
+struct CaptureItem: Codable {
+  let id: String
+  let kind: String
+  let createdUnixMs: Int64?
+  let widthPx: Int
+  let heightPx: Int
+  let scale: Double?
+  let title: String?
+  let source: CaptureSource?
+  let bundlePath: String?
+  let mediaPath: String
+  let thumbPath: String?
+  let edited: Bool?
+}
+
+struct LastRegion: Codable {
+  let display: UInt32
+  let rect: CoreRect
+}
+
+struct CoreSettings: Codable {
+  var primaryShortcut: String
+  var showThumbnail: Bool
+  var copyAfterCapture: Bool?
+  var saveAfterCapture: Bool?
+  var lastRegion: LastRegion?
+
+  /// What Swift assumes until the core has answered `settings.get`.
+  static let fallback = CoreSettings(primaryShortcut: "cmd+shift+2", showThumbnail: true)
+}
+
+struct PermissionReply: Codable {
+  /// "granted" | "denied" | "unknown"
+  let screenRecording: String
+}
+
+struct PermissionRequest: Encodable {
+  let kind: String
+}
+
+struct HotkeyBinding: Encodable {
+  let id: String
+  let accelerator: String
+}
+
+struct HotkeyId: Encodable {
+  let id: String
+}
+
+struct LibraryListRequest: Encodable {
+  var kind: String?
+  let limit: UInt32
+  let offset: UInt32
+}
+
+struct LibraryListReply: Codable {
+  let items: [CaptureItem]
+  let total: UInt32?
+}
+
+struct ItemId: Encodable {
+  let id: String
+}
+
+struct ExportRequest: Encodable {
+  let id: String
+  /// "clipboard" | "file"
+  let destination: String
+}
+
+struct ExportReply: Codable {
+  let path: String?
+}
+
+/// The arguments Swift sends or reads in `ui.request` / `ui.requested`.
+struct UiArgs: Codable {
+  var mode: String?
+  var id: String?
+}
+
+struct UiRequest: Encodable {
+  let action: String
+  var args: UiArgs?
+}
+
+struct CaptureFinished: Codable {
+  let item: CaptureItem
+  let copied: Bool?
+  let savedPath: String?
+}
+
+/// An event from the core, decoded.
+enum CoreEvent {
+  case hotkeyPressed(id: String, atUnixUs: UInt64)
+  case captureFinished(CaptureFinished)
+  case captureFailed(CoreError)
+  case libraryChanged
+  case settingsChanged(CoreSettings)
+  case uiRequested(action: String, args: UiArgs?)
+}
