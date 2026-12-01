@@ -3,9 +3,10 @@ import 'annot.dart';
 part 'record.dart';
 part 'narrate.dart';
 part 'video.dart';
+part 'show.dart';
 
 /// The ABI version this package speaks. Matches `showoff_types::ABI_VERSION`.
-const int showoffAbiVersion = 6;
+const int showoffAbiVersion = 7;
 
 /// Why a core call failed. Mirrors `showoff_types::ErrorCode`.
 enum CoreErrorCode {
@@ -71,6 +72,13 @@ enum CoreErrorCode {
 
   /// There is no microphone to record from.
   noMicrophone('no_microphone'),
+
+  /// A show's live scene cannot be shown (window closed, display gone). The
+  /// message names the scene.
+  sourceUnavailable('source_unavailable'),
+
+  /// A show has more live sources than can be recorded at once.
+  tooManySources('too_many_sources'),
 
   /// A bug in the core.
   internal('internal');
@@ -454,16 +462,21 @@ enum CaptureKind {
   video,
 
   /// Slides to narrate: a video document over stills and clips (M4).
-  storyboard;
+  storyboard,
+
+  /// A live show: a plan of scenes and, once recorded, its timeline (M5).
+  show;
 
   /// The value for a wire name; [still] for one this version does not know.
   static CaptureKind fromWire(String wire) => switch (wire) {
     'video' => video,
     'storyboard' => storyboard,
+    'show' => show,
     _ => still,
   };
 
-  /// Whether it opens in the video editor (a recording or a storyboard).
+  /// Whether it opens in the video editor (a recording or a storyboard; a
+  /// show once it has been recorded).
   bool get isTimeline => this != still;
 }
 
@@ -541,6 +554,7 @@ class CaptureItem {
     this.exported,
     this.editedAt,
     this.slides,
+    this.scenes,
   }) : sourcePath = sourcePath ?? mediaPath;
 
   /// Decodes the wire form.
@@ -577,6 +591,7 @@ class CaptureItem {
         ? null
         : DateTime.fromMillisecondsSinceEpoch(json['edited_unix_ms']! as int),
     slides: json['slides'] as int?,
+    scenes: json['scenes'] as int?,
   );
 
   /// The item's id.
@@ -649,6 +664,12 @@ class CaptureItem {
   /// A storyboard's slide count.
   final int? slides;
 
+  /// A show's scene count.
+  final int? scenes;
+
+  /// Whether this is a show that has been recorded (it has a length).
+  bool get isRecordedShow => kind == CaptureKind.show && (durationMs ?? 0) > 0;
+
   /// Whether [exportedPath] is there and newer than the last edit: copy and
   /// drag-out use it instead of rendering.
   bool get exportIsCurrent =>
@@ -673,6 +694,7 @@ class CaptureItem {
     DateTime? editedAt,
     int? slides,
     int? durationMs,
+    int? scenes,
   }) => CaptureItem(
     id: id,
     kind: kind,
@@ -696,6 +718,7 @@ class CaptureItem {
     exported: exported ?? this.exported,
     editedAt: editedAt ?? this.editedAt,
     slides: slides ?? this.slides,
+    scenes: scenes ?? this.scenes,
   );
 
   /// The wire form.
@@ -722,6 +745,7 @@ class CaptureItem {
     'exported_unix_ms': ?exported?.millisecondsSinceEpoch,
     'edited_unix_ms': ?editedAt?.millisecondsSinceEpoch,
     'slides': ?slides,
+    'scenes': ?scenes,
   };
 }
 
@@ -793,6 +817,10 @@ class Settings {
     this.voicePrerollMs = 2000,
     this.voiceMuteTrack = true,
     this.narrateDisplay,
+    this.showStageDisplay,
+    this.showSourceFps = 60,
+    this.showCountdownS = 3,
+    this.showHotkeyMods = 'ctrl+alt',
   });
 
   /// Decodes the wire form.
@@ -832,6 +860,10 @@ class Settings {
     voicePrerollMs: json['voice_preroll_ms'] as int? ?? 2000,
     voiceMuteTrack: json['voice_mute_track'] as bool? ?? true,
     narrateDisplay: json['narrate_display'] as int?,
+    showStageDisplay: json['show_stage_display'] as int?,
+    showSourceFps: json['show_source_fps'] as int? ?? 60,
+    showCountdownS: json['show_countdown_s'] as int? ?? 3,
+    showHotkeyMods: json['show_hotkey_mods'] as String? ?? 'ctrl+alt',
   );
 
   /// The global capture shortcut, for example `cmd+shift+2`.
@@ -924,6 +956,19 @@ class Settings {
 
   /// The display the presenter fills; null for the one the library is on.
   final int? narrateDisplay;
+
+  /// The display a show's stage fills; null for the one the library is on.
+  final int? showStageDisplay;
+
+  /// The frame rate each live source of a show records at.
+  final int showSourceFps;
+
+  /// The countdown before a show goes live, seconds (0 for none).
+  final int showCountdownS;
+
+  /// The modifiers of a show's global shortcuts, for example `ctrl+alt`
+  /// (then ⌃⌥1–9, ⌃⌥→ / ⌃⌥←, ⌃⌥P, ⌃⌥S).
+  final String showHotkeyMods;
 }
 
 /// A partial [Settings]: the fields given replace, the rest stay.
@@ -960,6 +1005,10 @@ class SettingsPatch {
     this.voicePrerollMs,
     this.voiceMuteTrack,
     this.narrateDisplay,
+    this.showStageDisplay,
+    this.showSourceFps,
+    this.showCountdownS,
+    this.showHotkeyMods,
   });
 
   /// See [Settings.primaryShortcut].
@@ -1054,6 +1103,18 @@ class SettingsPatch {
   /// See [Settings.narrateDisplay]. `Change(null)` follows the library.
   final Change<int?>? narrateDisplay;
 
+  /// See [Settings.showStageDisplay]. `Change(null)` follows the library.
+  final Change<int?>? showStageDisplay;
+
+  /// See [Settings.showSourceFps].
+  final int? showSourceFps;
+
+  /// See [Settings.showCountdownS].
+  final int? showCountdownS;
+
+  /// See [Settings.showHotkeyMods].
+  final String? showHotkeyMods;
+
   /// The wire form: only the keys that change.
   Map<String, Object?> toJson() => {
     'primary_shortcut': ?primaryShortcut,
@@ -1088,6 +1149,10 @@ class SettingsPatch {
     'voice_preroll_ms': ?voicePrerollMs,
     'voice_mute_track': ?voiceMuteTrack,
     if (narrateDisplay case final c?) 'narrate_display': c.value,
+    if (showStageDisplay case final c?) 'show_stage_display': c.value,
+    'show_source_fps': ?showSourceFps,
+    'show_countdown_s': ?showCountdownS,
+    'show_hotkey_mods': ?showHotkeyMods,
   };
 }
 
@@ -1300,6 +1365,12 @@ abstract final class UiAction {
   /// Show the open panel for images and videos to import. Swift; it calls
   /// `library.import` with what was chosen (`args.open_in` passes through).
   static const importPick = 'import.pick';
+
+  /// Open the show planner for the show `args.id`. Dart.
+  static const showOpen = 'show.open';
+
+  /// Open (or focus) the stage window of the running show `args.show`. Dart.
+  static const showStage = 'show.stage';
 }
 
 /// Why the library changed.
@@ -1323,12 +1394,18 @@ enum LibraryChangeReason {
   exported,
 
   /// Files from disk were imported as the item.
-  imported;
+  imported,
+
+  /// A show was recorded (the item now has a timeline).
+  showRecorded;
+
+  /// The name used on the wire.
+  String get wire => this == showRecorded ? 'show_recorded' : name;
 
   /// The value for a wire name; [rebuilt] (reload everything) for one this
   /// version does not know.
   static LibraryChangeReason fromWire(String wire) =>
-      values.firstWhere((r) => r.name == wire, orElse: () => rebuilt);
+      values.firstWhere((r) => r.wire == wire, orElse: () => rebuilt);
 }
 
 /// Something the core announces to every front-end.
@@ -1420,6 +1497,9 @@ sealed class CoreEvent {
       value['state'] == null
           ? null
           : NarrateState.fromJson(_map(value['state'])),
+    ),
+    'show.state' => ShowStateChanged(
+      value['state'] == null ? null : ShowState.fromJson(_map(value['state'])),
     ),
     _ => null,
   };

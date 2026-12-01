@@ -341,7 +341,7 @@ void main() {
     test('ui actions and the ABI', () {
       expect(UiAction.narrateOpen, 'narrate.open');
       expect(UiAction.importPick, 'import.pick');
-      expect(showoffAbiVersion, 6);
+      expect(showoffAbiVersion, greaterThanOrEqualTo(6));
     });
   });
 }

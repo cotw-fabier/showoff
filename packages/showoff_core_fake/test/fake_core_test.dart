@@ -14,7 +14,8 @@ void main() {
   Future<void> elapse(CoreApi core, Duration time) async {
     (core as FakeCore)
       ..advanceVoice(time)
-      ..advanceNarration(time);
+      ..advanceNarration(time)
+      ..advanceShow(time);
   }
 
   coreApiConformance(

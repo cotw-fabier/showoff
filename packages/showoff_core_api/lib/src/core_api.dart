@@ -8,7 +8,8 @@ import 'dto.dart';
 /// tables are in `docs/notes/WAVE_20261130153507.md` and, for recording,
 /// `docs/notes/WAVE_20261130195709.md`, for the video editor and export
 /// `docs/notes/WAVE_20261130221546.md`, for import, storyboards, voiceover
-/// and narration `docs/notes/WAVE_20261201002821.md`.
+/// and narration `docs/notes/WAVE_20261201002821.md`, for shows and angles
+/// `docs/notes/WAVE_20261201054417.md`.
 ///
 /// `capture.snapshot` (41) is not here on purpose: its reply is an IOSurface
 /// token only Swift can redeem.
@@ -359,6 +360,95 @@ abstract interface class CoreApi {
   /// current slide (its pixels), topmost first.
   Future<List<int>> narrateHitTest(
     int session,
+    PixelPoint point, {
+    double tolerance = 4,
+  });
+
+  /// `video.angles_attach` (125): renders every angle of a show at the
+  /// playhead into the external texture [texture], as a grid [width]
+  /// pixels wide (960 when null), on seek and up to 15 times a second while
+  /// playing. A show with no live source gets an empty grid;
+  /// `invalid_argument` for a document that is not a show.
+  Future<AnglesInfo> videoAnglesAttach(int session, int texture, {int? width});
+
+  /// `video.angles_detach` (126): stops the angle grid.
+  Future<void> videoAnglesDetach(int session);
+
+  /// `show.create` (160): a show whose scenes are the library items [ids]
+  /// (stills become slide scenes, videos clip scenes; their files copied
+  /// into its bundle). [ids] may be empty. `not_found` for an unknown id,
+  /// `invalid_argument` for a storyboard or show among them.
+  Future<CaptureItem> showCreate(List<String> ids, {String? title});
+
+  /// `show.get` (161): the plan, with each scene's availability resolved
+  /// now. `not_found` for an unknown id, `invalid_argument` for an item
+  /// that is not a show.
+  Future<ShowInfo> showGet(String id);
+
+  /// `show.edit` (162): applies [command] to the plan and saves it.
+  /// `invalid_argument` for a command the plan refuses (an unknown scene, a
+  /// key taken or out of 1 to 9).
+  Future<ShowInfo> showEdit(String id, PlanCommand command);
+
+  /// `show.start` (163): counts down [countdownS] seconds (the setting when
+  /// null; 0 at once), then records every live source of the show [id] and
+  /// the audio, presenting slide and clip scenes into the external texture
+  /// [texture], from [scene] (the first when null). [ShowStateChanged]
+  /// events follow. `busy` while a recording, show or narration runs;
+  /// `source_unavailable` names a live scene that cannot be shown;
+  /// `too_many_sources`; `invalid_argument` for a show with no scenes.
+  Future<ShowState> showStart(
+    String id,
+    int texture, {
+    int? countdownS,
+    String? scene,
+  });
+
+  /// `show.switch` (164): puts [scene] on. [hostNs] is the host time of the
+  /// key that caused it, which the cut is stamped with.
+  Future<ShowState> showSwitch(int show, String scene, {int? hostNs});
+
+  /// `show.next` (165): the next scene (the last stays).
+  Future<ShowState> showNext(int show, {int? hostNs});
+
+  /// `show.prev` (166): the scene before (the first stays).
+  Future<ShowState> showPrev(int show, {int? hostNs});
+
+  /// `show.annot` (167): a drawing command on the slide or clip scene on
+  /// the stage, in its media's pixels. Calls with the same [gesture] number
+  /// are one stroke. Refused while a live scene is on.
+  Future<ShowAnnotReply> showAnnot(
+    int show,
+    EditCommand command, {
+    int? gesture,
+  });
+
+  /// `show.clear` (168): every live annotation leaves now.
+  Future<ShowState> showClear(int show);
+
+  /// `show.pause` (169): pauses every source and the clock (no gap is left).
+  Future<ShowState> showPause(int show);
+
+  /// `show.resume` (170).
+  Future<ShowState> showResume(int show);
+
+  /// `show.marker` (171): drops a marker at the show time now.
+  Future<ShowState> showMarker(int show, {String? label});
+
+  /// `show.stop` (172): finishes every source, builds the timeline (one undo
+  /// step, replacing an earlier take's) and saves it. Open the item with
+  /// [videoOpen]. Every front-end then receives [ShowStateChanged] with no
+  /// state and [LibraryChanged] `show_recorded`.
+  Future<ShowResult> showStop(int show);
+
+  /// `show.cancel` (173): ends the show, deletes what it recorded and keeps
+  /// the plan.
+  Future<void> showCancel(int show);
+
+  /// `show.hit_test` (174): the live annotations under [point] on the stage
+  /// scene (its media's pixels), topmost first.
+  Future<List<int>> showHitTest(
+    int show,
     PixelPoint point, {
     double tolerance = 4,
   });

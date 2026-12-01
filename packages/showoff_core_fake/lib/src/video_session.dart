@@ -5,6 +5,8 @@ import 'package:showoff_core_api/showoff_core_api.dart';
 
 import 'edit_session.dart' show applyCommand;
 
+part 'show_doc.dart';
+
 /// One video op the fake received, for tests to read back.
 typedef VideoCall = ({
   String op,
@@ -649,6 +651,14 @@ void _checkGain(double gainDb) {
       return _placeVoice(doc, command);
     case NarrationCommand(:final take):
       return _narration(doc, take);
+    case ShowTakeCommand(:final take):
+      return _showTake(doc, take);
+    case SwitchAngleCommand(:final clip, :final to):
+      return _switchAngle(doc, clip, to);
+    case CutCommand(:final atUs, :final to):
+      return _cutAt(doc, atUs, to);
+    case RollCommand(:final clip, :final edgeUs):
+      return _roll(doc, clip, edgeUs);
     case MarkerCommand(:final tUs, :final label, :final remove):
       final markers = [...doc.markers];
       final at = markers.indexWhere((m) => m.tUs == tUs);

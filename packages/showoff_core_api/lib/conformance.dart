@@ -40,6 +40,14 @@ import 'showoff_core_api.dart';
 /// and narration tests, which record the microphone for a few seconds into
 /// the core's data root and delete it. [elapse] moves a core's clock on
 /// (a fake's); without it those tests wait in real time.
+///
+/// [skipShows], when given, skips the show plan tests (show items made of
+/// imported generated PNGs, plan edits, availability); the M5 settings are
+/// always tested. [skipLiveShow] skips the show sessions of slides only
+/// (they record the mic, a tone in the real core's tests, for a few
+/// seconds). [skipLiveSources] skips the show sessions with a live display
+/// source, which record the main display for about two seconds, and the
+/// angle edits on their result.
 void coreApiConformance(
   String name,
   Future<CoreApi> Function() create, {
@@ -50,6 +58,9 @@ void coreApiConformance(
   String? skipM4,
   String? skipNarration,
   Future<void> Function(CoreApi core, Duration time)? elapse,
+  String? skipShows,
+  String? skipLiveShow,
+  String? skipLiveSources,
 }) {
   group('CoreApi conformance: $name', () {
     late CoreApi core;
@@ -1725,6 +1736,554 @@ void coreApiConformance(
           fails(CoreErrorCode.notFound),
         );
       });
+    });
+
+    group('M5 settings', () {
+      test('the show settings round-trip', () async {
+        final before = await core.getSettings();
+        addTearDown(
+          () => core.setSettings(
+            SettingsPatch(
+              showStageDisplay: Change(before.showStageDisplay),
+              showSourceFps: before.showSourceFps,
+              showCountdownS: before.showCountdownS,
+              showHotkeyMods: before.showHotkeyMods,
+            ),
+          ),
+        );
+        expect(before.showSourceFps, greaterThan(0));
+        expect(before.showCountdownS, greaterThanOrEqualTo(0));
+        expect(before.showHotkeyMods, isNotEmpty);
+        final after = await core.setSettings(
+          const SettingsPatch(
+            showStageDisplay: Change(7),
+            showSourceFps: 30,
+            showCountdownS: 0,
+            showHotkeyMods: 'ctrl+shift',
+          ),
+        );
+        expect(after.showStageDisplay, 7);
+        expect(after.showSourceFps, 30);
+        expect(after.showCountdownS, 0);
+        expect(after.showHotkeyMods, 'ctrl+shift');
+        final cleared = await core.setSettings(
+          const SettingsPatch(showStageDisplay: Change(null)),
+        );
+        expect(cleared.showStageDisplay, isNull);
+        for (final bad in const [
+          SettingsPatch(showSourceFps: 0),
+          SettingsPatch(showHotkeyMods: 'banana'),
+        ]) {
+          await expectLater(
+            core.setSettings(bad),
+            fails(CoreErrorCode.invalidArgument),
+          );
+        }
+      });
+    });
+
+    group('shows', skip: skipShows, () {
+      late Directory files;
+      setUp(() {
+        files = Directory.systemTemp.createTempSync('showoff-conf-show-');
+      });
+      tearDown(() {
+        if (files.existsSync()) files.deleteSync(recursive: true);
+      });
+
+      /// Imports [count] generated PNGs; their items go when the test ends.
+      Future<List<CaptureItem>> imported(int count) async {
+        final result = await core.libraryImport([
+          for (var i = 0; i < count; i++)
+            (File(
+              '${files.path}/scene $i.png',
+            )..writeAsBytesSync(_png(64, 40, 0x553311 + i * 0x102030))).path,
+        ]);
+        for (final item in result.items) {
+          addTearDown(() => core.libraryDelete(item.id).catchError((_) {}));
+        }
+        expect(result.failed, isEmpty);
+        return result.items;
+      }
+
+      Future<CaptureItem> show(List<String> ids, {String? title}) async {
+        final item = await core.showCreate(ids, title: title);
+        addTearDown(() => core.libraryDelete(item.id).catchError((_) {}));
+        return item;
+      }
+
+      test('a show is made of library items, as slide scenes', () async {
+        final items = await imported(2);
+        await expectLater(
+          core.showCreate(const ['no-such-item']),
+          fails(CoreErrorCode.notFound),
+        );
+        final item = await show([
+          for (final i in items) i.id,
+        ], title: 'Conformance show');
+        expect(item.kind, CaptureKind.show);
+        expect(item.title, 'Conformance show');
+        expect(item.scenes, 2);
+        expect(item.isRecordedShow, isFalse);
+        await log.next<LibraryChanged>(
+          (e) => e.id == item.id && e.reason == LibraryChangeReason.added,
+        );
+        final listed = await core.libraryList(
+          const LibraryQuery(kind: CaptureKind.show, limit: 100),
+        );
+        expect(listed.items.map((i) => i.id), contains(item.id));
+        await expectLater(
+          core.showCreate([item.id]),
+          fails(CoreErrorCode.invalidArgument),
+        );
+
+        final info = await core.showGet(item.id);
+        expect(info.id, item.id);
+        expect(info.recorded, isFalse);
+        expect(info.plan.title, 'Conformance show');
+        expect(info.plan.output.width, isPositive);
+        expect(info.plan.scenes, hasLength(2));
+        expect(
+          info.plan.scenes.map((s) => s.kind),
+          everyElement(SceneKind.slide),
+        );
+        final ids = info.plan.scenes.map((s) => s.id).toSet();
+        expect(ids, hasLength(2));
+        final keys = [for (final s in info.plan.scenes) ?s.key];
+        expect(keys.toSet(), hasLength(keys.length));
+        expect(info.scenes.map((a) => a.available), everyElement(isTrue));
+        final slide = info.plan.scenes.first.source as SlideSceneSource;
+        expect(slide.media.widthPx, 64);
+
+        await expectLater(
+          core.showGet(items.first.id),
+          fails(CoreErrorCode.invalidArgument),
+        );
+        await expectLater(
+          core.showGet('no-such-item'),
+          fails(CoreErrorCode.notFound),
+        );
+      });
+
+      test('an empty show can be made and filled', () async {
+        final item = await show(const []);
+        expect(item.kind, CaptureKind.show);
+        expect(item.scenes ?? 0, 0);
+        final items = await imported(1);
+        final source = items.single;
+        final added = await core.showEdit(
+          item.id,
+          AddScenesCommand(ids: [source.id]),
+        );
+        expect(added.plan.scenes, hasLength(1));
+        expect(added.plan.scenes.single.kind, SceneKind.slide);
+        expect(added.scenes.single.available, isTrue);
+        expect((await core.libraryGet(item.id)).scenes, 1);
+      });
+
+      test('the plan edits, and refuses what it cannot be', () async {
+        final items = await imported(2);
+        final item = await show([for (final i in items) i.id]);
+        final content = await core.captureContent();
+        final display = content.displays.firstWhere((d) => d.main);
+        var info = await core.showEdit(
+          item.id,
+          AddScenesCommand(live: [SceneSource.display(display.id)]),
+        );
+        expect(info.plan.scenes, hasLength(3));
+        final live = info.plan.scenes.last;
+        expect(live.kind, SceneKind.display);
+        expect(live.isLive, isTrue);
+        expect(live.label, isNotEmpty);
+        expect(info.isAvailable(live.id), isTrue);
+        final [a, b, _] = info.plan.scenes;
+
+        info = await core.showEdit(
+          item.id,
+          SetSceneCommand(
+            scene: a.id,
+            label: 'Intro',
+            key: const Change(9),
+            notes: const Change('Say hello'),
+            fill: true,
+          ),
+        );
+        final edited = info.plan.scene(a.id)!;
+        expect(edited.label, 'Intro');
+        expect(edited.key, 9);
+        expect(edited.notes, 'Say hello');
+        expect(edited.fill, isTrue);
+        expect(info.plan.sceneForKey(9)!.id, a.id);
+        // A key held by another scene moves.
+        info = await core.showEdit(
+          item.id,
+          SetSceneCommand(scene: b.id, key: const Change(9)),
+        );
+        expect(info.plan.scene(b.id)!.key, 9);
+        expect(info.plan.scene(a.id)!.key, isNull);
+        await expectLater(
+          core.showEdit(
+            item.id,
+            SetSceneCommand(scene: b.id, key: const Change(10)),
+          ),
+          throwsA(isA<CoreException>()),
+        );
+        await expectLater(
+          core.showEdit(item.id, const RemoveSceneCommand('no-such-scene')),
+          throwsA(isA<CoreException>()),
+        );
+        info = await core.showEdit(
+          item.id,
+          SetSceneCommand(scene: a.id, key: const Change(9)),
+        );
+        expect(info.plan.scene(a.id)!.key, 9);
+        info = await core.showEdit(
+          item.id,
+          const PlanTitleCommand('Renamed show'),
+        );
+        expect(info.plan.title, 'Renamed show');
+        info = await core.showEdit(
+          item.id,
+          SetSceneCommand(scene: a.id, key: const Change(null)),
+        );
+        expect(info.plan.scene(a.id)!.key, isNull);
+
+        info = await core.showEdit(
+          item.id,
+          ReorderSceneCommand(scene: live.id, index: 0),
+        );
+        expect(info.plan.scenes.first.id, live.id);
+        info = await core.showEdit(item.id, RemoveSceneCommand(b.id));
+        expect(info.plan.scenes.map((s) => s.id), [live.id, a.id]);
+        info = await core.showEdit(
+          item.id,
+          const PlanOutputCommand(width: 1280, height: 720),
+        );
+        expect(info.plan.output, const ShowOutput(width: 1280, height: 720));
+        info = await core.showEdit(
+          item.id,
+          const PlanBackgroundCommand(AnnotColor(0x10, 0x20, 0x30)),
+        );
+        expect(info.plan.background, const AnnotColor(0x10, 0x20, 0x30));
+        info = await core.showEdit(
+          item.id,
+          PlanStageDisplayCommand(display.id),
+        );
+        expect(info.plan.stageDisplay, display.id);
+
+        final again = await core.showGet(item.id);
+        expect(again.plan, info.plan);
+        expect((await core.libraryGet(item.id)).scenes, 2);
+      });
+
+      test('a closed window is unavailable and refuses to start', () async {
+        final items = await imported(1);
+        final item = await show([items.single.id]);
+        final info = await core.showEdit(
+          item.id,
+          const AddScenesCommand(
+            live: [
+              SceneSource.window(
+                0x7ffffff0,
+                appBundleId: 'app.fabier.showoff.no-such-app',
+                appName: 'No Such App',
+                title: 'Gone',
+              ),
+            ],
+          ),
+        );
+        final window = info.plan.scenes.last;
+        expect(window.kind, SceneKind.window);
+        expect(info.isAvailable(window.id), isFalse);
+        expect(info.availability(window.id)!.reason, isNotEmpty);
+        await expectLater(
+          core.showStart(item.id, 1, countdownS: 0),
+          fails(CoreErrorCode.sourceUnavailable),
+        );
+      });
+
+      test('the show ops need a show', () async {
+        const show = 987654321;
+        for (final op in <Future<Object?> Function()>[
+          () => core.showSwitch(show, 'x'),
+          () => core.showNext(show),
+          () => core.showPrev(show),
+          () => core.showClear(show),
+          () => core.showPause(show),
+          () => core.showResume(show),
+          () => core.showStop(show),
+          () => core.showCancel(show),
+          () => core.showHitTest(show, const PixelPoint(1, 1)),
+          () => core.showEdit('no-such-item', const RemoveSceneCommand('x')),
+          () => core.videoAnglesAttach(show, 1),
+        ]) {
+          await expectLater(op(), fails(CoreErrorCode.notFound));
+        }
+      });
+    });
+
+    group('show sessions', skip: skipLiveShow, () {
+      Future<void> wait(Duration d) =>
+          elapse == null ? Future<void>.delayed(d) : elapse(core, d);
+
+      /// A show of three generated slides; everything goes when the test
+      /// ends.
+      Future<CaptureItem> slides() async {
+        final dir = Directory.systemTemp.createTempSync('showoff-conf-live-');
+        addTearDown(() => dir.deleteSync(recursive: true));
+        final result = await core.libraryImport([
+          for (var i = 0; i < 3; i++)
+            (File(
+              '${dir.path}/s$i.png',
+            )..writeAsBytesSync(_png(48, 32, 0x335577 + i * 0x203010))).path,
+        ]);
+        for (final item in result.items) {
+          addTearDown(() => core.libraryDelete(item.id).catchError((_) {}));
+        }
+        final item = await core.showCreate([
+          for (final i in result.items) i.id,
+        ]);
+        addTearDown(() => core.libraryDelete(item.id).catchError((_) {}));
+        return item;
+      }
+
+      test('slides switched live become the program cut', () async {
+        final item = await slides();
+        final plan = (await core.showGet(item.id)).plan;
+        final [s1, s2, s3] = plan.scenes;
+        final started = await core.showStart(item.id, 1, countdownS: 0);
+        addTearDown(() => core.showCancel(started.show).catchError((_) {}));
+        expect(started.state, ShowPhase.live);
+        expect(started.id, item.id);
+        expect(started.scene, s1.id);
+        expect(started.sceneIndex, 0);
+        expect(started.scenes, 3);
+        expect(started.sceneKind, SceneKind.slide);
+        expect(started.stage, StageVisibility.shown);
+        expect(started.sources, isEmpty);
+        await expectLater(
+          core.showStart(item.id, 1, countdownS: 0),
+          fails(CoreErrorCode.busy),
+        );
+        await wait(const Duration(milliseconds: 600));
+        final drawn = await core.showAnnot(
+          started.show,
+          const EditCommand.add(RectangleShape(rect: PixelRect(2, 2, 10, 10))),
+        );
+        expect(drawn.touched, hasLength(1));
+        expect(drawn.state.annotations, 1);
+        expect(
+          await core.showHitTest(started.show, const PixelPoint(5, 5)),
+          drawn.touched,
+        );
+        await wait(const Duration(milliseconds: 500));
+        final third = await core.showSwitch(started.show, s3.id);
+        expect(third.scene, s3.id);
+        expect(third.annotations, 0);
+        await wait(const Duration(milliseconds: 500));
+        final second = await core.showPrev(started.show);
+        expect(second.scene, s2.id);
+        await wait(const Duration(milliseconds: 400));
+        final back = await core.showSwitch(started.show, s1.id);
+        expect(back.scene, s1.id);
+        final paused = await core.showPause(started.show);
+        expect(paused.state, ShowPhase.paused);
+        final resumed = await core.showResume(started.show);
+        expect(resumed.state, ShowPhase.live);
+        await wait(const Duration(milliseconds: 400));
+        await log.next<ShowStateChanged>((e) => e.state != null);
+        final result = await core.showStop(started.show);
+        expect(result.item.id, item.id);
+        expect(result.sources, 0);
+        expect(result.durationUs, greaterThan(1500000));
+        expect(result.item.isRecordedShow, isTrue);
+        await log.next<ShowStateChanged>((e) => e.state == null);
+        await log.next<LibraryChanged>(
+          (e) =>
+              e.id == item.id && e.reason == LibraryChangeReason.showRecorded,
+        );
+        expect((await core.showGet(item.id)).recorded, isTrue);
+
+        final state = await core.videoOpen(item.id);
+        addTearDown(
+          () => core
+              .videoClose(state.session)
+              .then<void>((_) {})
+              .catchError((_) {}),
+        );
+        final doc = state.document!;
+        expect(doc.isShow, isTrue);
+        expect(doc.angles, isEmpty);
+        final program = doc.program;
+        expect(program.map((c) => c.scene), [s1.id, s3.id, s2.id, s1.id]);
+        expect(program.first.startUs, 0);
+        for (var i = 1; i < program.length; i++) {
+          expect(program[i].startUs, program[i - 1].endUs);
+        }
+        expect(program.last.endUs, closeTo(result.durationUs, 20000));
+        expect(program[3].media, isNot(program[0].media));
+        expect(
+          doc.mediaOf(program[3].media)!.root,
+          doc.mediaOf(program[0].media)!.root,
+        );
+        final live = doc.annotations.objects.where(
+          (o) => o.media == program[0].media && o.shape is RectangleShape,
+        );
+        expect(live, hasLength(1));
+        // No live source: an empty grid.
+        final grid = await core.videoAnglesAttach(state.session, 1);
+        expect(grid.angles, isEmpty);
+        await core.videoAnglesDetach(state.session);
+      });
+
+      test('a cancelled show keeps the plan and records nothing', () async {
+        final item = await slides();
+        final started = await core.showStart(item.id, 1, countdownS: 2);
+        expect(started.state, ShowPhase.countdown);
+        await core.showCancel(started.show);
+        await log.next<ShowStateChanged>((e) => e.state == null);
+        final info = await core.showGet(item.id);
+        expect(info.recorded, isFalse);
+        expect(info.plan.scenes, hasLength(3));
+        await expectLater(
+          core.showNext(started.show),
+          fails(CoreErrorCode.notFound),
+        );
+      });
+    });
+
+    group('show sessions with a live display', skip: skipLiveSources, () {
+      Future<void> wait(Duration d) =>
+          elapse == null ? Future<void>.delayed(d) : elapse(core, d);
+
+      test(
+        'a live display becomes an angle the cut can be changed to',
+        () async {
+          final status = await core.permissionStatus();
+          if (status.screenRecording != Permission.granted &&
+              !captureMustWork) {
+            markTestSkipped(
+              'Screen Recording is ${status.screenRecording.name}',
+            );
+            return;
+          }
+          final dir = Directory.systemTemp.createTempSync('showoff-conf-ang-');
+          addTearDown(() => dir.deleteSync(recursive: true));
+          final result = await core.libraryImport([
+            (File(
+              '${dir.path}/a.png',
+            )..writeAsBytesSync(_png(48, 32, 0x446688))).path,
+          ]);
+          for (final item in result.items) {
+            addTearDown(() => core.libraryDelete(item.id).catchError((_) {}));
+          }
+          final item = await core.showCreate([result.items.single.id]);
+          addTearDown(() => core.libraryDelete(item.id).catchError((_) {}));
+          final content = await core.captureContent();
+          final display = content.displays.firstWhere((d) => d.main);
+          final plan = (await core.showEdit(
+            item.id,
+            AddScenesCommand(
+              live: [
+                SceneSource.display(display.id),
+                SceneSource.display(display.id),
+              ],
+            ),
+          )).plan;
+          final [slide, d1, d2] = plan.scenes;
+
+          final started = await core.showStart(item.id, 1, countdownS: 0);
+          addTearDown(() => core.showCancel(started.show).catchError((_) {}));
+          // Two scenes of one display share one recording.
+          expect(started.sources, hasLength(1));
+          await wait(const Duration(milliseconds: 600));
+          final onLive = await core.showSwitch(started.show, d1.id);
+          expect(onLive.stage, StageVisibility.hidden);
+          expect(onLive.sceneKind, SceneKind.display);
+          await expectLater(
+            core.showAnnot(
+              started.show,
+              const EditCommand.add(
+                RectangleShape(rect: PixelRect(2, 2, 4, 4)),
+              ),
+            ),
+            throwsA(isA<CoreException>()),
+          );
+          await wait(const Duration(milliseconds: 600));
+          final onSlide = await core.showSwitch(started.show, slide.id);
+          expect(onSlide.stage, StageVisibility.shown);
+          await wait(const Duration(milliseconds: 600));
+          final stopped = await core.showStop(started.show);
+          expect(stopped.sources, 1);
+
+          final state = await core.videoOpen(item.id);
+          addTearDown(
+            () => core
+                .videoClose(state.session)
+                .then<void>((_) {})
+                .catchError((_) {}),
+          );
+          final doc = state.document!;
+          expect(doc.angles, hasLength(1));
+          final angle = doc.angles.single;
+          expect(angle.scenes, unorderedEquals([d1.id, d2.id]));
+          final source = doc.mediaOf(angle.media)!;
+          expect(source.showOffsetUs, isNotNull);
+          expect(source.angle, angle.id);
+          final program = doc.program;
+          expect(program.map((c) => c.scene), [slide.id, d1.id, slide.id]);
+          expect(program[1].media, angle.media);
+          expect(
+            program[1].sourceInUs + source.showOffsetUs!,
+            closeTo(program[1].startUs, 20000),
+          );
+
+          final grid = await core.videoAnglesAttach(state.session, 1);
+          expect(grid.angles.single.angle, angle.id);
+          expect(grid.width, 960);
+          expect(grid.height, isPositive);
+          await core.videoAnglesDetach(state.session);
+
+          // The first slide visit switched to the angle keeps its span and
+          // takes the display at the same show time.
+          final first = program.first;
+          final switched = await core.videoApply(
+            state.session,
+            SwitchAngleCommand(clip: first.id, to: AngleRef.angle(angle.id)),
+          );
+          final now = switched.document!.program.first;
+          expect(now.media, angle.media);
+          expect(now.startUs, first.startUs);
+          expect(now.endUs, first.endUs);
+          expect(switched.durationUs, state.durationUs);
+
+          // A cut in the middle of the live visit back to the slide scene.
+          final mid = program[1].startUs + program[1].durationUs ~/ 2;
+          final cut = await core.videoApply(
+            state.session,
+            CutCommand(atUs: mid, to: AngleRef.scene(slide.id)),
+          );
+          final afterCut = cut.document!.program;
+          expect(afterCut, hasLength(program.length + 1));
+          expect(
+            afterCut.where((c) => c.startUs == mid).single.scene,
+            slide.id,
+          );
+          expect(cut.durationUs, state.durationUs);
+
+          // Rolling that cut moves it and keeps the length.
+          final left = afterCut.lastWhere((c) => c.endUs == mid);
+          final rolled = await core.videoApply(
+            state.session,
+            RollCommand(clip: left.id, edgeUs: mid - 100000),
+          );
+          expect(rolled.document!.clip(left.id)!.endUs, mid - 100000);
+          expect(rolled.durationUs, state.durationUs);
+
+          final undone = await core.videoUndo(state.session);
+          expect(undone.document!.clip(left.id)!.endUs, mid);
+        },
+      );
     });
 
     group('recording, idle', () {

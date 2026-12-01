@@ -67,6 +67,8 @@ abstract final class _Op {
   static const videoStep = 122;
   static const videoWaveform = 123;
   static const videoFilmstrip = 124;
+  static const videoAnglesAttach = 125;
+  static const videoAnglesDetach = 126;
   static const exportPresets = 130;
   static const exportPresetSave = 131;
   static const exportPresetDelete = 132;
@@ -90,6 +92,21 @@ abstract final class _Op {
   static const narrateStop = 157;
   static const narrateCancel = 158;
   static const narrateHitTest = 159;
+  static const showCreate = 160;
+  static const showGet = 161;
+  static const showEdit = 162;
+  static const showStart = 163;
+  static const showSwitch = 164;
+  static const showNext = 165;
+  static const showPrev = 166;
+  static const showAnnot = 167;
+  static const showClear = 168;
+  static const showPause = 169;
+  static const showResume = 170;
+  static const showMarker = 171;
+  static const showStop = 172;
+  static const showCancel = 173;
+  static const showHitTest = 174;
 }
 
 /// The core that lives in Rust.
@@ -699,6 +716,115 @@ final class RealCore implements CoreApi {
   }) async {
     final reply = await _callMap(_Op.narrateHitTest, {
       'session': session,
+      'point': point.toJson(),
+      'tolerance': tolerance,
+    });
+    return [for (final id in reply['ids']! as List) id as int];
+  }
+
+  @override
+  Future<AnglesInfo> videoAnglesAttach(
+    int session,
+    int texture, {
+    int? width,
+  }) async => AnglesInfo.fromJson(
+    await _callMap(_Op.videoAnglesAttach, {
+      'session': session,
+      'texture': texture,
+      'width': ?width,
+    }),
+  );
+
+  @override
+  Future<void> videoAnglesDetach(int session) =>
+      _call(_Op.videoAnglesDetach, {'session': session});
+
+  @override
+  Future<CaptureItem> showCreate(List<String> ids, {String? title}) async =>
+      CaptureItem.fromJson(
+        await _callMap(_Op.showCreate, {'ids': ids, 'title': ?title}),
+      );
+
+  @override
+  Future<ShowInfo> showGet(String id) async =>
+      ShowInfo.fromJson(await _callMap(_Op.showGet, {'id': id}));
+
+  @override
+  Future<ShowInfo> showEdit(String id, PlanCommand command) async =>
+      ShowInfo.fromJson(
+        await _callMap(_Op.showEdit, {'id': id, 'command': command.toJson()}),
+      );
+
+  Future<ShowState> _show(int op, Map<String, Object?> payload) async =>
+      ShowState.fromJson(await _callMap(op, payload));
+
+  @override
+  Future<ShowState> showStart(
+    String id,
+    int texture, {
+    int? countdownS,
+    String? scene,
+  }) => _show(_Op.showStart, {
+    'id': id,
+    'texture': texture,
+    'countdown_s': ?countdownS,
+    'scene': ?scene,
+  });
+
+  @override
+  Future<ShowState> showSwitch(int show, String scene, {int? hostNs}) =>
+      _show(_Op.showSwitch, {'show': show, 'scene': scene, 'host_ns': ?hostNs});
+
+  @override
+  Future<ShowState> showNext(int show, {int? hostNs}) =>
+      _show(_Op.showNext, {'show': show, 'host_ns': ?hostNs});
+
+  @override
+  Future<ShowState> showPrev(int show, {int? hostNs}) =>
+      _show(_Op.showPrev, {'show': show, 'host_ns': ?hostNs});
+
+  @override
+  Future<ShowAnnotReply> showAnnot(
+    int show,
+    EditCommand command, {
+    int? gesture,
+  }) async => ShowAnnotReply.fromJson(
+    await _callMap(_Op.showAnnot, {
+      'show': show,
+      'command': command.toJson(),
+      'gesture': ?gesture,
+    }),
+  );
+
+  @override
+  Future<ShowState> showClear(int show) => _show(_Op.showClear, {'show': show});
+
+  @override
+  Future<ShowState> showPause(int show) => _show(_Op.showPause, {'show': show});
+
+  @override
+  Future<ShowState> showResume(int show) =>
+      _show(_Op.showResume, {'show': show});
+
+  @override
+  Future<ShowState> showMarker(int show, {String? label}) =>
+      _show(_Op.showMarker, {'show': show, 'label': ?label});
+
+  @override
+  Future<ShowResult> showStop(int show) async =>
+      ShowResult.fromJson(await _callMap(_Op.showStop, {'show': show}));
+
+  @override
+  Future<void> showCancel(int show) => _call(_Op.showCancel, {'show': show});
+
+  @override
+  Future<List<int>> showHitTest(
+    int show,
+    PixelPoint point, {
+    double tolerance = 4,
+  }) async {
+    final reply = await _callMap(_Op.showHitTest, {
+      'show': show,
       'point': point.toJson(),
       'tolerance': tolerance,
     });

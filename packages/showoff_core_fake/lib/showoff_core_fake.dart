@@ -20,10 +20,13 @@ export 'src/video_session.dart'
         applyVideoCommand,
         fakeFrameUs,
         fakeVideoFps,
+        freshShowDocument,
         freshStoryboardDocument,
-        freshVideoDocument;
+        freshVideoDocument,
+        showSceneMedia;
 
 part 'src/m4.dart';
+part 'src/m5.dart';
 part 'src/recording.dart';
 
 /// A core that lives in Dart.
@@ -246,6 +249,47 @@ class FakeCore implements CoreApi {
   var _voiceTakes = 0;
   Timer? _m4Timer;
 
+  final _shows = <String, ShowPlan>{};
+  final _showFresh = <String, VideoDocument>{};
+  _FakeShow? _show;
+  var _nextShow = 1;
+  Timer? _m5Timer;
+
+  /// Window ids taken as closed: a window scene on one is unavailable.
+  final closedWindows = <int>{};
+
+  /// Display ids taken as disconnected.
+  final removedDisplays = <int>{};
+
+  /// The global shortcuts a show reports it could not register.
+  List<String> showHotkeysFailed = const [];
+
+  /// What the last stopped show recorded, for tests.
+  ShowTake? lastShowTake;
+
+  /// The texture each session's angle grid renders into.
+  final anglesTextures = <int, int>{};
+
+  /// The show session in progress, as `show.state` reports it.
+  ShowState? get showState => _show == null ? null : _showState(_show!);
+
+  /// The texture the running show presents into.
+  int? get showTexture => _show?.texture;
+
+  /// The live annotations on the running show's stage.
+  AnnotDocument? get showLive => _show?.live;
+
+  /// Each show's plan, by id.
+  Map<String, ShowPlan> get showPlans => Map.unmodifiable(_shows);
+
+  /// Moves a show on by [elapsed]: the countdown runs down, then the clock
+  /// runs (not while paused), announcing `show.state` at each change and
+  /// once a second.
+  void advanceShow(Duration elapsed) {
+    if (_events.isClosed) return;
+    _advanceShow(elapsed);
+  }
+
   /// The voiceover take in progress, as `voice.state` reports it.
   VoiceState? get voice => _voice?.state();
 
@@ -373,6 +417,7 @@ class FakeCore implements CoreApi {
     String? mediaName,
     (String, List<int>)? original,
     int? slides,
+    int? scenes,
     String? thumbFrom,
   }) {
     id ??= _newId();
@@ -382,12 +427,13 @@ class FakeCore implements CoreApi {
     final colour = _colours[n % _colours.length];
     final media = mediaBytes ?? encodePng(width: 320, height: 200, rgb: colour);
     final still = kind == CaptureKind.still;
-    final storyboard = kind == CaptureKind.storyboard;
+    final storyboard =
+        kind == CaptureKind.storyboard || kind == CaptureKind.show;
     final mediaPath =
         '${bundle.path}/${mediaName ?? switch (kind) {
               CaptureKind.still => 'capture.png',
               CaptureKind.video => 'recording.mp4',
-              CaptureKind.storyboard => 'poster.png',
+              CaptureKind.storyboard || CaptureKind.show => 'poster.png',
             }}';
     // A fake video has no real media; its thumbnail is all there is to see.
     File(mediaPath).writeAsBytesSync(
@@ -418,14 +464,17 @@ class FakeCore implements CoreApi {
       thumbPath: '${bundle.path}/thumb.png',
       edited: false,
       bytes: media.length + thumb.length,
-      durationMs: still ? null : durationMs ?? 0,
+      durationMs: still || (kind == CaptureKind.show && durationMs == null)
+          ? null
+          : durationMs ?? 0,
       recovered: recovered,
       tracks: still || storyboard
           ? null
           : tracks ??
                 const RecordTracks(systemAudio: true, mic: false, input: true),
       markers: still || storyboard ? null : markers ?? const [],
-      slides: storyboard ? slides ?? 0 : null,
+      slides: kind == CaptureKind.storyboard ? slides ?? 0 : null,
+      scenes: kind == CaptureKind.show ? scenes ?? 0 : null,
     );
     _items
       ..add(item)
@@ -459,6 +508,7 @@ class FakeCore implements CoreApi {
   );
   static const _modifiers = {
     'cmd', 'command', 'super', 'ctrl', 'control', 'alt', 'option', 'shift', //
+    'opt', 'meta', //
   };
 
   static void _checkAccelerator(String accelerator) {
@@ -582,6 +632,27 @@ class FakeCore implements CoreApi {
         CoreErrorCode.invalidArgument,
         'voice_preroll_ms',
       );
+    }
+    if (patch.showSourceFps case final v? when v < 1 || v > 60) {
+      throw const CoreException(
+        CoreErrorCode.invalidArgument,
+        'show_source_fps',
+      );
+    }
+    if (patch.showCountdownS case final v? when v < 0 || v > 10) {
+      throw const CoreException(
+        CoreErrorCode.invalidArgument,
+        'show_countdown_s',
+      );
+    }
+    if (patch.showHotkeyMods case final m?) {
+      final parts = m.toLowerCase().split('+');
+      if (m.isEmpty || !parts.every(_modifiers.contains)) {
+        throw CoreException(
+          CoreErrorCode.invalidArgument,
+          'show_hotkey_mods "$m"',
+        );
+      }
     }
     if (patch.recordMicDevice?.value?.isEmpty ?? false) {
       throw const CoreException(
@@ -781,6 +852,12 @@ class FakeCore implements CoreApi {
       narrateDisplay: patch.narrateDisplay == null
           ? s.narrateDisplay
           : patch.narrateDisplay!.value,
+      showStageDisplay: patch.showStageDisplay == null
+          ? s.showStageDisplay
+          : patch.showStageDisplay!.value,
+      showSourceFps: patch.showSourceFps ?? s.showSourceFps,
+      showCountdownS: patch.showCountdownS ?? s.showCountdownS,
+      showHotkeyMods: patch.showHotkeyMods ?? s.showHotkeyMods,
     );
   }
 
@@ -1102,7 +1179,7 @@ class FakeCore implements CoreApi {
     CaptureTarget target,
     ({bool? mic, bool? systemAudio, int? countdownS}) options,
   ) {
-    if (_recording != null) {
+    if (_recording != null || _show != null) {
       throw const CoreException(CoreErrorCode.busy, 'already recording');
     }
     if (screenRecording != Permission.granted) {
@@ -1429,6 +1506,27 @@ class FakeCore implements CoreApi {
     }
     final open = videoSessions.values.where((s) => s.id == id).firstOrNull;
     if (open != null) return open.state();
+    if (item.kind == CaptureKind.show) {
+      final saved = savedProjects[id];
+      if (saved == null || !saved.isShow) {
+        throw CoreException(
+          CoreErrorCode.invalidArgument,
+          '$id has not been recorded',
+        );
+      }
+      final session = FakeVideoSession(
+        _nextSession++,
+        id,
+        saved,
+        fresh: _showFresh[id] ?? saved,
+        cursorAvailable: cursorGeometry,
+        cursorNote: cursorGeometry
+            ? null
+            : 'This recording has no capture geometry.',
+      );
+      videoSessions[session.session] = session;
+      return session.state();
+    }
     if (item.kind == CaptureKind.storyboard) {
       final fresh =
           _storyboards[id] ??
@@ -1558,6 +1656,9 @@ class FakeCore implements CoreApi {
     ).writeAsStringSync(jsonEncode(s.document.toJson()));
     if (s.revision > 0) _editedAt[s.id] = _clock();
     var item = before.copyWith(edited: edited, editedAt: _editedAt[s.id]);
+    if (before.kind == CaptureKind.show) {
+      item = item.copyWith(durationMs: s.document.durationUs ~/ 1000);
+    }
     if (before.kind == CaptureKind.storyboard) {
       item = item.copyWith(
         slides: s.document.slides.length,
@@ -2189,6 +2290,151 @@ class FakeCore implements CoreApi {
   }
 
   @override
+  Future<AnglesInfo> videoAnglesAttach(
+    int session,
+    int texture, {
+    int? width,
+  }) async {
+    _enter();
+    videoCalls.add((
+      op: 'video.angles_attach',
+      session: session,
+      command: null,
+      gesture: null,
+    ));
+    return _anglesAttach(session, texture, width);
+  }
+
+  @override
+  Future<void> videoAnglesDetach(int session) async {
+    _enter();
+    videoCalls.add((
+      op: 'video.angles_detach',
+      session: session,
+      command: null,
+      gesture: null,
+    ));
+    _video(session);
+    anglesTextures.remove(session);
+  }
+
+  @override
+  Future<CaptureItem> showCreate(List<String> ids, {String? title}) async {
+    _enter();
+    return _createShow(ids, title);
+  }
+
+  @override
+  Future<ShowInfo> showGet(String id) async {
+    _enter();
+    return _showInfo(id);
+  }
+
+  @override
+  Future<ShowInfo> showEdit(String id, PlanCommand command) async {
+    _enter();
+    return _editShow(id, command);
+  }
+
+  @override
+  Future<ShowState> showStart(
+    String id,
+    int texture, {
+    int? countdownS,
+    String? scene,
+  }) async {
+    _enter();
+    return _startShow(id, texture, countdownS, scene);
+  }
+
+  @override
+  Future<ShowState> showSwitch(int show, String scene, {int? hostNs}) async {
+    _enter();
+    final s = _showSession(show);
+    final index = s.plan.scenes.indexWhere((x) => x.id == scene);
+    if (index < 0) {
+      throw CoreException(CoreErrorCode.invalidArgument, 'no scene $scene');
+    }
+    return _switchTo(show, index);
+  }
+
+  @override
+  Future<ShowState> showNext(int show, {int? hostNs}) async {
+    _enter();
+    return _switchTo(show, _showSession(show).sceneIndex + 1);
+  }
+
+  @override
+  Future<ShowState> showPrev(int show, {int? hostNs}) async {
+    _enter();
+    return _switchTo(show, _showSession(show).sceneIndex - 1);
+  }
+
+  @override
+  Future<ShowAnnotReply> showAnnot(
+    int show,
+    EditCommand command, {
+    int? gesture,
+  }) async {
+    _enter();
+    return _showAnnot(show, command);
+  }
+
+  @override
+  Future<ShowState> showClear(int show) async {
+    _enter();
+    return _clearShow(_liveSession(show));
+  }
+
+  @override
+  Future<ShowState> showPause(int show) async {
+    _enter();
+    return _pauseShow(show, pause: true);
+  }
+
+  @override
+  Future<ShowState> showResume(int show) async {
+    _enter();
+    return _pauseShow(show, pause: false);
+  }
+
+  @override
+  Future<ShowState> showMarker(int show, {String? label}) async {
+    _enter();
+    final s = _liveSession(show);
+    s.markers.add(s.elapsedUs);
+    return _showState(s);
+  }
+
+  @override
+  Future<ShowResult> showStop(int show) async {
+    _enter();
+    return _stopShow(show);
+  }
+
+  @override
+  Future<void> showCancel(int show) async {
+    _enter();
+    _cancelShow(show);
+  }
+
+  @override
+  Future<List<int>> showHitTest(
+    int show,
+    PixelPoint point, {
+    double tolerance = 4,
+  }) async {
+    _enter();
+    if (!point.x.isFinite || !point.y.isFinite || !tolerance.isFinite) {
+      throw const CoreException(
+        CoreErrorCode.invalidArgument,
+        'show.hit_test: the point and the tolerance must be finite',
+      );
+    }
+    return _showHitTest(show, point, tolerance < 0 ? 0 : tolerance);
+  }
+
+  @override
   Future<void> uiRequest(String action, {Map<String, Object?>? args}) async {
     _enter();
     final event = UiRequested(action: action, args: args ?? const {});
@@ -2210,6 +2456,8 @@ class FakeCore implements CoreApi {
     _exportTimer = null;
     _m4Timer?.cancel();
     _m4Timer = null;
+    _m5Timer?.cancel();
+    _m5Timer = null;
     await _events.close();
     if (_ownsDir && _dir.existsSync()) _dir.deleteSync(recursive: true);
   }

@@ -146,6 +146,8 @@ class VideoMedia {
     this.streams = const [],
     this.instanceOf,
     this.originalName,
+    this.showOffsetUs,
+    this.angle,
     this.extra,
   });
 
@@ -160,6 +162,8 @@ class VideoMedia {
     streams: [for (final s in _maps(json['streams'])) MediaStream.fromJson(s)],
     instanceOf: json['instance_of'] as String?,
     originalName: json['original_name'] as String?,
+    showOffsetUs: (json['show_offset_us'] as num?)?.toInt(),
+    angle: json['angle'] as String?,
     extra: _rest(json, const {
       'id',
       'path',
@@ -170,6 +174,8 @@ class VideoMedia {
       'streams',
       'instance_of',
       'original_name',
+      'show_offset_us',
+      'angle',
     }),
   );
 
@@ -201,8 +207,18 @@ class VideoMedia {
   /// For an import: the file's name as it was on disk.
   final String? originalName;
 
+  /// For a show's live source: the show time of its source time 0 (its
+  /// first frame). Its source time is show time less this.
+  final int? showOffsetUs;
+
+  /// For a show's live source: the angle id ([VideoAngle.id]) it is.
+  final String? angle;
+
   /// Keys this version does not know.
   final Map<String, Object?>? extra;
+
+  /// Whether it is a show's live source.
+  bool get isLiveSource => showOffsetUs != null || angle != null;
 
   /// Whether it is a still image.
   bool get isImage => kind == MediaKind.image;
@@ -228,6 +244,8 @@ class VideoMedia {
     streams: streams,
     instanceOf: instanceOf == null ? this.instanceOf : instanceOf.value,
     originalName: originalName,
+    showOffsetUs: showOffsetUs,
+    angle: angle,
     extra: extra,
   );
 
@@ -243,6 +261,8 @@ class VideoMedia {
     if (streams.isNotEmpty) 'streams': [for (final s in streams) s.toJson()],
     'instance_of': ?instanceOf,
     'original_name': ?originalName,
+    'show_offset_us': ?showOffsetUs,
+    'angle': ?angle,
   };
 }
 
@@ -262,6 +282,7 @@ class VideoClip {
     this.notes,
     this.fill = false,
     this.hold = false,
+    this.scene,
     this.extra,
   });
 
@@ -279,6 +300,7 @@ class VideoClip {
     notes: json['notes'] as String?,
     fill: json['fill'] as bool? ?? false,
     hold: json['hold'] as bool? ?? false,
+    scene: json['scene'] as String?,
     extra: _rest(json, const {
       'id',
       'media',
@@ -292,6 +314,7 @@ class VideoClip {
       'notes',
       'fill',
       'hold',
+      'scene',
     }),
   );
 
@@ -332,6 +355,9 @@ class VideoClip {
   /// longer than it plays); its source time runs on past the file's end.
   final bool hold;
 
+  /// In a show: the plan scene this program clip came from.
+  final String? scene;
+
   /// Keys this version does not know.
   final Map<String, Object?>? extra;
 
@@ -355,6 +381,7 @@ class VideoClip {
     Change<String?>? notes,
     bool? fill,
     bool? hold,
+    Change<String?>? scene,
   }) => VideoClip(
     id: id ?? this.id,
     media: media ?? this.media,
@@ -368,6 +395,7 @@ class VideoClip {
     notes: notes == null ? this.notes : notes.value,
     fill: fill ?? this.fill,
     hold: hold ?? this.hold,
+    scene: scene == null ? this.scene : scene.value,
     extra: extra,
   );
 
@@ -386,6 +414,7 @@ class VideoClip {
     'notes': ?notes,
     if (fill) 'fill': true,
     if (hold) 'hold': true,
+    'scene': ?scene,
   };
 }
 
@@ -778,11 +807,220 @@ enum VideoDocumentKind {
   video,
 
   /// Slides to narrate.
-  storyboard;
+  storyboard,
+
+  /// A recorded live show: the program cut over slides, clips and live
+  /// sources, each live source an angle (M5).
+  show;
 
   /// The value for a wire name; [video] for one this version does not know.
-  static VideoDocumentKind fromWire(Object? wire) =>
-      wire == 'storyboard' ? storyboard : video;
+  static VideoDocumentKind fromWire(Object? wire) => switch (wire) {
+    'storyboard' => storyboard,
+    'show' => show,
+    _ => video,
+  };
+}
+
+/// One live source of a recorded show, as the angle viewer offers it.
+class VideoAngle {
+  /// Creates the angle.
+  const VideoAngle({
+    required this.id,
+    required this.media,
+    required this.label,
+    this.scenes = const [],
+    this.extra,
+  });
+
+  /// Decodes the wire form.
+  factory VideoAngle.fromJson(Map<String, Object?> json) => VideoAngle(
+    id: json['id']! as String,
+    media: json['media']! as String,
+    label: json['label'] as String? ?? '',
+    scenes: [
+      for (final s in (json['scenes'] as List?) ?? const []) s as String,
+    ],
+    extra: _rest(json, const {'id', 'media', 'label', 'scenes'}),
+  );
+
+  /// The angle id ([VideoMedia.angle], `AngleRef.angle`).
+  final String id;
+
+  /// The media entry of its recording.
+  final String media;
+
+  /// Its label.
+  final String label;
+
+  /// The plan scenes that show it.
+  final List<String> scenes;
+
+  /// Keys this version does not know.
+  final Map<String, Object?>? extra;
+
+  /// The wire form.
+  Map<String, Object?> toJson() => {
+    ...?extra,
+    'id': id,
+    'media': media,
+    'label': label,
+    'scenes': scenes,
+  };
+}
+
+/// A plan scene as a recorded show's take saw it (`VideoDocument.scenes`),
+/// so the editor can show labels and keys and switch to any scene.
+class VideoSceneInfo {
+  /// Creates the entry.
+  const VideoSceneInfo({
+    required this.id,
+    required this.label,
+    this.key,
+    required this.kind,
+    this.media,
+    this.angle,
+    this.fill = false,
+    this.notes,
+    this.inUs,
+    this.outUs,
+    this.extra,
+  });
+
+  /// Decodes the wire form.
+  factory VideoSceneInfo.fromJson(Map<String, Object?> json) => VideoSceneInfo(
+    id: json['id']! as String,
+    label: json['label'] as String? ?? '',
+    key: (json['key'] as num?)?.toInt(),
+    kind: SceneKind.fromWire(json['kind']),
+    media: json['media'] as String?,
+    angle: json['angle'] as String?,
+    fill: json['fill'] as bool? ?? false,
+    notes: json['notes'] as String?,
+    inUs: (json['in_us'] as num?)?.toInt(),
+    outUs: (json['out_us'] as num?)?.toInt(),
+    extra: _rest(json, const {
+      'id',
+      'label',
+      'key',
+      'kind',
+      'media',
+      'angle',
+      'fill',
+      'notes',
+      'in_us',
+      'out_us',
+    }),
+  );
+
+  /// The plan scene id.
+  final String id;
+
+  /// Its label.
+  final String label;
+
+  /// Its number key, 1 to 9, if any.
+  final int? key;
+
+  /// What it shows.
+  final SceneKind kind;
+
+  /// Its media id (a live scene's recording; absent if it was not recorded).
+  final String? media;
+
+  /// A live scene's angle id.
+  final String? angle;
+
+  /// Fill instead of fit.
+  final bool fill;
+
+  /// Its notes.
+  final String? notes;
+
+  /// A clip scene's in point.
+  final int? inUs;
+
+  /// A clip scene's out point.
+  final int? outUs;
+
+  /// Keys this version does not know.
+  final Map<String, Object?>? extra;
+
+  /// Whether it is recorded from the screen.
+  bool get isLive => kind.isLive;
+
+  /// The wire form.
+  Map<String, Object?> toJson() => {
+    ...?extra,
+    'id': id,
+    'label': label,
+    'key': ?key,
+    'kind': kind.name,
+    'media': ?media,
+    'angle': ?angle,
+    'fill': fill,
+    'notes': ?notes,
+    'in_us': ?inUs,
+    'out_us': ?outUs,
+  };
+}
+
+/// What an angle edit switches to: a live angle, or a plan scene (a slide
+/// or clip, or a live scene, which means its angle).
+sealed class AngleRef {
+  const AngleRef();
+
+  /// A live angle.
+  const factory AngleRef.angle(String angle) = AngleRefAngle;
+
+  /// A plan scene.
+  const factory AngleRef.scene(String scene) = AngleRefScene;
+
+  /// Decodes the wire form.
+  factory AngleRef.fromJson(Map<String, Object?> json) =>
+      json['angle'] is String
+      ? AngleRefAngle(json['angle']! as String)
+      : AngleRefScene(json['scene']! as String);
+
+  /// The wire form.
+  Map<String, Object?> toJson();
+}
+
+/// A live angle.
+final class AngleRefAngle extends AngleRef {
+  /// Creates the reference.
+  const AngleRefAngle(this.angle);
+
+  /// The angle id.
+  final String angle;
+
+  @override
+  Map<String, Object?> toJson() => {'angle': angle};
+
+  @override
+  bool operator ==(Object other) =>
+      other is AngleRefAngle && other.angle == angle;
+
+  @override
+  int get hashCode => Object.hash('angle', angle);
+}
+
+/// A plan scene.
+final class AngleRefScene extends AngleRef {
+  /// Creates the reference.
+  const AngleRefScene(this.scene);
+
+  /// The scene id.
+  final String scene;
+
+  @override
+  Map<String, Object?> toJson() => {'scene': scene};
+
+  @override
+  bool operator ==(Object other) =>
+      other is AngleRefScene && other.scene == scene;
+
+  @override
+  int get hashCode => Object.hash('scene', scene);
 }
 
 /// An edited video: what `project.json` in the bundle holds.
@@ -802,6 +1040,8 @@ class VideoDocument {
     this.markers = const [],
     this.background = AnnotColor.black,
     this.backgroundGiven = false,
+    this.angles = const [],
+    this.scenes = const [],
     required this.nextId,
     this.extra,
   });
@@ -832,6 +1072,10 @@ class VideoDocument {
         _ => AnnotColor.black,
       },
       backgroundGiven: json.containsKey('background'),
+      angles: [for (final a in _maps(json['angles'])) VideoAngle.fromJson(a)],
+      scenes: [
+        for (final s in _maps(json['scenes'])) VideoSceneInfo.fromJson(s),
+      ],
       nextId: _int(json['next_id'], 1),
       extra: _rest(json, const {
         'version',
@@ -845,6 +1089,8 @@ class VideoDocument {
         'cursor',
         'markers',
         'background',
+        'angles',
+        'scenes',
         'next_id',
       }),
     );
@@ -891,6 +1137,12 @@ class VideoDocument {
   /// (so a document written by an older core reads back unchanged).
   final bool backgroundGiven;
 
+  /// A show's live sources, each an angle; empty otherwise.
+  final List<VideoAngle> angles;
+
+  /// A show's plan scenes as its take saw them; empty otherwise.
+  final List<VideoSceneInfo> scenes;
+
   /// The id the next track, clip, link group or annotation gets (one
   /// counter; `annotations.next_id` follows it).
   final int nextId;
@@ -900,6 +1152,31 @@ class VideoDocument {
 
   /// Whether this is a storyboard.
   bool get isStoryboard => kind == VideoDocumentKind.storyboard;
+
+  /// Whether this is a recorded show.
+  bool get isShow => kind == VideoDocumentKind.show;
+
+  /// The scene [id] of a show, or null.
+  VideoSceneInfo? sceneInfo(String id) =>
+      scenes.where((s) => s.id == id).firstOrNull;
+
+  /// The scene whose number key is [key], or null.
+  VideoSceneInfo? sceneForKey(int key) =>
+      scenes.where((s) => s.key == key).firstOrNull;
+
+  /// The angle [id], or null.
+  VideoAngle? angle(String id) => angles.where((a) => a.id == id).firstOrNull;
+
+  /// The angle recorded in media [mediaId] (or a showing of it), or null.
+  VideoAngle? angleOfMedia(String mediaId) {
+    final root = mediaOf(mediaId)?.root ?? mediaId;
+    return angles
+        .where((a) => a.media == mediaId || a.media == root)
+        .firstOrNull;
+  }
+
+  /// The program track's clips (a show's main track), in order.
+  List<VideoClip> get program => slides;
 
   /// The primary recording's media entry; null for a storyboard.
   VideoMedia? get primaryMedia =>
@@ -988,6 +1265,8 @@ class VideoDocument {
     CursorSettings? cursor,
     List<VideoMarker>? markers,
     AnnotColor? background,
+    List<VideoAngle>? angles,
+    List<VideoSceneInfo>? scenes,
     int? nextId,
   }) => VideoDocument(
     version: version,
@@ -1003,6 +1282,8 @@ class VideoDocument {
     markers: markers ?? this.markers,
     background: background ?? this.background,
     backgroundGiven: backgroundGiven || background != null,
+    angles: angles ?? this.angles,
+    scenes: scenes ?? this.scenes,
     nextId: nextId ?? this.nextId,
     extra: extra,
   );
@@ -1020,8 +1301,14 @@ class VideoDocument {
     'output': {'width_px': outputWidthPx, 'height_px': outputHeightPx},
     'cursor': cursor.toJson(),
     'markers': [for (final m in markers) m.toJson()],
-    if (backgroundGiven || isStoryboard || background != AnnotColor.black)
+    if (backgroundGiven ||
+        isStoryboard ||
+        isShow ||
+        background != AnnotColor.black)
       'background': background.hex,
+    if (angles.isNotEmpty || isShow)
+      'angles': [for (final a in angles) a.toJson()],
+    if (scenes.isNotEmpty) 'scenes': [for (final s in scenes) s.toJson()],
     'next_id': nextId,
   };
 
@@ -1209,6 +1496,19 @@ sealed class VideoCommand {
       'narration' => NarrationCommand(
         NarrationTake.fromJson(_map(json['take'])),
       ),
+      'switch_angle' => SwitchAngleCommand(
+        clip: _int(json['clip']),
+        to: AngleRef.fromJson(_map(json['to'])),
+      ),
+      'cut' => CutCommand(
+        atUs: _int(json['at_us']),
+        to: AngleRef.fromJson(_map(json['to'])),
+      ),
+      'roll' => RollCommand(
+        clip: _int(json['clip']),
+        edgeUs: _int(json['edge_us']),
+      ),
+      'show_take' => ShowTakeCommand(ShowTake.fromJson(_map(json['take']))),
       final op => throw FormatException('unknown video command op', op),
     };
   }
@@ -2019,6 +2319,259 @@ final class NarrationCommand extends VideoCommand {
 
   @override
   Map<String, Object?> toJson() => {'op': 'narration', 'take': take.toJson()};
+}
+
+/// Switches the program clip [clip] to [to], keeping its span: a live
+/// clip switched to another angle keeps its show-time span; switched to a
+/// slide or clip scene it becomes that scene held or played for the span;
+/// a slide or clip switched to an angle takes it at the matching show time.
+final class SwitchAngleCommand extends VideoCommand {
+  /// Creates the command.
+  const SwitchAngleCommand({required this.clip, required this.to});
+
+  /// The program clip.
+  final int clip;
+
+  /// What it shows afterwards.
+  final AngleRef to;
+
+  @override
+  Map<String, Object?> toJson() => {
+    'op': 'switch_angle',
+    'clip': clip,
+    'to': to.toJson(),
+  };
+}
+
+/// Splits the program clip at timeline time [atUs] and switches the right
+/// part to [to] (a live re-cut). At a clip boundary it switches the clip
+/// that starts there.
+final class CutCommand extends VideoCommand {
+  /// Creates the command.
+  const CutCommand({required this.atUs, required this.to});
+
+  /// Where the cut lands, timeline time.
+  final int atUs;
+
+  /// What shows from there.
+  final AngleRef to;
+
+  @override
+  Map<String, Object?> toJson() => {
+    'op': 'cut',
+    'at_us': atUs,
+    'to': to.toJson(),
+  };
+}
+
+/// Moves the cut after the program clip [clip] to timeline time [edgeUs]:
+/// [clip] ends there and the next clip starts there (a roll; nothing
+/// ripples and the program's length does not change).
+final class RollCommand extends VideoCommand {
+  /// Creates the command.
+  const RollCommand({required this.clip, required this.edgeUs});
+
+  /// The program clip before the cut.
+  final int clip;
+
+  /// The cut's new place, timeline time.
+  final int edgeUs;
+
+  @override
+  Map<String, Object?> toJson() => {
+    'op': 'roll',
+    'clip': clip,
+    'edge_us': edgeUs,
+  };
+}
+
+/// One live source of a show take.
+class ShowTakeSource {
+  /// Creates the entry.
+  const ShowTakeSource({
+    required this.angle,
+    this.scenes = const [],
+    required this.media,
+  });
+
+  /// Decodes the wire form.
+  factory ShowTakeSource.fromJson(Map<String, Object?> json) => ShowTakeSource(
+    angle: json['angle']! as String,
+    scenes: [
+      for (final s in (json['scenes'] as List?) ?? const []) s as String,
+    ],
+    media: VideoMedia.fromJson(_map(json['media'])),
+  );
+
+  /// The angle id it becomes.
+  final String angle;
+
+  /// The plan scenes that show it.
+  final List<String> scenes;
+
+  /// Its recording (with [VideoMedia.showOffsetUs]).
+  final VideoMedia media;
+
+  /// The wire form.
+  Map<String, Object?> toJson() => {
+    'angle': angle,
+    'scenes': scenes,
+    'media': media.toJson(),
+  };
+}
+
+/// One scene switch of a show, show time.
+class ShowSwitch {
+  /// Creates the switch.
+  const ShowSwitch({required this.atUs, required this.scene});
+
+  /// Decodes the wire form.
+  factory ShowSwitch.fromJson(Map<String, Object?> json) =>
+      ShowSwitch(atUs: _int(json['at_us']), scene: json['scene']! as String);
+
+  /// When, show time.
+  final int atUs;
+
+  /// The scene that came on.
+  final String scene;
+
+  /// The wire form.
+  Map<String, Object?> toJson() => {'at_us': atUs, 'scene': scene};
+}
+
+/// One annotation drawn live on a slide or clip scene of a show.
+class ShowTakeAnnotation {
+  /// Creates the entry.
+  const ShowTakeAnnotation({
+    required this.scene,
+    required this.atVisit,
+    required this.object,
+    required this.inUs,
+    required this.outUs,
+  });
+
+  /// Decodes the wire form.
+  factory ShowTakeAnnotation.fromJson(Map<String, Object?> json) =>
+      ShowTakeAnnotation(
+        scene: json['scene']! as String,
+        atVisit: _int(json['at_visit']),
+        object: AnnotObject.fromJson(_map(json['object'])),
+        inUs: _int(json['in_us']),
+        outUs: _int(json['out_us']),
+      );
+
+  /// The scene it was drawn on.
+  final String scene;
+
+  /// Which visit of the scene, from 0.
+  final int atVisit;
+
+  /// The object, in the scene media's pixels.
+  final AnnotObject object;
+
+  /// When the stroke began, show time.
+  final int inUs;
+
+  /// When the scene left or the stage was cleared, show time.
+  final int outUs;
+
+  /// The wire form.
+  Map<String, Object?> toJson() => {
+    'scene': scene,
+    'at_visit': atVisit,
+    'object': object.toJson(),
+    'in_us': inUs,
+    'out_us': outUs,
+  };
+}
+
+/// What a show recorded: the plan, the live sources, the audio, the switch
+/// log and the live annotations (show time throughout).
+class ShowTake {
+  /// Creates the take.
+  const ShowTake({
+    required this.durationUs,
+    required this.plan,
+    this.sources = const [],
+    this.audioFrom,
+    this.voice,
+    this.switches = const [],
+    this.pausesRemoved = true,
+    this.annotations = const [],
+    this.markers = const [],
+  });
+
+  /// Decodes the wire form.
+  factory ShowTake.fromJson(Map<String, Object?> json) => ShowTake(
+    durationUs: _int(json['duration_us']),
+    plan: ShowPlan.fromJson(_map(json['plan'])),
+    sources: [
+      for (final s in _maps(json['sources'])) ShowTakeSource.fromJson(s),
+    ],
+    audioFrom: json['audio_from'] as String?,
+    voice: json['voice'] == null
+        ? null
+        : VideoMedia.fromJson(_map(json['voice'])),
+    switches: [for (final s in _maps(json['switches'])) ShowSwitch.fromJson(s)],
+    pausesRemoved: json['pauses_removed'] as bool? ?? true,
+    annotations: [
+      for (final a in _maps(json['annotations']))
+        ShowTakeAnnotation.fromJson(a),
+    ],
+    markers: [for (final m in _maps(json['markers'])) VideoMarker.fromJson(m)],
+  );
+
+  /// The show's length.
+  final int durationUs;
+
+  /// The plan as it was recorded.
+  final ShowPlan plan;
+
+  /// The live sources.
+  final List<ShowTakeSource> sources;
+
+  /// The media id whose file carries the mic and system audio tracks.
+  final String? audioFrom;
+
+  /// With no live source: the mic file.
+  final VideoMedia? voice;
+
+  /// The switch log, by time; the first is at 0.
+  final List<ShowSwitch> switches;
+
+  /// Whether pauses left no gap (always, in M5).
+  final bool pausesRemoved;
+
+  /// The live annotations.
+  final List<ShowTakeAnnotation> annotations;
+
+  /// Markers dropped during the show, show time.
+  final List<VideoMarker> markers;
+
+  /// The wire form.
+  Map<String, Object?> toJson() => {
+    'duration_us': durationUs,
+    'plan': plan.toJson(),
+    'sources': [for (final s in sources) s.toJson()],
+    'audio_from': ?audioFrom,
+    'voice': ?voice?.toJson(),
+    'switches': [for (final s in switches) s.toJson()],
+    'pauses_removed': pausesRemoved,
+    'annotations': [for (final a in annotations) a.toJson()],
+    if (markers.isNotEmpty) 'markers': [for (final m in markers) m.toJson()],
+  };
+}
+
+/// Replaces the timeline with a show take, as one undo step.
+final class ShowTakeCommand extends VideoCommand {
+  /// Creates the command.
+  const ShowTakeCommand(this.take);
+
+  /// What the show recorded.
+  final ShowTake take;
+
+  @override
+  Map<String, Object?> toJson() => {'op': 'show_take', 'take': take.toJson()};
 }
 
 /// The state of a video edit session, as every `video.*` op replies it.

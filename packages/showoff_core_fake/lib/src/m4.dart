@@ -311,10 +311,13 @@ extension on FakeCore {
   List<CaptureItem> _slideItems(List<String> ids) => [
     for (final id in ids)
       switch (_find(id)) {
-        final i when i.kind == CaptureKind.storyboard => throw CoreException(
-          CoreErrorCode.invalidArgument,
-          '$id is a storyboard',
-        ),
+        final i
+            when i.kind == CaptureKind.storyboard ||
+                i.kind == CaptureKind.show =>
+          throw CoreException(
+            CoreErrorCode.invalidArgument,
+            '$id is a ${i.kind.name}',
+          ),
         final i => i,
       },
   ];
@@ -400,7 +403,8 @@ extension on FakeCore {
 
   // Voiceover.
 
-  bool get _sessionBusy => _voice != null || _narration != null;
+  bool get _sessionBusy =>
+      _voice != null || _narration != null || _show != null;
 
   VoiceState _startVoice(int session, int? atUs, int? outUs, int? prerollMs) {
     final s = _video(session);

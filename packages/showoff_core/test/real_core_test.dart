@@ -45,7 +45,12 @@ void main() {
     }
   });
 
-  coreApiConformance('real', _open);
+  coreApiConformance(
+    'real',
+    _open,
+    // Records the main display for about two seconds: run by hand.
+    skipLiveSources: 'records the screen; run by hand with the screen awake',
+  );
 
   test('the core keeps everything under the test data root', () async {
     final core = await _open();
