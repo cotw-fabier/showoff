@@ -7,7 +7,14 @@
 //!   thumb.png       thumbnail, regenerated when missing
 //!   document.json   the annotation document, once the capture was edited
 //!   edited.png      the edited picture, rendered when an edit session closes
-//!   (later)         capture.mp4, project.json, input.track
+//!
+//! <library>/<id>.showoff/        a video
+//!   manifest.json   with `state`: recording, finished or recovered
+//!   recording.mp4   written from the first frame (fragmented while
+//!                   recording, a plain MP4 once finished)
+//!   input.soit      the input track
+//!   poster.png      a frame, once finished or recovered
+//!   thumb.png       made from the poster
 //! ```
 
 use std::fs;
@@ -17,7 +24,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::error::LibraryError;
-use crate::types::{Kind, Source};
+use crate::types::{Kind, Source, Tracks, VideoState};
 
 /// Extension of a bundle directory.
 pub const BUNDLE_EXTENSION: &str = "showoff";
@@ -31,12 +38,19 @@ pub const THUMB_FILE: &str = "thumb.png";
 pub const DOCUMENT_FILE: &str = "document.json";
 /// The edited picture of a still.
 pub const EDITED_FILE: &str = "edited.png";
+/// The video of a recording.
+pub const VIDEO_FILE: &str = "recording.mp4";
+/// The input track of a recording.
+pub const INPUT_FILE: &str = "input.soit";
+/// The poster frame of a recording.
+pub const POSTER_FILE: &str = "poster.png";
 /// The manifest version this build writes and the newest it reads.
 ///
 /// The fields added for editing (`document`, `edited_media`) are optional,
 /// so the version did not move: a bundle written before them reads as an
 /// unedited capture, and a build from before them keeps both keys in
-/// `extra` and writes them back.
+/// `extra` and writes them back. The video fields (`state`, `duration_ms`,
+/// `recovered`, `tracks`, `markers`, `poster`) are optional in the same way.
 pub const MANIFEST_VERSION: u32 = 1;
 
 /// The media file a manifest points at.
@@ -98,9 +112,32 @@ pub struct Manifest {
     /// The edited picture, once an edit session has rendered one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edited_media: Option<EditedRef>,
+    /// Videos: recording, finished or recovered. A video manifest without
+    /// it counts as finished.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<VideoState>,
+    /// Videos: length in ms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    /// Videos: finished by crash recovery and not yet acknowledged.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub recovered: bool,
+    /// Videos: tracks besides video.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tracks: Option<Tracks>,
+    /// Videos: marker times in ms of video time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub markers: Option<Vec<u64>>,
+    /// Videos: file name of the poster frame inside the bundle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poster: Option<String>,
     /// Unknown keys, preserved.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// True for ids the library accepts: 1 to 64 ASCII letters and digits.
@@ -125,9 +162,22 @@ impl Manifest {
         self.edited_media.as_ref().filter(|_| self.edited)
     }
 
+    /// The video state: `None` for a still, `Finished` for a video manifest
+    /// that does not say.
+    pub fn video_state(&self) -> Option<VideoState> {
+        (self.kind == Kind::Video).then(|| self.state.unwrap_or(VideoState::Finished))
+    }
+
+    /// True while the bundle is a recording in progress (or cut off by a
+    /// crash): its media may be missing or of any size.
+    pub fn is_recording(&self) -> bool {
+        self.video_state() == Some(VideoState::Recording)
+    }
+
     /// Reads and checks the manifest of the bundle at `bundle`: it must
     /// parse, be of a known version, carry the directory's id, and point at
-    /// a media file that exists with the recorded size.
+    /// a media file that exists with the recorded size (except while a
+    /// video is being recorded, when the media is still growing).
     pub fn read(bundle: &Path) -> Result<Self, LibraryError> {
         let path = bundle.join(MANIFEST_FILE);
         let reject = |message: String| LibraryError::Manifest {
@@ -170,6 +220,14 @@ impl Manifest {
             && !plain(document)
         {
             return Err(reject(format!("bad document file name {document:?}")));
+        }
+        if let Some(poster) = &manifest.poster
+            && !plain(poster)
+        {
+            return Err(reject(format!("bad poster file name {poster:?}")));
+        }
+        if manifest.is_recording() {
+            return Ok(manifest);
         }
         match fs::metadata(bundle.join(file)) {
             Ok(meta) if meta.is_file() && meta.len() == manifest.media.bytes => Ok(manifest),

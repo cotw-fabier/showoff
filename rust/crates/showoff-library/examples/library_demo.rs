@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 
 use showoff_dest::{AlphaMode, ColorProfile, Format, Image, PixelFormat, encode};
 use showoff_library::{
-    DeleteMode, Kind, Library, LibraryEvent, LibraryOptions, NewStill, Query, Source, SourceKind,
-    THUMB_MAX_PX, thumbnail_png,
+    DeleteMode, Kind, Library, LibraryEvent, LibraryOptions, NewStill, NewVideo, Query, Source,
+    SourceKind, THUMB_MAX_PX, Tracks, VIDEO_FILE, VideoMeta, thumbnail_png,
 };
 
 fn ms(d: Duration) -> f64 {
@@ -307,6 +307,8 @@ fn main() {
     );
     drop(library);
 
+    video_demo(&root.join("video-demo"), &image);
+
     if use_trash {
         let trash_root = root.join("trash-demo");
         let library = Library::open(&trash_root).expect("open");
@@ -327,4 +329,85 @@ fn main() {
             item.id
         );
     }
+}
+
+/// The video bundle life cycle with stand-in media (no recording is made):
+/// begin, finish, a crash and its recovery, discard.
+fn video_demo(root: &Path, poster: &Image) {
+    let options = LibraryOptions::under(root).delete_mode(DeleteMode::Unlink);
+    let library = Library::open_with(options.clone()).expect("open");
+    let tracks = Tracks {
+        system_audio: true,
+        mic: true,
+        input: true,
+    };
+    let new = || {
+        NewVideo::new(
+            poster.width_px,
+            poster.height_px,
+            1.0,
+            Source::new(SourceKind::Display),
+        )
+    };
+    let ((item, bundle), began) = timed(|| library.begin_video(new()).expect("begin_video"));
+    std::fs::write(bundle.join(VIDEO_FILE), vec![0u8; 1 << 20]).expect("media");
+    let (finished, took) = timed(|| {
+        library
+            .finish_video(
+                &item.id,
+                VideoMeta::new(10_000, tracks)
+                    .with_markers(vec![2_500])
+                    .with_poster(poster.clone()),
+            )
+            .expect("finish_video")
+    });
+    library.wait_for_thumbnails();
+    println!(
+        "video: begin_video {:.1} ms; finish_video with a {}x{} poster {:.1} ms (poster PNG encode included); state {:?}, {} ms, thumb ready {}",
+        ms(began),
+        poster.width_px,
+        poster.height_px,
+        ms(took),
+        finished.state,
+        finished.duration_ms.unwrap_or(0),
+        library.get(&item.id).expect("get").thumb_ready
+    );
+    let (cut_off, _) = library.begin_video(new()).expect("begin_video");
+    drop(library); // a crash, as far as the bundles are concerned
+    let library = Library::open_with(options).expect("reopen");
+    let (unfinished, took) = timed(|| library.unfinished().expect("unfinished"));
+    println!(
+        "after a crash: unfinished() found {} bundle(s) in {:.2} ms, listed videos {}",
+        unfinished.len(),
+        ms(took),
+        library
+            .list(&Query {
+                kind: Some(Kind::Video),
+                ..Query::default()
+            })
+            .expect("list")
+            .total
+    );
+    let recovered = library
+        .mark_recovered(&cut_off.id, VideoMeta::new(0, Tracks::default()))
+        .expect("mark_recovered");
+    let acked = library.ack_recovered(&cut_off.id).expect("ack");
+    println!(
+        "recovered: flag {} then {} after ack; listed videos {}",
+        recovered.recovered,
+        acked.recovered,
+        library
+            .list(&Query {
+                kind: Some(Kind::Video),
+                ..Query::default()
+            })
+            .expect("list")
+            .total
+    );
+    let (_, took) = timed(|| library.discard(&item.id).expect("discard"));
+    println!(
+        "discard {:.1} ms; bundle gone: {}",
+        ms(took),
+        !bundle.exists()
+    );
 }

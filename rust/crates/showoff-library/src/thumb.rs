@@ -10,7 +10,8 @@ use std::thread::JoinHandle;
 use showoff_dest::{AlphaMode, ColorProfile, Format, Image, ImageRef, PixelFormat, encode};
 
 use crate::error::LibraryError;
-use crate::manifest::{Manifest, STILL_FILE, THUMB_FILE, write_in_bundle};
+use crate::manifest::{Manifest, POSTER_FILE, STILL_FILE, THUMB_FILE, write_in_bundle};
+use crate::types::Kind;
 use crate::types::{LibraryEvent, Listener};
 
 /// The thumbnail's longer side, in pixels. Enough for a 320-point grid cell
@@ -195,11 +196,17 @@ pub(crate) fn decode_png(path: &Path) -> Result<Image, LibraryError> {
     Ok(Image::new(frame.width, frame.height, PixelFormat::Rgba8, alpha, data)?.with_color(color))
 }
 
-/// The picture a bundle's thumbnail shows: the edited image when the
-/// manifest names one that exists, otherwise the still as captured.
+/// The picture a bundle's thumbnail shows: a video's poster; the edited
+/// image when the manifest names one that exists; otherwise the still as
+/// captured.
 fn thumb_source(bundle: &Path) -> PathBuf {
-    Manifest::read(bundle)
-        .ok()
+    let manifest = Manifest::read(bundle).ok();
+    if let Some(manifest) = &manifest
+        && manifest.kind == Kind::Video
+    {
+        return bundle.join(manifest.poster.as_deref().unwrap_or(POSTER_FILE));
+    }
+    manifest
         .and_then(|manifest| manifest.edited_picture().map(|e| bundle.join(&e.file)))
         .filter(|path| path.is_file())
         .unwrap_or_else(|| bundle.join(STILL_FILE))

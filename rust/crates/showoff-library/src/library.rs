@@ -11,13 +11,14 @@ use showoff_dest::{Format, ImageRef, encode};
 use crate::error::LibraryError;
 use crate::index::{Index, Row, is_corruption};
 use crate::manifest::{
-    DOCUMENT_FILE, EDITED_FILE, EditedRef, MANIFEST_VERSION, Manifest, MediaRef, STILL_FILE,
-    THUMB_FILE, bundle_path, id_from_bundle_name, is_valid_id, manifest_stamp, write_in_bundle,
+    DOCUMENT_FILE, EDITED_FILE, EditedRef, MANIFEST_FILE, MANIFEST_VERSION, Manifest, MediaRef,
+    POSTER_FILE, STILL_FILE, THUMB_FILE, VIDEO_FILE, bundle_path, id_from_bundle_name, is_valid_id,
+    manifest_stamp, write_in_bundle,
 };
 use crate::thumb::{ThumbWorker, png_size, write_thumb};
 use crate::types::{
-    DeleteMode, Disposal, Item, Kind, Listener, NewStill, Page, Query, Source, SourceKind,
-    SyncReport,
+    DeleteMode, Disposal, Item, Kind, Listener, NewStill, NewVideo, Page, Query, Source,
+    SourceKind, SyncReport, VideoMeta, VideoState,
 };
 
 /// Directory under the root that holds the bundles.
@@ -122,7 +123,7 @@ pub fn now_unix_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn default_title(source: &Source) -> String {
+fn default_title(kind: Kind, source: &Source) -> String {
     fn named(text: &Option<String>) -> Option<&str> {
         text.as_deref().map(str::trim).filter(|t| !t.is_empty())
     }
@@ -130,10 +131,13 @@ fn default_title(source: &Source) -> String {
         (Some(window), Some(app)) if window != app => format!("{app}: {window}"),
         (Some(window), _) => window.to_owned(),
         (None, Some(app)) => app.to_owned(),
-        (None, None) => match source.kind {
-            SourceKind::Display => "Display capture".to_owned(),
-            SourceKind::Region => "Region capture".to_owned(),
-            SourceKind::Window => "Window capture".to_owned(),
+        (None, None) => match (kind, source.kind) {
+            (Kind::Still, SourceKind::Display) => "Display capture".to_owned(),
+            (Kind::Still, SourceKind::Region) => "Region capture".to_owned(),
+            (Kind::Still, SourceKind::Window) => "Window capture".to_owned(),
+            (Kind::Video, SourceKind::Display) => "Display recording".to_owned(),
+            (Kind::Video, SourceKind::Region) => "Region recording".to_owned(),
+            (Kind::Video, SourceKind::Window) => "Window recording".to_owned(),
         },
     }
 }
@@ -236,6 +240,21 @@ impl Library {
             source: row.source,
             edited: row.edited,
             bytes: row.bytes,
+            state: row.state,
+            duration_ms: row.duration_ms,
+            recovered: row.recovered,
+            tracks: row.tracks,
+            markers: row.markers,
+        }
+    }
+
+    /// Whether an indexed item is still on disk: its media, or for a
+    /// recording in progress (whose media may not exist yet) its manifest.
+    fn is_present(item: &Item) -> bool {
+        if item.state == Some(VideoState::Recording) {
+            item.bundle_path.join(MANIFEST_FILE).is_file()
+        } else {
+            item.source_path.is_file()
         }
     }
 
@@ -310,7 +329,7 @@ impl Library {
             title: title
                 .map(|t| t.trim().to_owned())
                 .filter(|t| !t.is_empty())
-                .unwrap_or_else(|| default_title(&source)),
+                .unwrap_or_else(|| default_title(Kind::Still, &source)),
             source,
             edited: false,
             media: MediaRef {
@@ -319,6 +338,12 @@ impl Library {
             },
             document: None,
             edited_media: None,
+            state: None,
+            duration_ms: None,
+            recovered: false,
+            tracks: None,
+            markers: None,
+            poster: None,
             extra: serde_json::Map::new(),
         };
 
@@ -348,6 +373,222 @@ impl Library {
         Ok(self.item(row))
     }
 
+    /// Starts a video: creates its bundle with a manifest in state
+    /// `recording` and returns the item and the bundle directory, into
+    /// which the recorder writes `recording.mp4` and `input.soit`
+    /// ([`crate::VIDEO_FILE`], [`crate::INPUT_FILE`]) from the first frame.
+    ///
+    /// The bundle appears whole (manifest included) or not at all. A
+    /// recording in progress is not listed, but `get` finds it and
+    /// [`Library::unfinished`] reports it after a crash.
+    pub fn begin_video(&self, video: NewVideo) -> Result<(Item, PathBuf), LibraryError> {
+        let NewVideo {
+            width_px,
+            height_px,
+            scale,
+            title,
+            source,
+            created_unix_ms,
+        } = video;
+        if width_px == 0 || height_px == 0 {
+            return Err(LibraryError::Invalid("zero-sized video".into()));
+        }
+        if !(scale.is_finite() && scale > 0.0) {
+            return Err(LibraryError::Invalid(format!(
+                "scale {scale} is not a positive number"
+            )));
+        }
+        let created_unix_ms = created_unix_ms.unwrap_or_else(now_unix_ms);
+        let id = self.new_id(created_unix_ms);
+        let manifest = Manifest {
+            version: MANIFEST_VERSION,
+            id: id.clone(),
+            kind: Kind::Video,
+            created_unix_ms,
+            width_px,
+            height_px,
+            scale,
+            title: title
+                .map(|t| t.trim().to_owned())
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| default_title(Kind::Video, &source)),
+            source,
+            edited: false,
+            media: MediaRef {
+                file: VIDEO_FILE.to_owned(),
+                bytes: 0,
+            },
+            document: None,
+            edited_media: None,
+            state: Some(VideoState::Recording),
+            duration_ms: None,
+            recovered: false,
+            tracks: None,
+            markers: None,
+            poster: None,
+            extra: serde_json::Map::new(),
+        };
+        fs::create_dir_all(&self.library_dir)
+            .map_err(|e| LibraryError::io(&self.library_dir, e))?;
+        let temp = self.library_dir.join(format!("{TEMP_PREFIX}{id}"));
+        let bundle = bundle_path(&self.library_dir, &id);
+        let assembled = fs::create_dir(&temp)
+            .map_err(|e| LibraryError::io(&temp, e))
+            .and_then(|()| manifest.write(&temp))
+            .and_then(|()| fs::rename(&temp, &bundle).map_err(|e| LibraryError::io(&bundle, e)));
+        if let Err(e) = assembled {
+            let _ = fs::remove_dir_all(&temp);
+            return Err(e);
+        }
+        let row = Row::from_manifest(&manifest);
+        let stamp = manifest_stamp(&bundle).unwrap_or((0, 0));
+        if let Err(e) = self.with_index(|index| index.upsert(&row, stamp)) {
+            log::error!("recording {id} started but not indexed: {e}");
+        }
+        Ok((self.item(row), bundle))
+    }
+
+    /// Finishes a recording that stopped normally: state `finished`, the
+    /// duration, tracks and markers recorded, `poster.png` written and the
+    /// thumbnail made from it in the background (as for stills). Fails if
+    /// the item is not a recording in progress or `recording.mp4` is
+    /// missing.
+    pub fn finish_video(&self, id: &str, meta: VideoMeta) -> Result<Item, LibraryError> {
+        self.complete_video(id, meta, VideoState::Finished)
+    }
+
+    /// Finishes a recording cut off by a crash, after the caller has
+    /// recovered its media: state `recovered` and `recovered: true` until
+    /// [`Library::ack_recovered`]. A bundle with nothing decodable is
+    /// kept, with `duration_ms: 0`; if `recording.mp4` is missing an empty
+    /// one is put in its place so the item stays listable and deletable.
+    pub fn mark_recovered(&self, id: &str, meta: VideoMeta) -> Result<Item, LibraryError> {
+        self.complete_video(id, meta, VideoState::Recovered)
+    }
+
+    fn complete_video(
+        &self,
+        id: &str,
+        meta: VideoMeta,
+        state: VideoState,
+    ) -> Result<Item, LibraryError> {
+        let VideoMeta {
+            duration_ms,
+            tracks,
+            markers,
+            poster,
+            size_px,
+        } = meta;
+        if let Some((w, h)) = size_px
+            && (w == 0 || h == 0)
+        {
+            return Err(LibraryError::Invalid("zero-sized video".into()));
+        }
+        let poster_png = match &poster {
+            Some(image) => {
+                image.as_ref().validate()?;
+                Some(encode(image.as_ref(), Format::Png, 0)?)
+            }
+            None => None,
+        };
+        let item = self.update_manifest(id, |bundle, manifest| {
+            if !manifest.is_recording() {
+                return Err(LibraryError::Invalid(format!(
+                    "{id} is not a recording in progress"
+                )));
+            }
+            let media = bundle.join(VIDEO_FILE);
+            let bytes = match fs::metadata(&media) {
+                Ok(meta) if meta.is_file() => meta.len(),
+                Ok(_) => return Err(LibraryError::Invalid(format!("{VIDEO_FILE} is not a file"))),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    if state == VideoState::Finished {
+                        return Err(LibraryError::Invalid(format!("{id} has no {VIDEO_FILE}")));
+                    }
+                    fs::write(&media, []).map_err(|e| LibraryError::io(&media, e))?;
+                    0
+                }
+                Err(e) => return Err(LibraryError::io(&media, e)),
+            };
+            if let Some(png) = &poster_png {
+                write_in_bundle(bundle, POSTER_FILE, png)?;
+                manifest.poster = Some(POSTER_FILE.to_owned());
+            }
+            if let Some((w, h)) = size_px {
+                manifest.width_px = w;
+                manifest.height_px = h;
+            }
+            manifest.media = MediaRef {
+                file: VIDEO_FILE.to_owned(),
+                bytes,
+            };
+            manifest.state = Some(state);
+            manifest.recovered = state == VideoState::Recovered;
+            manifest.duration_ms = Some(duration_ms);
+            manifest.tracks = Some(tracks);
+            manifest.markers = Some(markers);
+            Ok(())
+        })?;
+        if let Some(image) = poster {
+            self.thumbs
+                .queue(item.id.clone(), item.bundle_path.clone(), Some(image));
+        }
+        Ok(item)
+    }
+
+    /// Clears the `recovered` flag once the user has seen the recovered
+    /// recording. The state stays `recovered`.
+    pub fn ack_recovered(&self, id: &str) -> Result<Item, LibraryError> {
+        self.update_manifest(id, |_, manifest| {
+            manifest.recovered = false;
+            Ok(())
+        })
+    }
+
+    /// Bundles still in state `recording`, oldest first: recordings cut off
+    /// by a crash, for recovery at start-up. Read from the bundles, not the
+    /// index. Call before starting a new recording, or filter out its id.
+    pub fn unfinished(&self) -> Result<Vec<(String, PathBuf)>, LibraryError> {
+        let entries = match fs::read_dir(&self.library_dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(LibraryError::io(&self.library_dir, e)),
+        };
+        let mut found = Vec::new();
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(id) = name.to_str().and_then(id_from_bundle_name) else {
+                continue;
+            };
+            let bundle = entry.path();
+            match Manifest::read(&bundle) {
+                Ok(manifest) if manifest.is_recording() => found.push((id.to_owned(), bundle)),
+                Ok(_) => {}
+                Err(e) => log::warn!("not a recoverable bundle: {e}"),
+            }
+        }
+        found.sort();
+        Ok(found)
+    }
+
+    /// Removes a capture from disk at once, never to the Trash, whatever
+    /// the library's [`DeleteMode`]: for a recording the user discarded.
+    pub fn discard(&self, id: &str) -> Result<(), LibraryError> {
+        if !is_valid_id(id) {
+            return Err(LibraryError::InvalidId(id.to_owned()));
+        }
+        let bundle = bundle_path(&self.library_dir, id);
+        let indexed = self.with_index(|index| index.remove(id))?;
+        if !bundle.exists() {
+            return if indexed {
+                Ok(())
+            } else {
+                Err(LibraryError::NotFound(id.to_owned()))
+            };
+        }
+        self.dispose(&bundle, DeleteMode::Unlink).map(|_| ())
+    }
+
     /// One page of captures, newest first, with the total match count.
     ///
     /// Rows whose bundle or media has vanished since the last sync are
@@ -359,7 +600,7 @@ impl Library {
             let items: Vec<Item> = rows.into_iter().map(|row| self.item(row)).collect();
             let gone: Vec<&Item> = items
                 .iter()
-                .filter(|item| !item.source_path.is_file())
+                .filter(|item| !Self::is_present(item))
                 .collect();
             if gone.is_empty() {
                 return Ok(Page { items, total });
@@ -384,7 +625,7 @@ impl Library {
         }
         if let Some(row) = self.with_index(|index| index.get(id))? {
             let item = self.item(row);
-            if item.source_path.is_file() {
+            if Self::is_present(&item) {
                 return Ok(item);
             }
             self.with_index(|index| index.remove(id))?;
@@ -421,11 +662,11 @@ impl Library {
                 Err(LibraryError::NotFound(id.to_owned()))
             };
         }
-        self.dispose(&bundle)
+        self.dispose(&bundle, self.delete_mode)
     }
 
-    fn dispose(&self, bundle: &Path) -> Result<Disposal, LibraryError> {
-        if self.delete_mode == DeleteMode::Trash {
+    fn dispose(&self, bundle: &Path, mode: DeleteMode) -> Result<Disposal, LibraryError> {
+        if mode == DeleteMode::Trash {
             match move_to_trash(bundle) {
                 Ok(()) => return Ok(Disposal::Trashed),
                 // A volume without a Trash (some network and external
@@ -613,7 +854,10 @@ impl Library {
         for id in candidates {
             let bundle = bundle_path(&self.library_dir, &id);
             match Manifest::read(&bundle) {
-                Ok(manifest) if !manifest.edited && manifest.created_unix_ms < cutoff => {}
+                Ok(manifest)
+                    if !manifest.edited
+                        && !manifest.is_recording()
+                        && manifest.created_unix_ms < cutoff => {}
                 Ok(_) => continue,
                 Err(e) => {
                     log::warn!("not pruning {id}: {e}");
@@ -685,8 +929,10 @@ impl Library {
             if let (Some(stamp), Some(indexed)) = (stamp, known.get(id)) {
                 // Unchanged if the manifest is the one indexed and the media
                 // it names is still there at full size.
-                let media_intact = fs::metadata(bundle.join(&indexed.media_file))
-                    .is_ok_and(|meta| meta.is_file() && meta.len() == indexed.bytes);
+                // A recording's media grows; only its manifest matters.
+                let media_intact = indexed.state == Some(VideoState::Recording)
+                    || fs::metadata(bundle.join(&indexed.media_file))
+                        .is_ok_and(|meta| meta.is_file() && meta.len() == indexed.bytes);
                 if stamp == indexed.stamp && media_intact {
                     on_disk.insert(id.to_owned());
                     continue;
@@ -736,7 +982,8 @@ impl Library {
         Ok(report)
     }
 
-    /// Queues a thumbnail for every indexed still that lacks one.
+    /// Queues a thumbnail for every indexed capture that lacks one and has
+    /// a picture to make it from (a still, or a video's poster).
     fn queue_missing_thumbnails(&self) {
         let Ok(stamps) = self.with_index(|index| index.stamps()) else {
             return;
@@ -745,7 +992,9 @@ impl Library {
         ids.sort_by(|a, b| b.cmp(a)); // newest first: those are looked at first
         for id in ids {
             let bundle = bundle_path(&self.library_dir, &id);
-            if bundle.join(STILL_FILE).is_file() && !bundle.join(THUMB_FILE).is_file() {
+            let has_picture =
+                bundle.join(STILL_FILE).is_file() || bundle.join(POSTER_FILE).is_file();
+            if has_picture && !bundle.join(THUMB_FILE).is_file() {
                 self.thumbs.queue(id, bundle, None);
             }
         }

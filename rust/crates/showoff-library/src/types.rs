@@ -36,6 +36,51 @@ impl Kind {
     }
 }
 
+/// Where a video bundle is in its life (`manifest.json` `state`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VideoState {
+    /// Being recorded, or the app died while it was: the media is still
+    /// growing (or was cut off) and its size is not yet known.
+    Recording,
+    /// Stopped normally and finalised.
+    Finished,
+    /// Finished by crash recovery after the app died mid-recording.
+    Recovered,
+}
+
+impl VideoState {
+    /// The manifest's name: `recording`, `finished` or `recovered`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            VideoState::Recording => "recording",
+            VideoState::Finished => "finished",
+            VideoState::Recovered => "recovered",
+        }
+    }
+
+    /// Parses the manifest's name.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "recording" => Some(VideoState::Recording),
+            "finished" => Some(VideoState::Finished),
+            "recovered" => Some(VideoState::Recovered),
+            _ => None,
+        }
+    }
+}
+
+/// Which tracks a recording has besides its video.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Tracks {
+    /// System audio (stereo AAC).
+    pub system_audio: bool,
+    /// Microphone (mono AAC).
+    pub mic: bool,
+    /// The input track, `input.soit`.
+    pub input: bool,
+}
+
 /// What was captured.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -131,8 +176,19 @@ pub struct Item {
     pub thumb_ready: bool,
     /// Whether the user has edited this capture (protects it from pruning).
     pub edited: bool,
-    /// Size of the source media in bytes.
+    /// Size of the source media in bytes (0 while recording).
     pub bytes: u64,
+    /// Videos: recording, finished or recovered. `None` for stills.
+    pub state: Option<VideoState>,
+    /// Videos: length in ms, once finished or recovered.
+    pub duration_ms: Option<u64>,
+    /// A recording finished by crash recovery that the user has not yet
+    /// acknowledged. Always false for stills.
+    pub recovered: bool,
+    /// Videos: the tracks besides video, once finished or recovered.
+    pub tracks: Option<Tracks>,
+    /// Videos: marker times in ms of video time.
+    pub markers: Option<Vec<u64>>,
 }
 
 /// A still to add. Give the encoded PNG, the pixels, or both.
@@ -201,7 +257,100 @@ impl NewStill {
     }
 }
 
+/// A video about to be recorded: what is known at `record.start`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewVideo {
+    /// Video width in pixels.
+    pub width_px: u32,
+    /// Video height in pixels.
+    pub height_px: u32,
+    /// Pixels per point of the recorded display.
+    pub scale: f64,
+    /// Title; derived from the source when absent.
+    pub title: Option<String>,
+    /// What is recorded.
+    pub source: Source,
+    /// Start time; now when absent.
+    pub created_unix_ms: Option<i64>,
+}
+
+impl NewVideo {
+    /// A video of this pixel size and scale.
+    pub fn new(width_px: u32, height_px: u32, scale: f64, source: Source) -> Self {
+        Self {
+            width_px,
+            height_px,
+            scale,
+            title: None,
+            source,
+            created_unix_ms: None,
+        }
+    }
+
+    /// Sets the title.
+    pub fn with_title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    /// Sets the start time.
+    pub fn created_at(mut self, unix_ms: i64) -> Self {
+        self.created_unix_ms = Some(unix_ms);
+        self
+    }
+}
+
+/// What is known about a recording once it is finished or recovered.
+#[derive(Clone, Debug)]
+pub struct VideoMeta {
+    /// Length in ms (pauses excluded). 0 for a recovered bundle with
+    /// nothing decodable.
+    pub duration_ms: u64,
+    /// Tracks besides video.
+    pub tracks: Tracks,
+    /// Marker times in ms of video time.
+    pub markers: Vec<u64>,
+    /// A frame to show: written as `poster.png`, and the thumbnail is made
+    /// from it.
+    pub poster: Option<Image>,
+    /// The video's pixel size, if it differs from what `begin_video` was
+    /// told.
+    pub size_px: Option<(u32, u32)>,
+}
+
+impl VideoMeta {
+    /// Duration and tracks; no markers, no poster.
+    pub fn new(duration_ms: u64, tracks: Tracks) -> Self {
+        Self {
+            duration_ms,
+            tracks,
+            markers: Vec::new(),
+            poster: None,
+            size_px: None,
+        }
+    }
+
+    /// Sets the markers.
+    pub fn with_markers(mut self, markers: Vec<u64>) -> Self {
+        self.markers = markers;
+        self
+    }
+
+    /// Sets the poster frame.
+    pub fn with_poster(mut self, poster: Image) -> Self {
+        self.poster = Some(poster);
+        self
+    }
+
+    /// Sets the final pixel size.
+    pub fn with_size(mut self, width_px: u32, height_px: u32) -> Self {
+        self.size_px = Some((width_px, height_px));
+        self
+    }
+}
+
 /// A page request for [`crate::Library::list`]. Results are newest first.
+/// Videos still being recorded are never listed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Query {
     /// Words that must all appear (any case) in the title, the application

@@ -10,10 +10,12 @@ use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 
 use crate::manifest::{Manifest, MediaRef};
-use crate::types::{Kind, Query, Source, SourceKind};
+use crate::types::{Kind, Query, Source, SourceKind, Tracks, VideoState};
 
-/// Bumped when the table layout changes; a mismatch empties the index.
-const SCHEMA_VERSION: i64 = 2;
+/// Bumped when the table layout changes. Version 2 (M1) is migrated in
+/// place; any other mismatch empties the index, which is then refilled
+/// from the bundles.
+pub(crate) const SCHEMA_VERSION: i64 = 3;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS captures (
@@ -36,15 +38,38 @@ CREATE TABLE IF NOT EXISTS captures (
     edited_height_px INTEGER,
     search           TEXT NOT NULL,
     manifest_mtime_ns INTEGER NOT NULL,
-    manifest_len     INTEGER NOT NULL
+    manifest_len     INTEGER NOT NULL,
+    state            TEXT,
+    duration_ms      INTEGER,
+    recovered        INTEGER NOT NULL DEFAULT 0,
+    track_system_audio INTEGER,
+    track_mic        INTEGER,
+    track_input      INTEGER,
+    markers          TEXT
 );
 CREATE INDEX IF NOT EXISTS captures_newest ON captures (created_unix_ms DESC, id DESC);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 ";
 
+/// Version 2 to 3: the video columns. Every version 2 row is a still, for
+/// which their defaults are right.
+const MIGRATE_2_TO_3: &str = "
+ALTER TABLE captures ADD COLUMN state TEXT;
+ALTER TABLE captures ADD COLUMN duration_ms INTEGER;
+ALTER TABLE captures ADD COLUMN recovered INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE captures ADD COLUMN track_system_audio INTEGER;
+ALTER TABLE captures ADD COLUMN track_mic INTEGER;
+ALTER TABLE captures ADD COLUMN track_input INTEGER;
+ALTER TABLE captures ADD COLUMN markers TEXT;
+";
+
 const COLUMNS: &str = "id, kind, created_unix_ms, width_px, height_px, scale, title, \
      source_kind, app, window_title, display, edited, media_file, bytes, \
-     edited_file, edited_width_px, edited_height_px";
+     edited_file, edited_width_px, edited_height_px, state, duration_ms, recovered, \
+     track_system_audio, track_mic, track_input, markers";
+
+/// Rows a list shows: everything but recordings in progress.
+const LISTED: &str = "state IS NOT 'recording'";
 
 /// One indexed capture: the manifest's fields.
 #[derive(Clone, Debug)]
@@ -63,6 +88,11 @@ pub(crate) struct Row {
     /// The edited picture's file name and size in pixels, when the capture
     /// is edited and has one.
     pub edited_media: Option<(String, u32, u32)>,
+    pub state: Option<VideoState>,
+    pub duration_ms: Option<u64>,
+    pub recovered: bool,
+    pub tracks: Option<Tracks>,
+    pub markers: Option<Vec<u64>>,
 }
 
 impl Row {
@@ -83,6 +113,11 @@ impl Row {
             edited_media: manifest
                 .edited_picture()
                 .map(|e| (e.file.clone(), e.width_px, e.height_px)),
+            state: manifest.video_state(),
+            duration_ms: manifest.duration_ms,
+            recovered: manifest.recovered && manifest.kind == Kind::Video,
+            tracks: manifest.tracks,
+            markers: manifest.markers.clone(),
         }
     }
 
@@ -120,6 +155,25 @@ impl Row {
                 (Some(file), Some(width_px), Some(height_px)) => Some((file, width_px, height_px)),
                 _ => None,
             },
+            state: row
+                .get::<_, Option<String>>(17)?
+                .as_deref()
+                .and_then(VideoState::from_name),
+            duration_ms: row
+                .get::<_, Option<i64>>(18)?
+                .map(|v| u64::try_from(v).unwrap_or(0)),
+            recovered: row.get(19)?,
+            tracks: match (row.get(20)?, row.get(21)?, row.get(22)?) {
+                (Some(system_audio), Some(mic), Some(input)) => Some(Tracks {
+                    system_audio,
+                    mic,
+                    input,
+                }),
+                _ => None,
+            },
+            markers: row
+                .get::<_, Option<String>>(23)?
+                .and_then(|json| serde_json::from_str(&json).ok()),
         })
     }
 }
@@ -132,6 +186,8 @@ pub(crate) struct Indexed {
     pub media_file: String,
     /// The media file's size.
     pub bytes: u64,
+    /// The video state, for telling a growing recording from a damaged one.
+    pub state: Option<VideoState>,
 }
 
 /// True when the error means the database file itself is unusable.
@@ -197,7 +253,15 @@ impl Index {
         }
         let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         let mut fresh = !existed;
-        if version != SCHEMA_VERSION {
+        if version == 2 {
+            conn.execute_batch(&format!(
+                "BEGIN; {MIGRATE_2_TO_3} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+            ))
+            .inspect_err(|_| {
+                let _ = conn.execute_batch("ROLLBACK");
+            })?;
+            log::info!("index {} migrated from schema 2 to 3", path.display());
+        } else if version != SCHEMA_VERSION {
             conn.execute_batch("DROP TABLE IF EXISTS captures; DROP TABLE IF EXISTS meta;")?;
             fresh = true;
         }
@@ -228,9 +292,10 @@ impl Index {
             "INSERT OR REPLACE INTO captures (id, kind, created_unix_ms, width_px, height_px, \
              scale, title, source_kind, app, window_title, display, edited, media_file, bytes, \
              search, manifest_mtime_ns, manifest_len, edited_file, edited_width_px, \
-             edited_height_px) \
+             edited_height_px, state, duration_ms, recovered, track_system_audio, track_mic, \
+             track_input, markers) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
-             ?18, ?19, ?20)",
+             ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)",
             params![
                 row.id,
                 row.kind.as_str(),
@@ -252,6 +317,16 @@ impl Index {
                 row.edited_media.as_ref().map(|e| e.0.as_str()),
                 row.edited_media.as_ref().map(|e| e.1),
                 row.edited_media.as_ref().map(|e| e.2),
+                row.state.map(VideoState::as_str),
+                row.duration_ms
+                    .map(|d| i64::try_from(d).unwrap_or(i64::MAX)),
+                row.recovered,
+                row.tracks.map(|t| t.system_audio),
+                row.tracks.map(|t| t.mic),
+                row.tracks.map(|t| t.input),
+                row.markers
+                    .as_ref()
+                    .and_then(|m| serde_json::to_string(m).ok()),
             ],
         )?;
         Ok(())
@@ -279,13 +354,17 @@ impl Index {
     /// media file's name and size.
     pub fn stamps(&self) -> rusqlite::Result<HashMap<String, Indexed>> {
         let mut statement = self.conn.prepare(
-            "SELECT id, manifest_mtime_ns, manifest_len, media_file, bytes FROM captures",
+            "SELECT id, manifest_mtime_ns, manifest_len, media_file, bytes, state FROM captures",
         )?;
         let rows = statement.query_map([], |row| {
             let indexed = Indexed {
                 stamp: (row.get(1)?, row.get(2)?),
                 media_file: row.get(3)?,
                 bytes: u64::try_from(row.get::<_, i64>(4)?).unwrap_or(0),
+                state: row
+                    .get::<_, Option<String>>(5)?
+                    .as_deref()
+                    .and_then(VideoState::from_name),
             };
             Ok((row.get(0)?, indexed))
         })?;
@@ -297,19 +376,20 @@ impl Index {
             .query_row("SELECT COUNT(*) FROM captures", [], |row| row.get(0))
     }
 
-    /// Unedited captures made before `cutoff_unix_ms`, oldest first.
+    /// Unedited captures made before `cutoff_unix_ms`, oldest first, never
+    /// a recording in progress.
     pub fn prunable(&self, cutoff_unix_ms: i64) -> rusqlite::Result<Vec<String>> {
-        let mut statement = self.conn.prepare(
-            "SELECT id FROM captures WHERE edited = 0 AND created_unix_ms < ?1 \
-             ORDER BY created_unix_ms, id",
-        )?;
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT id FROM captures WHERE edited = 0 AND created_unix_ms < ?1 AND {LISTED} \
+             ORDER BY created_unix_ms, id"
+        ))?;
         let rows = statement.query_map(params![cutoff_unix_ms], |row| row.get(0))?;
         rows.collect()
     }
 
     /// One page, newest first, and the number of matches in all.
     pub fn list(&self, query: &Query) -> rusqlite::Result<(Vec<Row>, u32)> {
-        let mut clauses: Vec<&str> = Vec::new();
+        let mut clauses: Vec<&str> = vec![LISTED];
         let mut values: Vec<Value> = Vec::new();
         if let Some(kind) = query.kind {
             clauses.push("kind = ?");
@@ -325,11 +405,7 @@ impl Index {
             clauses.push("search LIKE ? ESCAPE '\\'");
             values.push(Value::Text(format!("%{}%", escape_like(term))));
         }
-        let filter = if clauses.is_empty() {
-            String::new()
-        } else {
-            format!(" WHERE {}", clauses.join(" AND "))
-        };
+        let filter = format!(" WHERE {}", clauses.join(" AND "));
         let total: u32 = self.conn.query_row(
             &format!("SELECT COUNT(*) FROM captures{filter}"),
             params_from_iter(values.iter()),
