@@ -391,6 +391,17 @@ timeline, compositor and exporter, and **craft-libs** for codecs and formats.
   compositor's upload cache holds one frame. A drawing with moving keys is
   re-rasterised on the CPU each frame (about 0.3 to 2 ms); opacity keys are
   free. The audio output's played frames are the master clock.
+- **Storyboards and narration [M4].** The document has an optional
+  primary recording; every annotation names the media it sits on and is
+  timed in that media's source time, and a revisited slide is a new media
+  instance, so drawings stay with their slide and visit. Slides are fitted
+  (or filled) into a fixed output frame over a background colour. A
+  narration pass is rendered by a `Presenter` (the current slide, held or
+  playing, plus live annotations, at most one sync a frame) and becomes the
+  timeline in one undo step. Voiceover takes are placed by the playback
+  clock, output and input latency included (measured -1.1 ms on the
+  built-in speaker and mic). Imported videos are probed from their headers
+  only.
 - Where the engine lacks something we need (for example a cursor layer driven
   by the input track), the order of preference is: express it with existing
   engine features, then contribute upstream, then carry a small patch.
@@ -621,3 +632,15 @@ Taken in M3 (`docs/notes/WAVE_20261130221546.md`, decisions 1 to 14):
 16. Copying or dragging an edited video uses its latest export when that is
     newer than the last edit; otherwise copying renders with the default
     preset first.
+
+Taken in M4 (`docs/notes/WAVE_20261201002821.md`, decisions 1 to 11):
+
+17. Imports are copied into their own bundle (images decoded to
+    `capture.png` with the original kept; videos copied unchanged). A
+    storyboard is a library item that copies its slides into its bundle.
+18. A narration pass replaces the storyboard's timeline (the arranged order
+    is the plan, the pass is the cut); each slide lasts as long as it was
+    shown and a revisit appears again; the voice is its own track.
+19. Voiceover records from the playhead with a pre-roll and overwrites the
+    voice track in its range, never rippling; unused takes are deleted when
+    the editor closes.
