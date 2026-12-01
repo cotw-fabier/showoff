@@ -55,6 +55,9 @@ pub enum AudioRole {
     System,
     /// The microphone.
     Mic,
+    /// Narration recorded in the editor (voiceover takes, narration
+    /// passes).
+    Voice,
 }
 
 /// One stream of a media file. JSON:
@@ -93,6 +96,13 @@ pub struct Media {
     /// The file's streams.
     #[serde(default)]
     pub streams: Vec<Stream>,
+    /// A revisit: the media entry (itself not an instance) whose file this
+    /// one shows again, with annotations of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_of: Option<String>,
+    /// The file's name before it was imported (display only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_name: Option<String>,
 }
 
 /// The media id [`Media::recording`] gives the recording.
@@ -138,7 +148,92 @@ impl Media {
             width_px: Some(width_px),
             height_px: Some(height_px),
             streams,
+            instance_of: None,
+            original_name: None,
         }
+    }
+
+    /// A still image (an imported picture or a screenshot) as a slide.
+    pub fn image(id: &str, path: &str, width_px: u32, height_px: u32) -> Media {
+        Media {
+            id: id.into(),
+            path: path.into(),
+            kind: MediaKind::Image,
+            duration_us: 0,
+            width_px: Some(width_px),
+            height_px: Some(height_px),
+            streams: vec![],
+            instance_of: None,
+            original_name: None,
+        }
+    }
+
+    /// A video file: stream 0 the picture, then one audio stream per entry
+    /// of `audio_channels` (no role), in order.
+    pub fn video(
+        id: &str,
+        path: &str,
+        duration_us: i64,
+        width_px: u32,
+        height_px: u32,
+        audio_channels: &[u32],
+    ) -> Media {
+        let mut streams = vec![Stream {
+            index: 0,
+            kind: StreamKind::Video,
+            role: None,
+            channels: None,
+        }];
+        for (i, &ch) in audio_channels.iter().enumerate() {
+            streams.push(Stream {
+                index: i as u32 + 1,
+                kind: StreamKind::Audio,
+                role: None,
+                channels: Some(ch),
+            });
+        }
+        Media {
+            id: id.into(),
+            path: path.into(),
+            kind: MediaKind::Video,
+            duration_us: duration_us.max(0),
+            width_px: Some(width_px),
+            height_px: Some(height_px),
+            streams,
+            instance_of: None,
+            original_name: None,
+        }
+    }
+
+    /// A voice take: an audio file with one mono stream (index 0, role
+    /// voice).
+    pub fn voice(id: &str, path: &str, duration_us: i64) -> Media {
+        Media {
+            id: id.into(),
+            path: path.into(),
+            kind: MediaKind::Audio,
+            duration_us: duration_us.max(0),
+            width_px: None,
+            height_px: None,
+            streams: vec![Stream {
+                index: 0,
+                kind: StreamKind::Audio,
+                role: Some(AudioRole::Voice),
+                channels: Some(1),
+            }],
+            instance_of: None,
+            original_name: None,
+        }
+    }
+
+    /// The id of the media whose file this is: `instance_of`, or its own.
+    pub fn root(&self) -> &str {
+        self.instance_of.as_deref().unwrap_or(&self.id)
+    }
+
+    /// The audio streams, in container order.
+    pub fn audio_streams(&self) -> impl Iterator<Item = &Stream> {
+        self.streams.iter().filter(|s| s.kind == StreamKind::Audio)
     }
 
     /// The stream with this container index.
@@ -224,6 +319,17 @@ pub struct Clip {
     /// Clips with the same link move together.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<u64>,
+    /// Speaker notes (a storyboard slide's); never rendered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+    /// Crop the picture to fill the frame instead of fitting it inside.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fill: bool,
+    /// Show the media's last frame for the clip's length (a video clip slide
+    /// shown longer than it plays). The source range is free, like an
+    /// image's: source time runs on through the hold.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hold: bool,
 }
 
 /// Slack for float noise in `floor` of a length.
@@ -237,6 +343,31 @@ pub fn timeline_len(source_us: i64, speed: f64) -> i64 {
 }
 
 impl Clip {
+    /// A clip at speed 1 with no gain, link, notes, fill or hold.
+    pub fn new(
+        id: ClipId,
+        media: &str,
+        stream: Option<u32>,
+        start_us: i64,
+        source_in_us: i64,
+        source_out_us: i64,
+    ) -> Clip {
+        Clip {
+            id,
+            media: media.into(),
+            stream,
+            start_us,
+            source_in_us,
+            source_out_us,
+            speed: 1.0,
+            gain_db: 0.0,
+            link: None,
+            notes: None,
+            fill: false,
+            hold: false,
+        }
+    }
+
     /// Length on the timeline: `floor((source_out - source_in) / speed)`.
     pub fn len_us(&self) -> i64 {
         timeline_len(self.source_out_us - self.source_in_us, self.speed)
@@ -275,7 +406,8 @@ impl Clip {
 /// `{"t_us":2000000,"rect":{...},"ease":"ease_in_out","auto":false}`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct CameraKey {
-    /// Primary recording source time, microseconds.
+    /// Primary recording source time, microseconds (timeline time in a
+    /// storyboard).
     pub t_us: i64,
     /// The view: a rectangle of the output's aspect, source pixels.
     pub rect: Rect,

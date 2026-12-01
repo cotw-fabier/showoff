@@ -1,0 +1,37 @@
+[
+  {"op": "reorder", "clip": 8, "index": 0},
+  {"op": "reorder", "clip": 4, "index": 2},
+  {"op": "add_media", "media": [{"id": "s3", "path": "media/77ab01.png", "kind": "image", "duration_us": 0, "width_px": 1600, "height_px": 1200, "original_name": "chart.png"}]},
+  {"op": "add_media", "at_index": 1, "image_us": 3000000, "media": [
+    {"id": "s4", "path": "media/c0ffee.png", "kind": "image", "duration_us": 0, "width_px": 1920, "height_px": 1080},
+    {"id": "s5", "path": "media/d00d42.mp4", "kind": "video", "duration_us": 2500000, "width_px": 1280, "height_px": 720,
+     "streams": [{"index": 0, "kind": "video"}, {"index": 1, "kind": "audio", "channels": 2}]},
+    {"id": "s1", "path": "media/3f2a9c.png", "kind": "image", "duration_us": 0, "width_px": 2880, "height_px": 1800}
+  ]},
+  {"op": "remove_slide", "clip": 5},
+  {"op": "slide_duration", "clip": 4, "duration_us": 6000000},
+  {"op": "notes", "clip": 4, "notes": "Say hello first."},
+  {"op": "notes", "clip": 4},
+  {"op": "fill", "clip": 8, "fill": false},
+  {"op": "background", "color": "#ffffff"},
+  {"op": "place_voice", "at_us": 1000000, "media": {"id": "voice-2", "path": "media/voice-2.m4a", "kind": "audio", "duration_us": 2000000, "streams": [{"index": 0, "kind": "audio", "role": "voice", "channels": 1}]}},
+  {"op": "place_voice", "at_us": 10500000, "overwrite": false, "track": 3, "media": {"id": "voice-3", "path": "media/voice-3.m4a", "kind": "audio", "duration_us": 1500000, "streams": [{"index": 0, "kind": "audio", "role": "voice", "channels": 1}]}},
+  {"op": "annot", "media": "s2", "command": {"kind": "add", "shape": {"kind": "ellipse", "rect": {"x": 900, "y": 500, "w": 200, "h": 120}}}, "in_us": 2000000, "out_us": 3000000},
+  {"op": "narration", "take": {
+    "voice": {"id": "voice-4", "path": "media/voice-4.m4a", "kind": "audio", "duration_us": 12000000, "streams": [{"index": 0, "kind": "audio", "role": "voice", "channels": 1}]},
+    "voice_offset_us": -40000,
+    "shown": [
+      {"media": "s1", "from_us": 0, "to_us": 4000000, "source_in_us": 0},
+      {"media": "s2", "from_us": 4000000, "to_us": 9500000, "source_in_us": 0},
+      {"media": "s1", "from_us": 9500000, "to_us": 11800000, "source_in_us": 0}
+    ],
+    "annotations": [
+      {"media": "s1", "in_us": 1200000, "out_us": 4000000,
+       "object": {"id": 1, "kind": "freehand", "points": [{"x": 100, "y": 100}, {"x": 180, "y": 140}, {"x": 260, "y": 120}], "stroke": {"color": "#ffcc00ff", "width": 10}}},
+      {"media": "s2", "in_us": 8000000, "out_us": 9500000,
+       "object": {"id": 2, "kind": "arrow", "from": {"x": 100, "y": 100}, "to": {"x": 600, "y": 400}}},
+      {"media": "s1", "in_us": 10000000, "out_us": 11800000,
+       "object": {"id": 3, "kind": "rectangle", "rect": {"x": 1000, "y": 600, "w": 500, "h": 300}}}
+    ]
+  }}
+]

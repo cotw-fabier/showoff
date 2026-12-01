@@ -33,6 +33,9 @@ mod command;
 mod document;
 mod history;
 mod model;
+mod narration;
+mod slides;
+mod voice;
 
 pub use apply::{Effects, NoEffects};
 pub use command::{Applied, Edge, KeyList, KeysTarget, TimelineError, VideoCommand};
@@ -44,6 +47,8 @@ pub use model::{
     Output, RECORDING_MEDIA_ID, RecordingTracks, Stream, StreamKind, Track, TrackId, TrackKind,
     ZoomOptions, timeline_len,
 };
+pub use narration::{LiveAnnotation, NarrationTake, Shown};
 pub use showoff_annot::{
-    self as annot, ANIMATED_PROPS, Ease, Key, ObjectId, Point, Rect, Transform, evaluate,
+    self as annot, ANIMATED_PROPS, Color, Ease, Key, ObjectId, Point, Rect, Transform, evaluate,
 };
+pub use slides::{DEFAULT_IMAGE_US, MAX_STORYBOARD_OUTPUT, StoryboardDefaults, storyboard_output};

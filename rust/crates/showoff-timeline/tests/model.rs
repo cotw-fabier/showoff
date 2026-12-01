@@ -169,6 +169,7 @@ fn delete_without_ripple_leaves_a_gap_where_nothing_shows() {
             shape: Shape::Step(Step::new(Point::new(5.0, 5.0))),
             index: None,
         },
+        media: None,
         in_us: None,
         out_us: None,
         keys: None,
@@ -587,10 +588,10 @@ fn cursor_markers_tracks_and_gains() {
 
 #[test]
 fn newer_documents_and_broken_ones_are_refused() {
-    let newer = SAMPLE.replacen("\"version\": 1", "\"version\": 2", 1);
+    let newer = SAMPLE.replacen("\"version\": 1", "\"version\": 3", 1);
     assert!(matches!(
         VideoDocument::from_json(&newer),
-        Err(DocumentError::Version(2))
+        Err(DocumentError::Version(3))
     ));
     let overlap = SAMPLE.replacen("\"start_us\": 5000000", "\"start_us\": 4000000", 1);
     assert!(matches!(

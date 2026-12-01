@@ -1,0 +1,80 @@
+{
+  "version": 2,
+  "kind": "storyboard",
+  "media": [
+    {"id": "s1", "path": "media/3f2a9c.png", "kind": "image", "duration_us": 0, "width_px": 2880, "height_px": 1800, "original_name": "diagram.png"},
+    {
+      "id": "s2", "path": "media/9c1d07.mp4", "kind": "video", "duration_us": 4000000, "width_px": 1920, "height_px": 1080,
+      "original_name": "demo.mov",
+      "streams": [
+        {"index": 0, "kind": "video"},
+        {"index": 1, "kind": "audio", "channels": 2}
+      ]
+    },
+    {"id": "s1#2", "path": "media/3f2a9c.png", "kind": "image", "duration_us": 0, "width_px": 2880, "height_px": 1800, "original_name": "diagram.png", "instance_of": "s1"},
+    {
+      "id": "voice-1", "path": "media/voice-1.m4a", "kind": "audio", "duration_us": 10000000,
+      "streams": [{"index": 0, "kind": "audio", "role": "voice", "channels": 1}]
+    }
+  ],
+  "background": "#101014ff",
+  "tracks": [
+    {
+      "id": 1, "kind": "video", "muted": false, "gain_db": 0.0,
+      "clips": [
+        {"id": 4, "media": "s1", "start_us": 0, "source_in_us": 0, "source_out_us": 3000000, "speed": 1.0, "gain_db": 0.0, "notes": "What we are building today."},
+        {"id": 5, "media": "s2", "start_us": 3000000, "source_in_us": 0, "source_out_us": 4000000, "speed": 1.0, "gain_db": 0.0, "link": 5, "notes": "Let the demo play."},
+        {"id": 7, "media": "s2", "start_us": 7000000, "source_in_us": 4000000, "source_out_us": 5000000, "speed": 1.0, "gain_db": 0.0, "hold": true},
+        {"id": 8, "media": "s1#2", "start_us": 8000000, "source_in_us": 0, "source_out_us": 2000000, "speed": 1.0, "gain_db": 0.0, "fill": true}
+      ]
+    },
+    {
+      "id": 2, "kind": "audio", "muted": false, "gain_db": 0.0,
+      "clips": [
+        {"id": 6, "media": "s2", "stream": 1, "start_us": 3000000, "source_in_us": 0, "source_out_us": 4000000, "speed": 1.0, "gain_db": -6.0, "link": 5}
+      ]
+    },
+    {
+      "id": 3, "kind": "audio", "role": "voice", "muted": false, "gain_db": 0.0,
+      "clips": [
+        {"id": 9, "media": "voice-1", "stream": 0, "start_us": 0, "source_in_us": 0, "source_out_us": 10000000, "speed": 1.0, "gain_db": 0.0}
+      ]
+    }
+  ],
+  "annotations": {
+    "version": 1,
+    "base": {"width_px": 1920, "height_px": 1080, "scale": 1.0},
+    "crop": null,
+    "objects": [
+      {
+        "id": 10, "media": "s1", "kind": "arrow",
+        "from": {"x": 400.0, "y": 300.0}, "to": {"x": 1300.0, "y": 900.0},
+        "stroke": {"color": "#ff3b30ff", "width": 8.0}, "head": "triangle", "opacity": 1.0,
+        "in_us": 500000, "out_us": 3000000
+      },
+      {
+        "id": 11, "media": "s2", "kind": "rectangle",
+        "rect": {"x": 200.0, "y": 120.0, "w": 600.0, "h": 300.0},
+        "in_us": 1000000, "out_us": 4500000
+      },
+      {
+        "id": 12, "media": "s1#2", "kind": "text",
+        "origin": {"x": 200.0, "y": 200.0}, "text": "Back to the diagram",
+        "font_size": 72.0, "color": "#ffffffff", "background": "#000000b3", "opacity": 1.0,
+        "in_us": 200000, "out_us": 2000000
+      }
+    ],
+    "next_id": 13
+  },
+  "camera": {
+    "base": {"x": 0.0, "y": 0.0, "w": 1920.0, "h": 1080.0},
+    "keys": [
+      {"t_us": 8000000, "rect": {"x": 0.0, "y": 0.0, "w": 1920.0, "h": 1080.0}, "ease": "ease_in_out", "auto": false},
+      {"t_us": 9000000, "rect": {"x": 480.0, "y": 270.0, "w": 960.0, "h": 540.0}, "ease": "hold", "auto": false}
+    ]
+  },
+  "output": {"width_px": 1920, "height_px": 1080},
+  "cursor": {"show": true, "size": 1.0, "smoothing": 0.5, "click_rings": true, "click_sound": false, "keystrokes": false},
+  "markers": [],
+  "next_id": 13
+}

@@ -461,6 +461,11 @@ pub enum Shape {
 pub struct Object {
     /// Unique within the document.
     pub id: ObjectId,
+    /// Video: the media the object sits on (its timing is that media's
+    /// source time, its geometry that media's pixels), or `None` for the
+    /// primary recording. Stills never set it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<String>,
     /// Video: first source microsecond the object shows, or `None` for the
     /// start of the recording.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -483,6 +488,7 @@ impl Object {
     pub fn new(id: ObjectId, shape: Shape) -> Self {
         Self {
             id,
+            media: None,
             in_us: None,
             out_us: None,
             keys: BTreeMap::new(),

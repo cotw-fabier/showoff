@@ -3,9 +3,10 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Deserializer, Serialize};
-use showoff_annot::{Command as AnnotCommand, CommandError, Ease, Key, ObjectId, Rect};
+use showoff_annot::{Color, Command as AnnotCommand, CommandError, Ease, Key, ObjectId, Rect};
 
-use crate::model::{CameraKey, ClipId, TrackId, ZoomOptions};
+use crate::model::{CameraKey, ClipId, Media, TrackId, ZoomOptions};
+use crate::narration::NarrationTake;
 
 fn yes() -> bool {
     true
@@ -146,6 +147,10 @@ pub enum VideoCommand {
     Annot {
         /// The command.
         command: AnnotCommand,
+        /// For an `add`: the media the new object sits on (absent: the
+        /// primary; required in a storyboard).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        media: Option<String>,
         /// For an `add`: the new object's in point.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         in_us: Option<i64>,
@@ -266,6 +271,76 @@ pub enum VideoCommand {
         /// Remove it.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         remove: bool,
+    },
+    /// Move a clip to position `index` among its video track's clips; the
+    /// clips in between close up, linked partners follow.
+    Reorder {
+        /// The clip (a slide).
+        clip: ClipId,
+        /// Its new position, clamped.
+        index: u32,
+    },
+    /// Add media as slides on the first video track.
+    AddMedia {
+        /// The media, in order. A taken id becomes a new instance.
+        media: Vec<Media>,
+        /// Insert before the slide at this index; absent: at the end.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at_index: Option<u32>,
+        /// Length of an image slide; absent: 5 s.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        image_us: Option<i64>,
+    },
+    /// Remove a slide and its linked clips; later slides close up.
+    RemoveSlide {
+        /// The clip.
+        clip: ClipId,
+    },
+    /// Set an image (or hold) clip's length; later slides follow.
+    SlideDuration {
+        /// The clip.
+        clip: ClipId,
+        /// Its new timeline length, at least 1 000.
+        duration_us: i64,
+    },
+    /// Set or clear a clip's speaker notes.
+    Notes {
+        /// The clip.
+        clip: ClipId,
+        /// The notes; absent or empty clears them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        notes: Option<String>,
+    },
+    /// Fit the clip's picture inside the frame, or crop it to fill.
+    Fill {
+        /// The clip.
+        clip: ClipId,
+        /// Fill instead of fit.
+        fill: bool,
+    },
+    /// Set the colour behind fitted pictures.
+    Background {
+        /// The colour.
+        color: Color,
+    },
+    /// Place a voice take on a voice track; overwrite, never ripple.
+    PlaceVoice {
+        /// The take's media (audio).
+        media: Media,
+        /// Timeline time of its first sample.
+        at_us: i64,
+        /// Cut away whatever lies under it on the track (else refuse an
+        /// overlap).
+        #[serde(default = "yes", skip_serializing_if = "is_true")]
+        overwrite: bool,
+        /// The audio track; absent: the first voice track, made if missing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        track: Option<TrackId>,
+    },
+    /// Replace the timeline with a narration pass (storyboards).
+    Narration {
+        /// The pass.
+        take: NarrationTake,
     },
     /// Several commands as one step: all apply or none.
     Batch {

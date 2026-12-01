@@ -1,0 +1,57 @@
+{
+  "version": 2,
+  "kind": "video",
+  "primary": "recording",
+  "media": [
+    {
+      "id": "recording", "path": "recording.mp4", "kind": "video", "duration_us": 10000000, "width_px": 1920, "height_px": 1080,
+      "streams": [
+        {"index": 0, "kind": "video"},
+        {"index": 1, "kind": "audio", "role": "mic", "channels": 1}
+      ]
+    },
+    {
+      "id": "voice-1", "path": "media/voice-1.m4a", "kind": "audio", "duration_us": 3000000,
+      "streams": [{"index": 0, "kind": "audio", "role": "voice", "channels": 1}]
+    }
+  ],
+  "background": "#000000ff",
+  "tracks": [
+    {
+      "id": 1, "kind": "video", "muted": false, "gain_db": 0.0,
+      "clips": [
+        {"id": 4, "media": "recording", "start_us": 0, "source_in_us": 0, "source_out_us": 10000000, "speed": 1.0, "gain_db": 0.0, "link": 4}
+      ]
+    },
+    {
+      "id": 2, "kind": "audio", "role": "mic", "muted": false, "gain_db": 0.0,
+      "clips": [
+        {"id": 5, "media": "recording", "stream": 1, "start_us": 0, "source_in_us": 0, "source_out_us": 10000000, "speed": 1.0, "gain_db": 0.0, "link": 4}
+      ]
+    },
+    {
+      "id": 3, "kind": "audio", "role": "voice", "muted": false, "gain_db": 0.0,
+      "clips": [
+        {"id": 6, "media": "voice-1", "stream": 0, "start_us": 2000000, "source_in_us": 0, "source_out_us": 3000000, "speed": 1.0, "gain_db": 0.0}
+      ]
+    }
+  ],
+  "annotations": {
+    "version": 1,
+    "base": {"width_px": 1920, "height_px": 1080, "scale": 2.0},
+    "crop": null,
+    "objects": [
+      {
+        "id": 7, "kind": "rectangle",
+        "rect": {"x": 100.0, "y": 100.0, "w": 400.0, "h": 200.0},
+        "in_us": 2000000, "out_us": 5000000
+      }
+    ],
+    "next_id": 8
+  },
+  "camera": {"base": {"x": 0.0, "y": 0.0, "w": 1920.0, "h": 1080.0}, "keys": []},
+  "output": {"width_px": 1920, "height_px": 1080},
+  "cursor": {"show": true, "size": 1.0, "smoothing": 0.5, "click_rings": true, "click_sound": false, "keystrokes": false},
+  "markers": [],
+  "next_id": 8
+}

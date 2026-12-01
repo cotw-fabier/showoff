@@ -181,13 +181,13 @@ impl VideoDocument {
         Ok(applied)
     }
 
-    fn alloc(&mut self) -> u64 {
+    pub(crate) fn alloc(&mut self) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
         id
     }
 
-    fn locate_clip(&self, id: ClipId) -> Result<(usize, usize)> {
+    pub(crate) fn locate_clip(&self, id: ClipId) -> Result<(usize, usize)> {
         self.tracks
             .iter()
             .enumerate()
@@ -212,9 +212,11 @@ impl VideoDocument {
         Ok(out)
     }
 
-    /// Source time a clip of this media may not go past.
-    fn source_end(&self, media: &str) -> i64 {
-        match self.media(media) {
+    /// Source time a clip may not go past: the file's end, unbounded for an
+    /// image or a hold.
+    fn source_end(&self, clip: &crate::model::Clip) -> i64 {
+        match self.media(&clip.media) {
+            _ if clip.hold => i64::MAX / 4,
             Some(m) if m.kind == MediaKind::Image || m.duration_us <= 0 => i64::MAX / 4,
             Some(m) => m.duration_us,
             None => i64::MAX / 4,
@@ -228,7 +230,7 @@ impl VideoDocument {
             .collect()
     }
 
-    fn sort_clips(&mut self) {
+    pub(crate) fn sort_clips(&mut self) {
         for t in &mut self.tracks {
             t.clips.sort_by_key(|c| c.start_us);
         }
@@ -296,10 +298,18 @@ impl VideoDocument {
             }
             VideoCommand::Annot {
                 command,
+                media,
                 in_us,
                 out_us,
                 keys,
-            } => self.annot(command, *in_us, *out_us, keys.as_ref(), out),
+            } => self.annot(
+                command,
+                media.as_deref(),
+                *in_us,
+                *out_us,
+                keys.as_ref(),
+                out,
+            ),
             VideoCommand::AnnotTime { id, in_us, out_us } => {
                 let o = self
                     .annotations
@@ -434,6 +444,52 @@ impl VideoDocument {
                 }
                 Ok(())
             }
+            VideoCommand::Reorder { clip, index } => self.reorder(*clip, *index, out),
+            VideoCommand::AddMedia {
+                media,
+                at_index,
+                image_us,
+            } => self.add_media(media, *at_index, *image_us, out),
+            VideoCommand::RemoveSlide { clip } => self.remove_slide(*clip, out),
+            VideoCommand::SlideDuration { clip, duration_us } => {
+                self.slide_duration(*clip, *duration_us, out)
+            }
+            VideoCommand::Notes { clip, notes } => {
+                let (ti, ci) = self.locate_clip(*clip)?;
+                self.tracks[ti].clips[ci].notes = notes.clone().filter(|n| !n.is_empty());
+                out.touch(*clip);
+                Ok(())
+            }
+            VideoCommand::Fill { clip, fill } => {
+                let (ti, ci) = self.locate_clip(*clip)?;
+                self.tracks[ti].clips[ci].fill = *fill;
+                out.touch(*clip);
+                Ok(())
+            }
+            VideoCommand::Background { color } => {
+                self.background = *color;
+                Ok(())
+            }
+            VideoCommand::PlaceVoice {
+                media,
+                at_us,
+                overwrite,
+                track,
+            } => self.place_voice(media, *at_us, *overwrite, *track, out),
+            VideoCommand::Narration { take } => {
+                let before: HashSet<ObjectId> =
+                    self.annotations.objects.iter().map(|o| o.id).collect();
+                *self = self.build_narration(take)?;
+                for c in self.tracks.iter().flat_map(|t| t.clips.iter()) {
+                    out.touch(c.id);
+                }
+                for o in &self.annotations.objects {
+                    if !before.contains(&o.id) {
+                        out.touch(o.id.0);
+                    }
+                }
+                Ok(())
+            }
             VideoCommand::Batch { commands } => {
                 for c in commands {
                     self.exec(c, fx, out)?;
@@ -481,7 +537,7 @@ impl VideoDocument {
                     }
                 }
                 Edge::Out => {
-                    let end = self.source_end(&c.media);
+                    let end = self.source_end(c);
                     hi = hi.min((((end - c.source_out_us) as f64) / speed).floor() as i64);
                     lo = lo.max(min_len - len);
                     if !ripple && let Some(n) = t.clips.get(ci + 1) {
@@ -497,41 +553,64 @@ impl VideoDocument {
         if d == 0 {
             return Ok(());
         }
+        // Rounding in the source can leave a clip a few microseconds over its
+        // neighbour; each clip would need some extra source trimmed. The
+        // whole group takes the largest, so linked clips stay aligned.
+        let mut nudge = 0i64;
+        if !ripple {
+            for &id in &ids {
+                let (ti, ci) = self.locate_clip(id)?;
+                let t = &self.tracks[ti];
+                let mut c = t.clips[ci].clone();
+                let old_end = c.end_us();
+                let mut k = 0;
+                match edge {
+                    Edge::In => {
+                        let prev_end = if ci > 0 { t.clips[ci - 1].end_us() } else { 0 };
+                        c.source_in_us = (c.source_in_us + round_i(d as f64 * c.speed)).max(0);
+                        while old_end - c.len_us() < prev_end && c.len_us() > MIN_CLIP_US {
+                            c.source_in_us += 1;
+                            k += 1;
+                        }
+                    }
+                    Edge::Out => {
+                        let source_end = self.source_end(&c);
+                        c.source_out_us =
+                            (c.source_out_us + round_i(d as f64 * c.speed)).min(source_end);
+                        if let Some(n) = t.clips.get(ci + 1).map(|n| n.start_us) {
+                            while c.end_us() > n && c.len_us() > MIN_CLIP_US {
+                                c.source_out_us -= 1;
+                                k += 1;
+                            }
+                        }
+                    }
+                }
+                nudge = nudge.max(k);
+            }
+        }
         let old_starts = self.old_starts();
         let mut shifts: HashMap<usize, Vec<Shift>> = HashMap::new();
         for &id in &ids {
             let (ti, ci) = self.locate_clip(id)?;
-            let source_end = self.source_end(&self.tracks[ti].clips[ci].media);
-            let prev_end = if ci > 0 {
-                self.tracks[ti].clips[ci - 1].end_us()
-            } else {
-                0
-            };
-            let next_start = self.tracks[ti].clips.get(ci + 1).map(|n| n.start_us);
+            let source_end = self.source_end(&self.tracks[ti].clips[ci]);
             let c = &mut self.tracks[ti].clips[ci];
             let (old_len, old_end) = (c.len_us(), c.end_us());
             match edge {
                 Edge::In => {
                     c.source_in_us = (c.source_in_us + round_i(d as f64 * c.speed)).max(0);
-                    if ripple {
-                        // Start stays; the clips after follow the length.
-                    } else {
+                    if !ripple {
                         // The end stays where it was; the start follows
-                        // the content.
+                        // the content. (With ripple the start stays and the
+                        // clips after follow the length.)
+                        c.source_in_us += nudge;
                         c.start_us = old_end - c.len_us();
-                        while c.start_us < prev_end && c.len_us() > MIN_CLIP_US {
-                            c.source_in_us += 1;
-                            c.start_us = old_end - c.len_us();
-                        }
                     }
                 }
                 Edge::Out => {
                     c.source_out_us =
                         (c.source_out_us + round_i(d as f64 * c.speed)).min(source_end);
-                    if !ripple && let Some(n) = next_start {
-                        while c.end_us() > n && c.len_us() > MIN_CLIP_US {
-                            c.source_out_us -= 1;
-                        }
+                    if !ripple {
+                        c.source_out_us -= nudge;
                     }
                 }
             }
@@ -544,8 +623,13 @@ impl VideoDocument {
             }
             out.touch(id);
         }
+        let mut moved = Vec::new();
+        let rippled: HashSet<usize> = shifts.keys().copied().collect();
         for (ti, s) in shifts {
-            ripple_touch(&mut self.tracks[ti], &old_starts, &s, out);
+            moved.extend(ripple_touch(&mut self.tracks[ti], &old_starts, &s, out));
+        }
+        if linked {
+            self.follow_links(&moved, &rippled, out)?;
         }
         self.sort_clips();
         Ok(())
@@ -620,7 +704,9 @@ impl VideoDocument {
         let ids = self.expand(clips, linked)?;
         let old_starts = self.old_starts();
         let gone: HashSet<ClipId> = ids.iter().copied().collect();
-        for t in &mut self.tracks {
+        let mut moved = Vec::new();
+        let mut rippled: HashSet<usize> = HashSet::new();
+        for (ti, t) in self.tracks.iter_mut().enumerate() {
             let shifts: Vec<Shift> = t
                 .clips
                 .iter()
@@ -636,8 +722,12 @@ impl VideoDocument {
             }
             t.clips.retain(|c| !gone.contains(&c.id));
             if ripple {
-                ripple_touch(t, &old_starts, &shifts, out);
+                rippled.insert(ti);
+                moved.extend(ripple_touch(t, &old_starts, &shifts, out));
             }
+        }
+        if linked {
+            self.follow_links(&moved, &rippled, out)?;
         }
         for id in ids {
             out.touch(id);
@@ -698,7 +788,9 @@ impl VideoDocument {
         let ids = self.expand(clips, linked)?;
         let set: HashSet<ClipId> = ids.iter().copied().collect();
         let old_starts = self.old_starts();
-        for t in &mut self.tracks {
+        let mut moved = Vec::new();
+        let mut rippled: HashSet<usize> = HashSet::new();
+        for (ti, t) in self.tracks.iter_mut().enumerate() {
             let mut shifts = Vec::new();
             for c in t.clips.iter_mut().filter(|c| set.contains(&c.id)) {
                 let (old_len, old_end) = (c.len_us(), c.end_us());
@@ -716,7 +808,10 @@ impl VideoDocument {
                 });
             }
             if ripple {
-                ripple_touch(t, &old_starts, &shifts, out);
+                if !shifts.is_empty() {
+                    rippled.insert(ti);
+                }
+                moved.extend(ripple_touch(t, &old_starts, &shifts, out));
             } else {
                 for w in t.clips.windows(2) {
                     if w[0].end_us() > w[1].start_us {
@@ -725,8 +820,61 @@ impl VideoDocument {
                 }
             }
         }
+        if linked && ripple {
+            self.follow_links(&moved, &rippled, out)?;
+        }
         for id in ids {
             out.touch(id);
+        }
+        Ok(())
+    }
+
+    /// After a linked ripple: partners of rippled clips on tracks the ripple
+    /// did not reach (another media's sound, say) move by the same amount,
+    /// so link groups stay together; unless that would collide, in which
+    /// case they stay (M3's per-track ripple).
+    fn follow_links(
+        &mut self,
+        moved: &[(ClipId, i64)],
+        rippled: &HashSet<usize>,
+        out: &mut Applied,
+    ) -> Result<()> {
+        // Clips on the rippled tracks are already where the ripple put them.
+        let mut done: HashSet<ClipId> = rippled
+            .iter()
+            .flat_map(|&ti| self.tracks[ti].clips.iter().map(|c| c.id))
+            .collect();
+        let mut follow: Vec<(ClipId, i64)> = Vec::new();
+        for &(id, d) in moved {
+            for p in self.linked(id) {
+                if done.insert(p) {
+                    follow.push((p, d));
+                }
+            }
+        }
+        if follow.is_empty() {
+            return Ok(());
+        }
+        let snapshot = self.tracks.clone();
+        for &(id, d) in &follow {
+            let (ti, ci) = self.locate_clip(id)?;
+            self.tracks[ti].clips[ci].start_us += d;
+        }
+        self.sort_clips();
+        let collides = self.tracks.iter().any(|t| {
+            t.clips
+                .iter()
+                .enumerate()
+                .any(|(i, c)| c.start_us < 0 || (i > 0 && t.clips[i - 1].end_us() > c.start_us))
+        });
+        if collides {
+            // Groups an earlier unlinked edit pulled apart: ripple only the
+            // edited tracks, as M3 did.
+            self.tracks = snapshot;
+        } else {
+            for (id, _) in follow {
+                out.touch(id);
+            }
         }
         Ok(())
     }
@@ -734,6 +882,7 @@ impl VideoDocument {
     fn annot(
         &mut self,
         command: &AnnotCommand,
+        media: Option<&str>,
         in_us: Option<i64>,
         out_us: Option<i64>,
         keys: Option<&BTreeMap<String, Vec<Key>>>,
@@ -743,6 +892,19 @@ impl VideoDocument {
             return Err(TimelineError::invalid(
                 "set_crop does not apply to video; use camera_base",
             ));
+        }
+        if let AnnotCommand::Add { .. } = command {
+            match media {
+                Some(m) if self.media(m).is_none() => {
+                    return Err(TimelineError::invalid(format!("no media {m}")));
+                }
+                None if self.primary.is_none() => {
+                    return Err(TimelineError::invalid(
+                        "an annotation in a storyboard needs a media",
+                    ));
+                }
+                _ => {}
+            }
         }
         let before: Vec<ObjectId> = self.annotations.objects.iter().map(|o| o.id).collect();
         self.annotations.next_id = self.annotations.next_id.max(self.next_id);
@@ -759,7 +921,11 @@ impl VideoDocument {
                     checked.insert(prop.clone(), list);
                 }
             }
+            let placed = media
+                .filter(|m| Some(*m) != self.primary.as_deref())
+                .map(String::from);
             if let Some(o) = self.annotations.objects.iter_mut().find(|o| o.id == id) {
+                o.media = placed;
                 o.in_us = in_us;
                 o.out_us = out_us;
                 o.keys = checked;
@@ -866,13 +1032,62 @@ impl VideoDocument {
             .intersect(self.frame_rect())
             .filter(|b| b.w >= 1.0 && b.h >= 1.0)
             .ok_or_else(|| TimelineError::invalid("the crop does not overlap the frame"))?;
+        if self.is_storyboard() {
+            // The output stays; the crop takes its aspect.
+            self.camera.base = fit_view(base, self.output.aspect(), self.frame_rect())
+                .ok_or_else(|| TimelineError::invalid("the crop is empty"))?;
+            self.refit_keys();
+            return Ok(());
+        }
         self.camera.base = base;
         self.output = output_for(base.w, base.h);
         self.refit_keys();
         Ok(())
     }
 
+    /// A storyboard's output: any size; the frame is the output, so the
+    /// crop and keys scale with it.
+    fn set_storyboard_output(&mut self, width: Option<u32>, height: Option<u32>) -> Result<()> {
+        let aspect = self.output.aspect();
+        let side = |v: u32| -> Result<f64> {
+            if v == 0 {
+                return Err(TimelineError::invalid("output sides must be above 0"));
+            }
+            Ok(f64::from(v.clamp(MIN_OUTPUT_PX, MAX_OUTPUT_PX)))
+        };
+        let (w, h) = match (width, height) {
+            (None, None) => return Ok(()),
+            (Some(w), None) => {
+                let w = side(w)?;
+                (w, w / aspect)
+            }
+            (None, Some(h)) => {
+                let h = side(h)?;
+                (h * aspect, h)
+            }
+            (Some(w), Some(h)) => (side(w)?, side(h)?),
+        };
+        let old = self.frame_rect();
+        let o = output_for(w, h);
+        self.output = o;
+        self.annotations.base.width_px = o.width_px;
+        self.annotations.base.height_px = o.height_px;
+        let new = self.frame_rect();
+        let (kx, ky) = (new.w / old.w.max(1.0), new.h / old.h.max(1.0));
+        let scale = |r: Rect| Rect::new(r.x * kx, r.y * ky, r.w * kx, r.h * ky);
+        let base = scale(self.camera.base);
+        self.camera.base = fit_view(base, o.aspect(), new).unwrap_or(new);
+        for k in &mut self.camera.keys {
+            k.rect = scale(k.rect);
+        }
+        self.refit_keys();
+        Ok(())
+    }
+
     fn set_output(&mut self, width: Option<u32>, height: Option<u32>) -> Result<()> {
+        if self.is_storyboard() {
+            return self.set_storyboard_output(width, height);
+        }
         let base = self.camera.base;
         let aspect = base.w / base.h;
         let side = |v: u32| -> Result<f64> {
@@ -964,18 +1179,22 @@ impl VideoDocument {
     }
 }
 
-/// [`ripple`], touching every clip that moved.
+/// [`ripple`], touching every clip that moved. Returns each moved clip with
+/// how far it moved.
 fn ripple_touch(
     track: &mut Track,
     old_starts: &HashMap<ClipId, i64>,
     shifts: &[Shift],
     out: &mut Applied,
-) {
+) -> Vec<(ClipId, i64)> {
     let before: Vec<(ClipId, i64)> = track.clips.iter().map(|c| (c.id, c.start_us)).collect();
     ripple(track, old_starts, shifts);
+    let mut moved = Vec::new();
     for (c, (id, s)) in track.clips.iter().zip(before) {
         if c.start_us != s {
             out.touch(id);
+            moved.push((id, c.start_us - s));
         }
     }
+    moved
 }
