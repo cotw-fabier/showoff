@@ -28,7 +28,7 @@ const POSTER_MAX_PX: u32 = 1920;
 const MIC_PROMPT_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The contract's code for a recorder failure.
-fn record_error(error: RecordError) -> CoreError {
+pub(crate) fn record_error(error: RecordError) -> CoreError {
     let code = match &error {
         RecordError::InvalidOptions(_) | RecordError::NotNow(_) => ErrorCode::InvalidArgument,
         RecordError::StartTimeout | RecordError::Stream(_) | RecordError::Writer(_) => {
@@ -65,14 +65,14 @@ fn audio_device(d: showoff_audio::AudioDevice) -> AudioDevice {
     }
 }
 
-fn codec(codec: RecordCodec) -> showoff_record::Codec {
+pub(crate) fn codec(codec: RecordCodec) -> showoff_record::Codec {
     match codec {
         RecordCodec::Hevc => showoff_record::Codec::Hevc,
         RecordCodec::H264 => showoff_record::Codec::H264,
     }
 }
 
-fn mic_choice(mic: &MicChoice) -> showoff_record::MicChoice {
+pub(crate) fn mic_choice(mic: &MicChoice) -> showoff_record::MicChoice {
     match mic {
         MicChoice::Off => showoff_record::MicChoice::Off,
         MicChoice::Default => showoff_record::MicChoice::Default,
@@ -80,7 +80,7 @@ fn mic_choice(mic: &MicChoice) -> showoff_record::MicChoice {
     }
 }
 
-fn capture_target(target: StillTarget) -> showoff_capture::Target {
+pub(crate) fn capture_target(target: StillTarget) -> showoff_capture::Target {
     match target {
         StillTarget::Display { display } => showoff_capture::Target::Display { display },
         StillTarget::Region { display, rect } => showoff_capture::Target::Region {

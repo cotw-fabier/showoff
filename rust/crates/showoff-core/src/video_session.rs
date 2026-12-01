@@ -36,7 +36,7 @@ use tokio::sync::{broadcast, oneshot};
 
 use crate::edit::{AUTOSAVE_MAX, AUTOSAVE_QUIET, SurfacePresenter, engine_error};
 use crate::services::LibraryService;
-use crate::video_backend::{PlayheadSink, VideoBackend, VideoPreview};
+use crate::video_backend::{AngleView, PlayheadSink, VideoBackend, VideoPreview};
 use crate::video_fx::{Fx, FxLayers, FxSource};
 
 type Reply<T> = oneshot::Sender<Result<T, CoreError>>;
@@ -126,6 +126,8 @@ struct Save {
     id: String,
     /// A storyboard's length (ms), slide count and output size.
     storyboard: Option<(u64, u32, (u32, u32))>,
+    /// A show's length (ms) and output size.
+    show: Option<(u64, (u32, u32))>,
     json: String,
     edited: bool,
     changed_unix_ms: u64,
@@ -154,6 +156,12 @@ async fn saver(
                 .await
         {
             log::warn!("video: storyboard info of {}: {err}", save.id);
+        } else if let Some((duration_ms, size)) = save.show
+            && let Err(err) = library
+                .set_show_info(save.id.clone(), duration_ms, size)
+                .await
+        {
+            log::warn!("video: show info of {}: {err}", save.id);
         }
         if let Some(done) = save.done {
             let _ = done.send(result);
@@ -504,6 +512,72 @@ impl VideoHub {
             .flatten())
     }
 
+    /// Open a show session's angle viewer into `texture`
+    /// (`video.angles_attach`); drawn at the playhead now, then on every
+    /// playhead move and edit.
+    pub async fn angles_attach(
+        &self,
+        session: u64,
+        texture: i64,
+        width: u32,
+    ) -> Result<showoff_types::AnglesInfo, CoreError> {
+        let op = "video.angles_attach";
+        self.in_session(op, session, move |w, reply| {
+            let backend = w.backend.clone();
+            let presenter = w.presenter.read().clone();
+            let result = w.session(op, session).and_then(|s| {
+                let document = s.history.document();
+                if !document.is_show() {
+                    return Err(CoreError::new(
+                        ErrorCode::InvalidArgument,
+                        format!("{op}: only a show has angles"),
+                    ));
+                }
+                // The old grid lets go of its texture first.
+                *s.angles.write() = None;
+                let grid = backend.angle_grid(&s.bundle, document, width)?;
+                if presenter.is_some() {
+                    grid.attach(texture, presenter)?;
+                }
+                let at = match &s.preview {
+                    Some(preview) => preview.position().0,
+                    None => s.playhead_us,
+                };
+                grid.render(at)?;
+                let layout = grid.layout();
+                *s.angles.write() = Some(grid);
+                Ok(layout)
+            });
+            let _ = reply.send(result);
+        })
+        .await
+    }
+
+    /// Stop drawing the angle viewer (`video.angles_detach`).
+    pub async fn angles_detach(&self, session: u64) -> Result<(), CoreError> {
+        let op = "video.angles_detach";
+        self.in_session(op, session, move |w, reply| {
+            let result = w.session(op, session).map(|s| {
+                *s.angles.write() = None;
+            });
+            let _ = reply.send(result);
+        })
+        .await
+    }
+
+    /// The session that has `id` open, if one has.
+    pub async fn session_of(&self, id: &str) -> Option<u64> {
+        let id = id.to_owned();
+        self.ask(false, move |w, reply| {
+            let found = w.sessions.values().find(|s| s.id == id).map(|s| s.session);
+            let _ = reply.send(Ok(found));
+        })
+        .await
+        .ok()
+        .flatten()
+        .flatten()
+    }
+
     /// Whether a session has `id` open with a document that differs from
     /// the fresh one. `None` when no session has it.
     pub async fn edited(&self, id: &str) -> Option<bool> {
@@ -565,7 +639,12 @@ struct VSession {
     playhead_us: i64,
     rate: f64,
     deferred: Vec<Box<dyn FnOnce() + Send>>,
+    /// A show's angle viewer, also told every playhead move.
+    angles: AngleSlot,
 }
+
+/// Where a session's angle viewer is, shared with its playhead sink.
+type AngleSlot = Arc<RwLock<Option<Arc<dyn AngleView>>>>;
 
 impl VSession {
     fn state(&self, full: bool) -> VideoState {
@@ -735,6 +814,12 @@ impl VSession {
                     (document.output.width_px, document.output.height_px),
                 )
             }),
+            show: document.is_show().then(|| {
+                (
+                    u64::try_from(document.duration_us() / 1000).unwrap_or(0),
+                    (document.output.width_px, document.output.height_px),
+                )
+            }),
             json: document.to_json(),
             edited: !same_content(document, &self.fresh),
             changed_unix_ms: self.last_change_unix_ms,
@@ -762,6 +847,12 @@ impl VSession {
         let started = Instant::now();
         if let Err(err) = preview.sync(document, &self.fx.layers) {
             log::warn!("video: session {}: sync failed: {err}", self.session);
+        }
+        if let Some(grid) = self.angles.read().as_ref() {
+            match grid.sync(document) {
+                Ok(_) => grid.request(preview.position().0),
+                Err(err) => log::warn!("video: session {}: angles: {err}", self.session),
+            }
         }
         log::debug!(
             "video: session {} synced in {:.1} ms",
@@ -904,6 +995,7 @@ impl Worker {
             playhead_us: 0,
             rate: 1.0,
             deferred: Vec::new(),
+            angles: Arc::default(),
         };
         let state = opened.state(true);
         log::info!("video: session {session} opened on {}", opened.id);
@@ -921,7 +1013,11 @@ impl Worker {
             return Ok(());
         }
         let started = Instant::now();
+        let angles = s.angles.clone();
         let playhead: PlayheadSink = Arc::new(move |at_us, playing| {
+            if let Some(grid) = angles.read().as_ref() {
+                grid.request(at_us);
+            }
             let _ = events.send(Event::VideoPlayhead {
                 session,
                 at_us,
@@ -1011,6 +1107,7 @@ impl Worker {
             deferred();
         }
         // The preview's memory back before the poster render takes its own.
+        *s.angles.write() = None;
         s.preview = None;
         self.remove_cache(session);
         let saved = s

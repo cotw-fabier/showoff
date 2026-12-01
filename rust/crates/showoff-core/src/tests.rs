@@ -7,6 +7,7 @@ use showoff_types::{CaptureKind, CaptureSource, Permission, Rect, SourceKind};
 use super::*;
 
 mod record_tests;
+mod show_tests;
 mod video_tests;
 use crate::services::{CaptureService, ExportService, LibraryService, Snapshot, Still};
 use crate::surface::tests::FakeSurface;
@@ -176,6 +177,7 @@ impl LibraryService for FakeLibrary {
                 exported_path: None,
                 exported_unix_ms: None,
                 slides: None,
+                scenes: None,
             };
             items.push(item.clone());
             Ok(item)
@@ -334,6 +336,7 @@ impl FakeLibrary {
             exported_path: None,
             exported_unix_ms: None,
             slides: None,
+            scenes: None,
         };
         items.push(item.clone());
         self.recording.lock().push(id);
@@ -505,6 +508,7 @@ fn with_fakes() -> Fakes {
         recorder: recorder.clone(),
         video: Arc::new(crate::video_backend::UnsupportedVideo),
         mic: Arc::new(crate::mic::NoMic),
+        show: Arc::new(crate::show_backend::UnsupportedShow),
     };
     let core = Core::open_at(paths(&dir), services);
     Fakes {
@@ -546,7 +550,7 @@ fn ping_and_info_report_the_version_and_the_locations() {
     let core = open_bare(&dir);
     assert_eq!(core.ping().abi, ABI_VERSION);
     let info = core.info();
-    assert_eq!(info.abi, 6);
+    assert_eq!(info.abi, 7);
     assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
     assert_eq!(Path::new(&info.data_dir), core.data_dir());
     assert_eq!(
@@ -1339,7 +1343,10 @@ fn with_real_library(dir: &tempfile::TempDir) -> (Core, Arc<FakeExport>) {
         files: real::services(&paths, PathBuf::new(), false, events.clone()).export,
         fake: export.clone(),
     });
-    (Core::build(paths, settings, events, services), export)
+    (
+        Core::build(paths, settings, events, services, false),
+        export,
+    )
 }
 
 struct RealFilesFakeClipboard {

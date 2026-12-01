@@ -95,6 +95,9 @@ pub enum CaptureKind {
     Video,
     /// A storyboard: slides in a video document (M4).
     Storyboard,
+    /// A live show: a plan of scenes and, once recorded, a video document
+    /// (M5).
+    Show,
 }
 
 /// What kind of thing a capture was taken of.
@@ -194,6 +197,9 @@ pub struct CaptureItem {
     /// A storyboard's number of slides. Absent for other kinds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slides: Option<u32>,
+    /// A show's number of scenes. Absent for other kinds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scenes: Option<u32>,
 }
 
 /// An image format for stills.
@@ -284,6 +290,16 @@ pub struct Settings {
     /// The display the presenter fills; `null` is the display the library
     /// is on.
     pub narrate_display: Option<u32>,
+    /// The display the show's stage fills; `null` is the display the
+    /// library is on.
+    pub show_stage_display: Option<u32>,
+    /// Frame rate of each live source in a show.
+    pub show_source_fps: u32,
+    /// Countdown before a show goes live, in seconds.
+    pub show_countdown_s: u32,
+    /// Modifiers of the global show shortcuts (with `1`–`9`, `→`, `←`, `P`,
+    /// `S`), for example `ctrl+alt`.
+    pub show_hotkey_mods: String,
     /// The last region captured, for "last region again".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_region: Option<DisplayRegion>,
@@ -324,6 +340,10 @@ impl Settings {
             voice_preroll_ms: 2000,
             voice_mute_track: true,
             narrate_display: None,
+            show_stage_display: None,
+            show_source_fps: 60,
+            show_countdown_s: 3,
+            show_hotkey_mods: "ctrl+alt".to_owned(),
             last_region: None,
         }
     }
@@ -332,7 +352,8 @@ impl Settings {
     ///
     /// `patch` is a JSON object, or `null` for no change. A key given as
     /// `null` clears an optional setting (`retention_days`, `last_region`,
-    /// `record_mic_device`, `narrate_display`, the `shortcut_record_…`
+    /// `record_mic_device`, `narrate_display`, `show_stage_display`, the
+    /// `shortcut_record_…`
     /// keys).
     /// Unknown keys are an error when `strict`, and ignored otherwise (for
     /// reading a settings file written by a newer version).
@@ -398,6 +419,10 @@ impl Settings {
         "voice_preroll_ms",
         "voice_mute_track",
         "narrate_display",
+        "show_stage_display",
+        "show_source_fps",
+        "show_countdown_s",
+        "show_hotkey_mods",
         "last_region",
     ];
 
@@ -456,6 +481,17 @@ impl Settings {
         if self.voice_preroll_ms > 10_000 {
             return invalid("settings: voice_preroll_ms must be 0 to 10000");
         }
+        if !(1..=60).contains(&self.show_source_fps) {
+            return invalid("settings: show_source_fps must be 1 to 60");
+        }
+        if self.show_countdown_s > 10 {
+            return invalid("settings: show_countdown_s must be 0 to 10");
+        }
+        if !valid_modifiers(&self.show_hotkey_mods) {
+            return invalid(
+                "settings: show_hotkey_mods must be modifiers joined by +, for example ctrl+alt",
+            );
+        }
         for (key, shortcut) in self.record_shortcuts() {
             if shortcut.is_some_and(|s| s.trim().is_empty()) {
                 return Err(CoreError::new(
@@ -466,6 +502,18 @@ impl Settings {
         }
         Ok(())
     }
+}
+
+/// Whether `mods` is one or more modifier names joined by `+` (the
+/// `show_hotkey_mods` setting).
+fn valid_modifiers(mods: &str) -> bool {
+    const NAMES: &[&str] = &[
+        "ctrl", "control", "alt", "option", "opt", "shift", "cmd", "command", "super", "meta",
+    ];
+    !mods.trim().is_empty()
+        && mods
+            .split('+')
+            .all(|name| NAMES.contains(&name.trim().to_ascii_lowercase().as_str()))
 }
 
 /// The state of a macOS privacy permission.
@@ -638,7 +686,8 @@ pub struct ExportReply {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UiRequest {
     /// For example `overlay.open`, `library.open`, `settings.open`,
-    /// `editor.open`, `export.queue`, `narrate.open`, `import.pick`.
+    /// `editor.open`, `export.queue`, `narrate.open`, `import.pick`,
+    /// `show.open`, `show.stage`.
     pub action: String,
     /// The action's arguments, an object.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -659,6 +708,8 @@ pub enum LibraryChange {
     Rebuilt,
     /// An unfinished recording was finished by crash recovery.
     Recovered,
+    /// A show was recorded (`show.stop`, or a crashed show recovered).
+    ShowRecorded,
     /// An edited video was exported (`exported_path` changed).
     Exported,
     /// A file was imported from disk (`library.import`).

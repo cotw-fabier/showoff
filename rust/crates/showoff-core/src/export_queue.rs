@@ -556,7 +556,10 @@ impl ExportQueue {
             None => {
                 let stored = self.library.project(item.id.clone()).await?;
                 let fresh = crate::video::fresh_document(&item, &settings);
-                let storyboard = item.kind == showoff_types::CaptureKind::Storyboard;
+                let storyboard = matches!(
+                    item.kind,
+                    showoff_types::CaptureKind::Storyboard | showoff_types::CaptureKind::Show
+                );
                 let document = stored
                     .and_then(|json| VideoDocument::from_json(&json).ok())
                     .filter(|d| storyboard || d.primary == fresh.primary)

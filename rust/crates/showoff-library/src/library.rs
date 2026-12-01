@@ -1,6 +1,7 @@
 //! The library: bundles on disk, indexed by SQLite.
 
 pub(crate) mod import;
+pub(crate) mod show;
 
 use std::collections::HashSet;
 use std::fs;
@@ -143,6 +144,7 @@ fn default_title(kind: Kind, source: &Source) -> String {
             (Kind::Still, SourceKind::Import) => "Imported image".to_owned(),
             (Kind::Video, SourceKind::Import) => "Imported video".to_owned(),
             (Kind::Storyboard, _) => "Storyboard".to_owned(),
+            (Kind::Show, _) => "Show".to_owned(),
         },
     }
 }
@@ -253,6 +255,7 @@ impl Library {
             edited_unix_ms: row.edited_unix_ms,
             exported: row.exported.map(|(path, at)| (PathBuf::from(path), at)),
             slides: row.slides,
+            scenes: row.scenes,
         }
     }
 
@@ -356,6 +359,7 @@ impl Library {
             edited_unix_ms: None,
             exported: None,
             slides: None,
+            scenes: None,
             extra: serde_json::Map::new(),
         };
 
@@ -445,6 +449,7 @@ impl Library {
             edited_unix_ms: None,
             exported: None,
             slides: None,
+            scenes: None,
             extra: serde_json::Map::new(),
         };
         fs::create_dir_all(&self.library_dir)
@@ -953,6 +958,7 @@ impl Library {
                     if !manifest.edited
                         && !manifest.is_recording()
                         && manifest.kind != Kind::Storyboard
+                        && manifest.kind != Kind::Show
                         && manifest.created_unix_ms < cutoff => {}
                 Ok(_) => continue,
                 Err(e) => {

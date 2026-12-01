@@ -106,6 +106,7 @@ fn item() -> CaptureItem {
         exported_path: None,
         exported_unix_ms: None,
         slides: None,
+        scenes: None,
     }
 }
 
@@ -135,7 +136,8 @@ const SETTINGS: &str = concat!(
     r#""editor_cursor_size":1.0,"editor_cursor_smoothing":0.5,"editor_click_rings":true,"#,
     r#""editor_hide_idle_cursor":false,"export_preset":"mp4-source","#,
     r#""slide_image_ms":5000,"voice_preroll_ms":2000,"voice_mute_track":true,"#,
-    r#""narrate_display":null}"#
+    r#""narrate_display":null,"show_stage_display":null,"show_source_fps":60,"#,
+    r#""show_countdown_s":3,"show_hotkey_mods":"ctrl+alt"}"#
 );
 
 #[test]
@@ -199,6 +201,8 @@ fn the_op_table_is_the_contract() {
             (122, "video.step"),
             (123, "video.waveform"),
             (124, "video.filmstrip"),
+            (125, "video.angles_attach"),
+            (126, "video.angles_detach"),
             (130, "export.presets"),
             (131, "export.preset_save"),
             (132, "export.preset_delete"),
@@ -222,9 +226,24 @@ fn the_op_table_is_the_contract() {
             (157, "narrate.stop"),
             (158, "narrate.cancel"),
             (159, "narrate.hit_test"),
+            (160, "show.create"),
+            (161, "show.get"),
+            (162, "show.edit"),
+            (163, "show.start"),
+            (164, "show.switch"),
+            (165, "show.next"),
+            (166, "show.prev"),
+            (167, "show.annot"),
+            (168, "show.clear"),
+            (169, "show.pause"),
+            (170, "show.resume"),
+            (171, "show.marker"),
+            (172, "show.stop"),
+            (173, "show.cancel"),
+            (174, "show.hit_test"),
         ]
     );
-    assert_eq!(ABI_VERSION, 6);
+    assert_eq!(ABI_VERSION, 7);
     for op in Op::ALL {
         assert_eq!(Op::from_name(op.name()), Some(*op));
     }
@@ -255,6 +274,8 @@ fn error_codes_are_snake_case() {
         (ErrorCode::UnsupportedFormat, "unsupported_format"),
         (ErrorCode::TooLarge, "too_large"),
         (ErrorCode::NoMicrophone, "no_microphone"),
+        (ErrorCode::SourceUnavailable, "source_unavailable"),
+        (ErrorCode::TooManySources, "too_many_sources"),
     ];
     for (code, name) in codes {
         pin(&code, &format!("\"{name}\""));
@@ -348,7 +369,7 @@ fn settings_shape_and_defaults() {
     let json = serde_json::to_string(&full).unwrap();
     assert!(
         json.ends_with(&format!(
-            r#""narrate_display":null,"last_region":{{"display":1,"rect":{RECT}}}}}"#
+            r#""show_hotkey_mods":"ctrl+alt","last_region":{{"display":1,"rect":{RECT}}}}}"#
         )),
         "{json}"
     );
@@ -1144,4 +1165,5 @@ fn an_m1_settings_file_takes_the_recording_defaults() {
 
 #[cfg(test)]
 mod narrate_tests;
+mod show_tests;
 mod video_tests;

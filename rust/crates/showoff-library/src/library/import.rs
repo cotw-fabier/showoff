@@ -207,7 +207,7 @@ pub fn copy_media(bundle: &Path, file: &Path) -> Result<String, LibraryError> {
 impl Library {
     /// Assemble a bundle in a temporary directory with `fill`, write
     /// `manifest`, rename it into place and index it.
-    fn assemble(
+    pub(super) fn assemble(
         &self,
         manifest: &mut Manifest,
         fill: impl FnOnce(&Path, &mut Manifest) -> Result<(), LibraryError>,
@@ -236,7 +236,7 @@ impl Library {
     }
 
     /// A manifest for a new item of `kind`.
-    fn new_manifest(
+    pub(super) fn new_manifest(
         &self,
         kind: Kind,
         source: Source,
@@ -275,6 +275,7 @@ impl Library {
             edited_unix_ms: None,
             exported: None,
             slides: None,
+            scenes: None,
             extra: serde_json::Map::new(),
         }
     }

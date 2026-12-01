@@ -12,6 +12,7 @@
 mod edit;
 mod narrate;
 mod record;
+mod show;
 mod video;
 
 use std::path::PathBuf;
@@ -130,6 +131,11 @@ enum Command {
     Narrate {
         #[command(subcommand)]
         command: narrate::NarrateCommand,
+    },
+    /// Live shows: plans, scripted recordings, a benchmark.
+    Show {
+        #[command(subcommand)]
+        command: show::ShowCommand,
     },
     /// Edit a capture: annotate, crop, revert. Headless.
     Edit {
@@ -420,6 +426,8 @@ enum TakeTarget {
 enum Kind {
     Still,
     Video,
+    Storyboard,
+    Show,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -502,6 +510,8 @@ fn kind_name(kind: Kind) -> &'static str {
     match kind {
         Kind::Still => "still",
         Kind::Video => "video",
+        Kind::Storyboard => "storyboard",
+        Kind::Show => "show",
     }
 }
 
@@ -568,6 +578,9 @@ fn request(command: Command) -> Result<(Op, Value), String> {
         Command::Import { scale: Some(_), .. } => handled_earlier(),
         Command::Import { files, open_in, .. } => narrate::import_request(&files, open_in)?,
         Command::Storyboard { command } => narrate::storyboard_request(&command),
+        Command::Show { command } => {
+            show::request(&command)?.ok_or("this show command is more than one op")?
+        }
         Command::Ping => (Op::CorePing, Value::Null),
         Command::Info => (Op::CoreInfo, Value::Null),
         Command::Call { op, payload } => {
@@ -933,6 +946,9 @@ async fn main() -> ExitCode {
         }
         Command::Voice { command } => (Some(narrate::voice(&session, command).await), None),
         Command::Narrate { command } => (Some(narrate::narrate(&session, command).await), None),
+        Command::Show { command } if matches!(show::request(&command), Ok(None)) => {
+            (Some(show::run(&session, command).await), None)
+        }
         Command::Edit { command } => (
             Some(edit::run(&core, &session, command, cli.events).await),
             None,

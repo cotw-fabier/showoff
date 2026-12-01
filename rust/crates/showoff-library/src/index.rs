@@ -12,10 +12,10 @@ use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use crate::manifest::{Manifest, MediaRef};
 use crate::types::{Kind, Query, Source, SourceKind, Tracks, VideoState};
 
-/// Bumped when the table layout changes. Versions 2 (M1), 3 (M2) and 4 (M3)
-/// are migrated in place; any other mismatch empties the index, which is then
+/// Bumped when the table layout changes. Versions 2 (M1), 3 (M2), 4 (M3)
+/// and 5 (M4) are migrated in place; any other mismatch empties the index, which is then
 /// refilled from the bundles.
-pub(crate) const SCHEMA_VERSION: i64 = 5;
+pub(crate) const SCHEMA_VERSION: i64 = 6;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS captures (
@@ -50,7 +50,8 @@ CREATE TABLE IF NOT EXISTS captures (
     exported_path    TEXT,
     exported_unix_ms INTEGER,
     original_name    TEXT,
-    slides           INTEGER
+    slides           INTEGER,
+    scenes           INTEGER
 );
 CREATE INDEX IF NOT EXISTS captures_newest ON captures (created_unix_ms DESC, id DESC);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -81,11 +82,16 @@ ALTER TABLE captures ADD COLUMN original_name TEXT;
 ALTER TABLE captures ADD COLUMN slides INTEGER;
 ";
 
+/// Version 5 to 6: shows (M5).
+const MIGRATE_5_TO_6: &str = "
+ALTER TABLE captures ADD COLUMN scenes INTEGER;
+";
+
 const COLUMNS: &str = "id, kind, created_unix_ms, width_px, height_px, scale, title, \
      source_kind, app, window_title, display, edited, media_file, bytes, \
      edited_file, edited_width_px, edited_height_px, state, duration_ms, recovered, \
      track_system_audio, track_mic, track_input, markers, edited_unix_ms, exported_path, \
-     exported_unix_ms, original_name, slides";
+     exported_unix_ms, original_name, slides, scenes";
 
 /// Rows a list shows: everything but recordings in progress.
 const LISTED: &str = "state IS NOT 'recording'";
@@ -116,6 +122,7 @@ pub(crate) struct Row {
     /// The latest export: absolute path and when.
     pub exported: Option<(String, i64)>,
     pub slides: Option<u32>,
+    pub scenes: Option<u32>,
 }
 
 impl Row {
@@ -147,6 +154,7 @@ impl Row {
                 .as_ref()
                 .map(|e| (e.path.clone(), e.unix_ms)),
             slides: manifest.slides,
+            scenes: manifest.scenes,
         }
     }
 
@@ -211,6 +219,7 @@ impl Row {
                 _ => None,
             },
             slides: row.get(28)?,
+            scenes: row.get(29)?,
         })
     }
 }
@@ -292,9 +301,10 @@ impl Index {
         let mut fresh = !existed;
         if (2..SCHEMA_VERSION).contains(&version) {
             let steps = match version {
-                2 => format!("{MIGRATE_2_TO_3}{MIGRATE_3_TO_4}{MIGRATE_4_TO_5}"),
-                3 => format!("{MIGRATE_3_TO_4}{MIGRATE_4_TO_5}"),
-                _ => MIGRATE_4_TO_5.to_owned(),
+                2 => format!("{MIGRATE_2_TO_3}{MIGRATE_3_TO_4}{MIGRATE_4_TO_5}{MIGRATE_5_TO_6}"),
+                3 => format!("{MIGRATE_3_TO_4}{MIGRATE_4_TO_5}{MIGRATE_5_TO_6}"),
+                4 => format!("{MIGRATE_4_TO_5}{MIGRATE_5_TO_6}"),
+                _ => MIGRATE_5_TO_6.to_owned(),
             };
             conn.execute_batch(&format!(
                 "BEGIN; {steps} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
@@ -339,9 +349,9 @@ impl Index {
              search, manifest_mtime_ns, manifest_len, edited_file, edited_width_px, \
              edited_height_px, state, duration_ms, recovered, track_system_audio, track_mic, \
              track_input, markers, edited_unix_ms, exported_path, exported_unix_ms, \
-             original_name, slides) \
+             original_name, slides, scenes) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
-             ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32)",
+             ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33)",
             params![
                 row.id,
                 row.kind.as_str(),
@@ -378,6 +388,7 @@ impl Index {
                 row.exported.as_ref().map(|e| e.1),
                 row.source.original_name,
                 row.slides,
+                row.scenes,
             ],
         )?;
         Ok(())

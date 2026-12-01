@@ -38,7 +38,7 @@ async fn ping_and_info_round_trip_through_the_dispatcher() {
     assert_eq!(reply.abi, ABI_VERSION);
     let info: CoreInfo =
         serde_json::from_value(call(&f.session, Op::CoreInfo, Value::Null).await.unwrap()).unwrap();
-    assert_eq!(info.abi, 6);
+    assert_eq!(info.abi, 7);
     assert_eq!(std::path::Path::new(&info.data_dir), f.dir.path());
 }
 
@@ -371,6 +371,65 @@ async fn every_op_decodes_its_payload_and_reaches_the_core() {
         (
             Op::NarrateHitTest,
             json!({"session": 1, "point": {"x": 1, "y": 2}, "tolerance": 4}),
+            not_found,
+            true,
+        ),
+        // M5: show items ask the library first; the live ops name a show,
+        // and none runs; the angle viewer names a session, and there is none.
+        (
+            Op::VideoAnglesAttach,
+            json!({"session": 1, "texture": 7}),
+            not_found,
+            true,
+        ),
+        (
+            Op::VideoAnglesDetach,
+            json!({"session": 1}),
+            not_found,
+            true,
+        ),
+        (Op::ShowCreate, json!({"ids": []}), unsupported, true),
+        (Op::ShowGet, json!({"id": "a"}), unsupported, true),
+        (
+            Op::ShowEdit,
+            json!({"id": "a", "command": {"op": "remove", "scene": "scene-1"}}),
+            unsupported,
+            true,
+        ),
+        (
+            Op::ShowStart,
+            json!({"id": "a", "texture": 1}),
+            unsupported,
+            true,
+        ),
+        (
+            Op::ShowSwitch,
+            json!({"show": 1, "scene": "scene-1", "host_ns": 5}),
+            not_found,
+            true,
+        ),
+        (Op::ShowNext, json!({"show": 1}), not_found, true),
+        (Op::ShowPrev, json!({"show": 1}), not_found, true),
+        (
+            Op::ShowAnnot,
+            json!({"show": 1, "command": {"kind": "clear"}}),
+            not_found,
+            true,
+        ),
+        (Op::ShowClear, json!({"show": 1}), not_found, true),
+        (Op::ShowPause, json!({"show": 1}), not_found, true),
+        (Op::ShowResume, json!({"show": 1}), not_found, true),
+        (
+            Op::ShowMarker,
+            json!({"show": 1, "label": "x"}),
+            not_found,
+            true,
+        ),
+        (Op::ShowStop, json!({"show": 1}), not_found, true),
+        (Op::ShowCancel, json!({"show": 1}), not_found, true),
+        (
+            Op::ShowHitTest,
+            json!({"show": 1, "point": {"x": 1, "y": 2}, "tolerance": 4}),
             not_found,
             true,
         ),

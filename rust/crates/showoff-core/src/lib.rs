@@ -14,11 +14,16 @@ mod narrate;
 pub mod paths;
 pub mod real;
 mod real_record;
+mod real_show;
 pub mod real_video;
 mod record;
 pub mod recorder;
 pub mod services;
 pub mod settings;
+mod show;
+pub mod show_backend;
+mod show_log;
+mod show_session;
 mod storyboard;
 pub mod surface;
 mod video;
@@ -166,6 +171,8 @@ pub struct Core {
     queue: Arc<export_queue::ExportQueue>,
     /// Voiceover takes and narration passes running now.
     live: Arc<voice::Live>,
+    /// The live show.
+    shows: Arc<show_session::ShowHub>,
 }
 
 impl std::fmt::Debug for Core {
@@ -197,7 +204,7 @@ impl Core {
         if config.tone_mic {
             services.mic = Arc::new(mic::ToneMic);
         }
-        Ok(Self::build(paths, settings, events, services))
+        Ok(Self::build(paths, settings, events, services, true))
     }
 
     /// Build the core over the given services, at locations already
@@ -207,7 +214,7 @@ impl Core {
     pub fn open_at(paths: DataPaths, services: Services) -> Self {
         let settings = SettingsStore::open(&paths);
         let (events, _) = broadcast::channel(EVENT_BUFFER);
-        Self::build(paths, settings, events, services)
+        Self::build(paths, settings, events, services, false)
     }
 
     fn build(
@@ -215,9 +222,20 @@ impl Core {
         settings: SettingsStore,
         events: broadcast::Sender<Event>,
         services: Services,
+        show_hotkeys: bool,
     ) -> Self {
         let bus = events.clone();
+        let show_keys: Arc<parking_lot::RwLock<Option<show_session::KeySink>>> = Arc::default();
+        let keys = show_keys.clone();
         showoff_hotkey::set_press_handler(Box::new(move |id| {
+            // A show's own shortcuts go to the show, with the press's host
+            // time (decision 9); no round trip through a front-end.
+            if id.starts_with(show_session::HOTKEY_PREFIX)
+                && let Some(sink) = keys.read().as_ref()
+            {
+                let _ = sink.send((id.to_owned(), showoff_audio::host_time_ns()));
+                return;
+            }
             let at_unix_us = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX))
@@ -257,7 +275,20 @@ impl Core {
             video.clone(),
             &paths.data_dir,
         );
+        let shows = show_session::ShowHub::new(show_session::ShowHubParts {
+            events: events.clone(),
+            settings: settings.clone(),
+            library: services.library.clone(),
+            capture: services.capture.clone(),
+            recorder: services.show.clone(),
+            mic: services.mic.clone(),
+            video: video.clone(),
+            surface: engine.presenter_slot(),
+            hotkeys: show_hotkeys,
+            keys: show_keys,
+        });
         Self {
+            shows,
             hub,
             engine,
             video,
@@ -482,6 +513,9 @@ impl Core {
             // Before any recording can start: crash recovery lists the
             // unfinished bundles now and finishes them in the background.
             self.hub.recover_unfinished().await;
+            // And shows a crash cut off, rebuilt from their logs.
+            let shows = self.shows.clone();
+            tokio::spawn(async move { shows.recover().await });
             let settings = self.settings.clone();
             let library = self.services.library.clone();
             let events = self.events.clone();
@@ -687,6 +721,7 @@ impl Core {
     /// Delete a capture and tell every front-end.
     pub async fn library_delete(&self, id: String) -> Result<(), CoreError> {
         self.library_ready().await;
+        self.shows.cancel_item(&id).await;
         self.services.library.delete(id.clone()).await?;
         self.saved.lock().remove(&id);
         // A session editing it has nothing left to edit.
@@ -1219,6 +1254,12 @@ impl Core {
     ) -> Result<RecordingState, CoreError> {
         // Recovery has listed the unfinished bundles once this returns.
         self.library_ready().await;
+        if self.any_show_running() {
+            return Err(CoreError::new(
+                ErrorCode::Busy,
+                "record.start: a show is live",
+            ));
+        }
         self.hub.start(request).await
     }
 

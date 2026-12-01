@@ -9,6 +9,10 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use showoff_core::{Core, CoreConfig, RetainedSurface};
 use showoff_types::{
+    AnglesAttachRequest, ShowAnnotRequest, ShowCreateRequest, ShowEditRequest, ShowHitTestRequest,
+    ShowMarkerRequest, ShowSessionRef, ShowStartRequest, ShowStepRequest, ShowSwitchRequest,
+};
+use showoff_types::{
     CoreError, EditApplyRequest, EditAttachTextureRequest, EditHitTestRequest, EditSessionRef,
     Empty, Envelope, ErrorCode, Event, ExportRequest, HotkeyBinding, HotkeyId, ItemId,
     LibraryListRequest, Op, PermissionRequest, RecordMarkerRequest, RecordPrepareRequest,
@@ -269,6 +273,15 @@ impl CoreBackend for Core {
                     let request: VideoFilmstripRequest = decode(op, &payload)?;
                     encode(&self.video_filmstrip(request).await?)
                 }
+                Op::VideoAnglesAttach => {
+                    let request: AnglesAttachRequest = decode(op, &payload)?;
+                    encode(&self.video_angles_attach(request).await?)
+                }
+                Op::VideoAnglesDetach => {
+                    let request: VideoSessionRef = decode(op, &payload)?;
+                    self.video_angles_detach(request.session).await?;
+                    empty()
+                }
                 Op::ExportPresets => encode(&self.export_presets().await?),
                 Op::ExportPresetSave => {
                     let preset: ExportPreset = decode(op, &payload)?;
@@ -356,6 +369,63 @@ impl CoreBackend for Core {
                 Op::NarrateHitTest => {
                     let request: NarrateHitTestRequest = decode(op, &payload)?;
                     encode(&self.narrate_hit_test(request).await?)
+                }
+                Op::ShowCreate => {
+                    let request: ShowCreateRequest = decode(op, &payload)?;
+                    encode(&self.show_create(request).await?)
+                }
+                Op::ShowGet => {
+                    let id: ItemId = decode(op, &payload)?;
+                    encode(&self.show_get(id.id).await?)
+                }
+                Op::ShowEdit => {
+                    let request: ShowEditRequest = decode(op, &payload)?;
+                    encode(&self.show_edit(request).await?)
+                }
+                Op::ShowStart => {
+                    let request: ShowStartRequest = decode(op, &payload)?;
+                    encode(&self.show_start(request).await?)
+                }
+                Op::ShowSwitch => {
+                    let request: ShowSwitchRequest = decode(op, &payload)?;
+                    encode(&self.show_switch(request).await?)
+                }
+                Op::ShowNext | Op::ShowPrev => {
+                    let request: ShowStepRequest = decode(op, &payload)?;
+                    encode(&self.show_step(request, op == Op::ShowNext).await?)
+                }
+                Op::ShowAnnot => {
+                    let request: ShowAnnotRequest = decode(op, &payload)?;
+                    encode(&self.show_annot(request).await?)
+                }
+                Op::ShowClear => {
+                    let request: ShowSessionRef = decode(op, &payload)?;
+                    encode(&self.show_clear(request.show).await?)
+                }
+                Op::ShowPause => {
+                    let request: ShowSessionRef = decode(op, &payload)?;
+                    encode(&self.show_pause(request.show).await?)
+                }
+                Op::ShowResume => {
+                    let request: ShowSessionRef = decode(op, &payload)?;
+                    encode(&self.show_resume(request.show).await?)
+                }
+                Op::ShowMarker => {
+                    let request: ShowMarkerRequest = decode(op, &payload)?;
+                    encode(&self.show_marker(request).await?)
+                }
+                Op::ShowStop => {
+                    let request: ShowSessionRef = decode(op, &payload)?;
+                    encode(&self.show_stop(request.show).await?)
+                }
+                Op::ShowCancel => {
+                    let request: ShowSessionRef = decode(op, &payload)?;
+                    self.show_cancel(request.show).await?;
+                    empty()
+                }
+                Op::ShowHitTest => {
+                    let request: ShowHitTestRequest = decode(op, &payload)?;
+                    encode(&self.show_hit_test(request).await?)
                 }
             }
         })

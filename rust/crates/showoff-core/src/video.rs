@@ -22,6 +22,19 @@ pub const HIDE_IDLE_MS: u32 = 2000;
 /// The document a never-edited recording opens with: one video track and
 /// one audio track per recorded stream, the camera on the whole frame, the
 /// cursor from the settings, the recording's markers.
+/// The cursor settings of a new edit, from the settings.
+pub(crate) fn cursor_defaults(settings: &Settings) -> CursorSettings {
+    CursorSettings {
+        show: true,
+        size: settings.editor_cursor_size,
+        smoothing: settings.editor_cursor_smoothing,
+        hide_idle_ms: settings.editor_hide_idle_cursor.then_some(HIDE_IDLE_MS),
+        click_rings: settings.editor_click_rings,
+        click_sound: false,
+        keystrokes: false,
+    }
+}
+
 pub(crate) fn fresh_document(item: &CaptureItem, settings: &Settings) -> VideoDocument {
     let tracks = item.tracks.unwrap_or(showoff_types::RecordedTracks {
         system_audio: false,
@@ -50,15 +63,7 @@ pub(crate) fn fresh_document(item: &CaptureItem, settings: &Settings) -> VideoDo
         .flatten()
         .map(|ms| i64::try_from(*ms).unwrap_or(0).saturating_mul(1000))
         .collect();
-    let cursor = CursorSettings {
-        show: true,
-        size: settings.editor_cursor_size,
-        smoothing: settings.editor_cursor_smoothing,
-        hide_idle_ms: settings.editor_hide_idle_cursor.then_some(HIDE_IDLE_MS),
-        click_rings: settings.editor_click_rings,
-        click_sound: false,
-        keystrokes: false,
-    };
+    let cursor = cursor_defaults(settings);
     VideoDocument::new_for_recording(
         media,
         RecordingTracks {
@@ -104,7 +109,12 @@ impl Core {
             return Err(invalid(format!("{op}: {} is not a recording", item.id)));
         }
         if item.duration_ms.is_none() {
-            return Err(invalid(format!("{op}: {} is still recording", item.id)));
+            let what = if item.kind == CaptureKind::Show {
+                "has not been recorded yet"
+            } else {
+                "is still recording"
+            };
+            return Err(invalid(format!("{op}: {} {what}", item.id)));
         }
         Ok(item)
     }
@@ -115,7 +125,7 @@ impl Core {
     pub async fn video_open(&self, id: String) -> Result<VideoState, CoreError> {
         let item = self.video_item("video.open", id).await?;
         let stored = self.services.library.project(item.id.clone()).await?;
-        let fresh = if item.kind == CaptureKind::Storyboard {
+        let fresh = if matches!(item.kind, CaptureKind::Storyboard | CaptureKind::Show) {
             // A storyboard has no "as recorded": revert goes back to the
             // document it was opened with.
             let text = stored.as_deref().unwrap_or_default();
@@ -298,6 +308,10 @@ impl Core {
         {
             let _ = crate::real::blocking(move || {
                 crate::voice::remove_unused_takes(&bundle, &saved);
+                // An earlier show take's sources, once nothing uses them.
+                if saved.is_show() {
+                    crate::show::remove_unused_sources(&bundle, &saved);
+                }
                 Ok(())
             })
             .await;
@@ -418,8 +432,9 @@ impl Core {
     /// Whether a recording has edits: an open session's document differs
     /// from the fresh one, or the bundle says so.
     pub(crate) async fn video_is_edited(&self, item: &CaptureItem) -> bool {
-        // A storyboard has no file of its own to copy: always rendered.
-        if item.kind == CaptureKind::Storyboard {
+        // A storyboard or show has no file of its own to copy: always
+        // rendered.
+        if matches!(item.kind, CaptureKind::Storyboard | CaptureKind::Show) {
             return true;
         }
         match self.video.edited(&item.id).await {

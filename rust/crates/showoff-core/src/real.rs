@@ -26,7 +26,7 @@ use tokio::sync::broadcast;
 use crate::paths::DataPaths;
 use crate::services::{
     BoxFuture, CaptureService, CopyProgress, ExportService, ImportedVideo, LibraryService,
-    NewVideo, Services, Snapshot, Still, StillTarget, StoryboardFill, VideoMeta,
+    NewVideo, Services, ShowFill, Snapshot, Still, StillTarget, StoryboardFill, VideoMeta,
 };
 use crate::surface::RetainedSurface;
 
@@ -63,6 +63,7 @@ pub fn services(
         recorder: Arc::new(crate::real_record::RealRecorder),
         video: Arc::new(crate::real_video::RealVideo::default()),
         mic: Arc::new(crate::mic::RealMic),
+        show: Arc::new(crate::real_show::RealShowRecorder),
     }
 }
 
@@ -284,6 +285,7 @@ fn capture_item(item: Item) -> CaptureItem {
             showoff_library::Kind::Still => CaptureKind::Still,
             showoff_library::Kind::Video => CaptureKind::Video,
             showoff_library::Kind::Storyboard => CaptureKind::Storyboard,
+            showoff_library::Kind::Show => CaptureKind::Show,
         },
         created_unix_ms: u64::try_from(item.created_unix_ms).unwrap_or(0),
         width_px: item.width_px,
@@ -325,6 +327,7 @@ fn capture_item(item: Item) -> CaptureItem {
             .as_ref()
             .and_then(|(_, at)| u64::try_from(*at).ok()),
         slides: item.slides,
+        scenes: item.scenes,
     }
 }
 
@@ -486,6 +489,7 @@ impl LibraryService for RealLibrary {
                     CaptureKind::Still => showoff_library::Kind::Still,
                     CaptureKind::Video => showoff_library::Kind::Video,
                     CaptureKind::Storyboard => showoff_library::Kind::Storyboard,
+                    CaptureKind::Show => showoff_library::Kind::Show,
                 }),
                 limit: request.limit,
                 offset: request.offset,
@@ -746,6 +750,101 @@ impl LibraryService for RealLibrary {
         self.with(move |library| {
             library
                 .set_storyboard_info(&id, duration_ms, slides, size_px)
+                .map(capture_item)
+        })
+    }
+
+    fn create_show(
+        &self,
+        title: Option<String>,
+        created_unix_ms: u64,
+        fill: ShowFill,
+    ) -> BoxFuture<'_, Result<CaptureItem, CoreError>> {
+        let inner = self.inner.clone();
+        Box::pin(blocking(move || {
+            let library = inner.library()?;
+            // The fill's own error, with its code, wins over the library's.
+            let mut failure: Option<CoreError> = None;
+            let made = library.create_show(
+                showoff_library::NewShow {
+                    title,
+                    created_unix_ms: Some(i64::try_from(created_unix_ms).unwrap_or(i64::MAX)),
+                },
+                |bundle| match fill(bundle) {
+                    Ok(filled) => Ok(showoff_library::ShowContent {
+                        plan_json: filled.plan_json,
+                        width_px: filled.size_px.0,
+                        height_px: filled.size_px.1,
+                        scenes: filled.scenes,
+                        poster: filled.poster,
+                    }),
+                    Err(err) => {
+                        let message = err.message.clone();
+                        failure = Some(err);
+                        Err(LibraryError::Invalid(message))
+                    }
+                },
+            );
+            match (made, failure) {
+                (Ok(item), _) => {
+                    wait_for_thumbnail(&item);
+                    Ok(capture_item(item))
+                }
+                (Err(_), Some(err)) => Err(err),
+                (Err(e), None) => Err(library_error(e)),
+            }
+        }))
+    }
+
+    fn show_plan(&self, id: String) -> BoxFuture<'_, Result<String, CoreError>> {
+        self.with(move |library| library.show_plan(&id))
+    }
+
+    fn save_show_plan(
+        &self,
+        id: String,
+        json: String,
+        scenes: u32,
+        size_px: (u32, u32),
+        poster: Option<Image>,
+    ) -> BoxFuture<'_, Result<CaptureItem, CoreError>> {
+        self.with(move |library| {
+            library
+                .save_show_plan(&id, &json, scenes, size_px, poster)
+                .map(capture_item)
+        })
+    }
+
+    fn set_show_recorded(
+        &self,
+        id: String,
+        project_json: String,
+        duration_ms: u64,
+        size_px: (u32, u32),
+        changed_unix_ms: u64,
+    ) -> BoxFuture<'_, Result<CaptureItem, CoreError>> {
+        self.with(move |library| {
+            library
+                .set_show_recorded(
+                    &id,
+                    &project_json,
+                    duration_ms,
+                    size_px,
+                    i64::try_from(changed_unix_ms).unwrap_or(i64::MAX),
+                )
+                .map(capture_item)
+        })
+    }
+
+    fn set_show_info(
+        &self,
+        id: String,
+        duration_ms: u64,
+        size_px: (u32, u32),
+    ) -> BoxFuture<'_, Result<CaptureItem, CoreError>> {
+        self.with(move |library| {
+            library
+                .set_show_info(&id, duration_ms, size_px)
                 .map(capture_item)
         })
     }

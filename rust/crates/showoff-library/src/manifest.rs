@@ -48,6 +48,13 @@ pub const INPUT_FILE: &str = "input.soit";
 pub const POSTER_FILE: &str = "poster.png";
 /// The video document of an edited recording (wave 20261130221546).
 pub const PROJECT_FILE: &str = "project.json";
+/// A show's plan inside its bundle (M5).
+pub const SHOW_FILE: &str = "show.json";
+/// A show's switch log inside its bundle (M5), JSON lines.
+pub const SHOW_LOG_FILE: &str = "show.log";
+/// The directory inside a show bundle that holds one directory per
+/// recorded live source (M5).
+pub const SOURCES_DIR: &str = "sources";
 /// The manifest version this build writes and the newest it reads.
 ///
 /// The fields added for editing (`document`, `edited_media`) are optional,
@@ -153,6 +160,9 @@ pub struct Manifest {
     /// Storyboards: how many slides (M4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slides: Option<u32>,
+    /// Shows: how many scenes (M5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scenes: Option<u32>,
     /// Unknown keys, preserved.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,

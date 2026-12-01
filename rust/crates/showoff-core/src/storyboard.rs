@@ -26,7 +26,7 @@ fn library_error(e: showoff_library::LibraryError) -> CoreError {
 /// A library item as a slide: which file to copy and what it is.
 #[derive(Debug, Clone)]
 pub(crate) struct SlideSource {
-    file: PathBuf,
+    pub(crate) file: PathBuf,
     /// Its poster, for a storyboard's own poster: a PNG.
     picture: Option<PathBuf>,
     kind: CaptureKind,
@@ -86,21 +86,26 @@ impl SlideSource {
                     name,
                 })
             }
-            CaptureKind::Storyboard => Err(invalid(format!(
-                "{op}: {} is a storyboard; a storyboard cannot be a slide",
-                item.id
+            CaptureKind::Storyboard | CaptureKind::Show => Err(invalid(format!(
+                "{op}: {} is a {}; it cannot be a slide",
+                item.id,
+                if item.kind == CaptureKind::Show {
+                    "show"
+                } else {
+                    "storyboard"
+                }
             ))),
         }
     }
 
     /// Copy the file into `bundle` and describe it as media `id`. Blocks.
-    fn copy_into(&self, bundle: &Path, id: &str) -> Result<Media, CoreError> {
+    pub(crate) fn copy_into(&self, bundle: &Path, id: &str) -> Result<Media, CoreError> {
         let path = showoff_library::copy_media(bundle, &self.file).map_err(library_error)?;
         Ok(self.media(id, &path))
     }
 
     /// This slide as media `id` at `path` (bundle-relative).
-    fn media(&self, id: &str, path: &str) -> Media {
+    pub(crate) fn media(&self, id: &str, path: &str) -> Media {
         let mut media = match self.kind {
             CaptureKind::Video => Media::video(
                 id,
@@ -117,7 +122,7 @@ impl SlideSource {
     }
 
     /// The picture, decoded, for a poster. Blocks.
-    fn poster(&self) -> Option<Image> {
+    pub(crate) fn poster(&self) -> Option<Image> {
         let path = self.picture.as_ref()?;
         let bytes = std::fs::read(path).ok()?;
         crate::codec::decode_png(&bytes).ok()
@@ -133,7 +138,11 @@ pub(crate) fn free_media_id(document: &VideoDocument, taken: &[String]) -> Strin
 }
 
 impl Core {
-    async fn slide_sources(&self, op: &str, ids: &[String]) -> Result<Vec<SlideSource>, CoreError> {
+    pub(crate) async fn slide_sources(
+        &self,
+        op: &str,
+        ids: &[String],
+    ) -> Result<Vec<SlideSource>, CoreError> {
         if ids.is_empty() {
             return Err(invalid(format!("{op}: no items")));
         }

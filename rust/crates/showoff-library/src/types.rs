@@ -17,15 +17,20 @@ pub enum Kind {
     Video,
     /// A storyboard (M4): `project.json` and the slides' files in `media/`.
     Storyboard,
+    /// A live show (M5): `show.json` (the plan), the slides' and clips'
+    /// files in `media/`, and once recorded `project.json`, `sources/` and
+    /// `show.log`.
+    Show,
 }
 
 impl Kind {
-    /// The contract's name: `still`, `video` or `storyboard`.
+    /// The contract's name: `still`, `video`, `storyboard` or `show`.
     pub fn as_str(self) -> &'static str {
         match self {
             Kind::Still => "still",
             Kind::Video => "video",
             Kind::Storyboard => "storyboard",
+            Kind::Show => "show",
         }
     }
 
@@ -35,6 +40,7 @@ impl Kind {
             "still" => Some(Kind::Still),
             "video" => Some(Kind::Video),
             "storyboard" => Some(Kind::Storyboard),
+            "show" => Some(Kind::Show),
             _ => None,
         }
     }
@@ -207,6 +213,8 @@ pub struct Item {
     pub exported: Option<(PathBuf, i64)>,
     /// Storyboards: how many slides.
     pub slides: Option<u32>,
+    /// Shows: how many scenes.
+    pub scenes: Option<u32>,
 }
 
 /// A still to add. Give the encoded PNG, the pixels, or both.

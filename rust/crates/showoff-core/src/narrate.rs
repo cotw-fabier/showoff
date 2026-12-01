@@ -283,6 +283,12 @@ impl Core {
                 format!("{op}: a voiceover take is running"),
             ));
         }
+        if self.any_show_running() {
+            return Err(CoreError::new(
+                ErrorCode::Busy,
+                format!("{op}: a show is live"),
+            ));
+        }
         let countdown = request.countdown_s.unwrap_or(COUNTDOWN_S);
         if countdown > MAX_COUNTDOWN_S {
             return Err(invalid(format!("{op}: countdown_s must be 0 to 10")));

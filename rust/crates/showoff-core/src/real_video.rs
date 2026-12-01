@@ -68,6 +68,8 @@ struct RealPreview {
     project: VideoProject,
     /// The document the project was last synced to (waveform, filmstrip).
     document: VideoDocument,
+    /// The bundle, for a show's per-source cursor effects.
+    bundle: std::path::PathBuf,
 }
 
 impl VideoPreview for RealPreview {
@@ -78,6 +80,16 @@ impl VideoPreview for RealPreview {
     }
 
     fn sync(&mut self, document: &VideoDocument, fx: &FxLayers) -> Result<(), CoreError> {
+        // A show's live sources each draw their own cursor (decision 4):
+        // again when the sources or the cursor settings change.
+        if document.is_show()
+            && (document.cursor != self.document.cursor
+                || crate::video_fx::live_media(document)
+                    != crate::video_fx::live_media(&self.document))
+        {
+            self.project
+                .set_media_fx(crate::video_fx::show_media_fx(&self.bundle, document));
+        }
         let stats = self
             .project
             .sync(document, fx)
@@ -199,8 +211,13 @@ impl VideoBackend for RealVideo {
         fx: &FxLayers,
         playhead: PlayheadSink,
     ) -> Result<Box<dyn VideoPreview>, CoreError> {
-        let project = VideoProject::open(document, bundle, fx)
-            .map_err(craft_error("building the project"))?;
+        let project = VideoProject::open_with_media_fx(
+            document,
+            bundle,
+            fx,
+            crate::video_fx::show_media_fx(bundle, document),
+        )
+        .map_err(craft_error("building the project"))?;
         let preview = showoff_craft::VideoPreview::open(
             &project,
             PreviewOptions {
@@ -219,6 +236,7 @@ impl VideoBackend for RealVideo {
             preview,
             project,
             document: document.clone(),
+            bundle: bundle.to_path_buf(),
         }))
     }
 
@@ -250,8 +268,13 @@ impl VideoBackend for RealVideo {
         progress: ExportProgressFn<'_>,
         cancel: &AtomicBool,
     ) -> Result<PathBuf, CoreError> {
-        let project = VideoProject::open(document, bundle, fx)
-            .map_err(craft_error("building the project for export"))?;
+        let project = VideoProject::open_with_media_fx(
+            document,
+            bundle,
+            fx,
+            crate::video_fx::show_media_fx(bundle, document),
+        )
+        .map_err(craft_error("building the project for export"))?;
         showoff_craft::export(&project, &craft_preset(preset), path, progress, cancel)
             .map_err(export_error)
     }
@@ -275,6 +298,83 @@ impl VideoBackend for RealVideo {
         )
         .map_err(craft_error("opening the presenter"))?;
         Ok(Box::new(RealPresenter(presenter)))
+    }
+
+    fn angle_grid(
+        &self,
+        bundle: &Path,
+        document: &VideoDocument,
+        width: u32,
+    ) -> Result<Arc<dyn crate::video_backend::AngleView>, CoreError> {
+        let grid = showoff_craft::AngleGrid::open(
+            document,
+            bundle,
+            width,
+            showoff_craft::AngleGridOptions::default(),
+        )
+        .map_err(craft_error("opening the angle viewer"))?;
+        Ok(Arc::new(RealAngles(parking_lot::Mutex::new(grid))))
+    }
+}
+
+struct RealAngles(parking_lot::Mutex<showoff_craft::AngleGrid>);
+
+fn layout_info(layout: showoff_craft::AngleLayout) -> showoff_types::AnglesInfo {
+    showoff_types::AnglesInfo {
+        width: layout.width,
+        height: layout.height,
+        angles: layout
+            .angles
+            .into_iter()
+            .map(|cell| showoff_types::AngleTile {
+                angle: cell.angle,
+                label: cell.label,
+                rect: showoff_types::TextureRect {
+                    x: cell.x,
+                    y: cell.y,
+                    width: cell.width,
+                    height: cell.height,
+                },
+            })
+            .collect(),
+    }
+}
+
+impl crate::video_backend::AngleView for RealAngles {
+    fn layout(&self) -> showoff_types::AnglesInfo {
+        layout_info(self.0.lock().layout())
+    }
+
+    fn attach(&self, texture: i64, presenter: Option<SurfacePresenter>) -> Result<(), CoreError> {
+        let present: Option<showoff_craft::Present> = presenter.map(|presenter| {
+            let present: showoff_craft::Present =
+                Arc::new(move |surface: showoff_craft::Surface| {
+                    presenter(texture, surface.as_ptr())
+                });
+            present
+        });
+        self.0
+            .lock()
+            .attach(present)
+            .map_err(craft_error("attaching the angle viewer"))
+    }
+
+    fn request(&self, t_us: i64) {
+        self.0.lock().request(t_us);
+    }
+
+    fn render(&self, t_us: i64) -> Result<(), CoreError> {
+        self.0
+            .lock()
+            .render(t_us)
+            .map_err(craft_error("drawing the angles"))
+    }
+
+    fn sync(&self, document: &VideoDocument) -> Result<bool, CoreError> {
+        self.0
+            .lock()
+            .sync(document)
+            .map_err(craft_error("syncing the angle viewer"))
     }
 }
 
@@ -327,6 +427,13 @@ impl LivePresenter for RealPresenter {
             .map(|_| ())
             .map_err(craft_error("resuming the presenter"))
     }
+
+    fn blank(&mut self) -> Result<(), CoreError> {
+        self.0
+            .blank()
+            .map(|_| ())
+            .map_err(craft_error("blanking the stage"))
+    }
 }
 
 /// The edited timeline's picture at `at_us`, rendered by the engine.
@@ -337,8 +444,13 @@ fn engine_frame(
     at_us: i64,
 ) -> Result<Image, CoreError> {
     use showoff_dest::{AlphaMode, ColorProfile, PixelFormat};
-    let project = VideoProject::open(document, bundle, fx)
-        .map_err(craft_error("building the project for the poster"))?;
+    let project = VideoProject::open_with_media_fx(
+        document,
+        bundle,
+        fx,
+        crate::video_fx::show_media_fx(bundle, document),
+    )
+    .map_err(craft_error("building the project for the poster"))?;
     let frame = project
         .render_frame(at_us, 1.0)
         .map_err(craft_error("rendering the poster"))?;

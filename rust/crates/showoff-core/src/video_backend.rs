@@ -96,6 +96,28 @@ pub trait LivePresenter: Send {
     fn pause(&mut self) -> Result<(), CoreError>;
     /// And goes on.
     fn resume(&mut self) -> Result<(), CoreError>;
+    /// Show no slide: the background alone, silent (a show's stage while a
+    /// live scene is on); returns once it is on screen.
+    fn blank(&mut self) -> Result<(), CoreError> {
+        Ok(())
+    }
+}
+
+/// A show's angle viewer (`video.angles_attach`): every angle at the
+/// playhead, drawn into one texture. Every method may be called from any
+/// thread.
+pub trait AngleView: Send + Sync {
+    /// Where each angle is drawn.
+    fn layout(&self) -> showoff_types::AnglesInfo;
+    /// Show it in `texture` through `presenter`.
+    fn attach(&self, texture: i64, presenter: Option<SurfacePresenter>) -> Result<(), CoreError>;
+    /// Draw timeline time `t_us` soon (throttled, the newest wins);
+    /// returns at once.
+    fn request(&self, t_us: i64);
+    /// Draw timeline time `t_us` now; returns once it is on screen.
+    fn render(&self, t_us: i64) -> Result<(), CoreError>;
+    /// The document changed; true when the layout changed.
+    fn sync(&self, document: &VideoDocument) -> Result<bool, CoreError>;
 }
 
 /// What the sessions and the export queue need from the engine.
@@ -142,6 +164,16 @@ pub trait VideoBackend: Send + Sync + 'static {
         _document: &VideoDocument,
     ) -> Result<Box<dyn LivePresenter>, CoreError> {
         unsupported("the presenter")
+    }
+
+    /// Open the angle viewer of show `document`, `width` pixels wide.
+    fn angle_grid(
+        &self,
+        _bundle: &Path,
+        _document: &VideoDocument,
+        _width: u32,
+    ) -> Result<Arc<dyn AngleView>, CoreError> {
+        unsupported("the angle viewer")
     }
 }
 

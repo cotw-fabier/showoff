@@ -173,6 +173,37 @@ impl FxSource {
     }
 }
 
+/// A show's live source media ids, in order.
+pub(crate) fn live_media(document: &VideoDocument) -> Vec<&str> {
+    document
+        .media
+        .iter()
+        .filter(|m| m.angle.is_some())
+        .map(|m| m.id.as_str())
+        .collect()
+}
+
+/// A show's per-source cursor effects (decision 4): each live source's own
+/// input track (`sources/<n>/input.soit`), in that source's pixels and
+/// source time, with the document's cursor settings. Empty for other
+/// documents; a source without a usable track draws no cursor.
+pub(crate) fn show_media_fx(bundle: &Path, document: &VideoDocument) -> Vec<(String, FxLayers)> {
+    if !document.is_show() {
+        return Vec::new();
+    }
+    document
+        .media
+        .iter()
+        .filter(|m| m.angle.is_some())
+        .filter_map(|m| {
+            let dir = bundle.join(Path::new(&m.path).parent()?);
+            let px = (m.width_px?, m.height_px?);
+            let layers = FxSource::load(&dir, px, None).layers(document).layers;
+            Some((m.id.clone(), layers))
+        })
+        .collect()
+}
+
 impl Fx {
     /// Recompute if the cursor settings changed. True when they had.
     pub fn refresh(&mut self, document: &VideoDocument) -> bool {

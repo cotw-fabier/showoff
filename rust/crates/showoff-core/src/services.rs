@@ -157,6 +157,23 @@ pub struct StoryboardFilled {
 pub type StoryboardFill =
     Box<dyn FnOnce(&std::path::Path) -> Result<StoryboardFilled, CoreError> + Send>;
 
+/// What a new show's bundle holds, made by [`ShowFill`] (M5).
+#[derive(Debug, Clone)]
+pub struct ShowFilled {
+    /// `show.json`.
+    pub plan_json: String,
+    /// The output size.
+    pub size_px: (u32, u32),
+    /// How many scenes.
+    pub scenes: u32,
+    /// The poster (its first scene).
+    pub poster: Option<Image>,
+}
+
+/// Fills a new show bundle (given its directory): copies the scenes'
+/// files in and returns the plan. Runs on a blocking thread.
+pub type ShowFill = Box<dyn FnOnce(&std::path::Path) -> Result<ShowFilled, CoreError> + Send>;
+
 /// What the core needs from `showoff-library`.
 pub trait LibraryService: Send + Sync + 'static {
     /// Open the library now rather than at first use.
@@ -312,6 +329,51 @@ pub trait LibraryService: Send + Sync + 'static {
     ) -> BoxFuture<'_, Result<CaptureItem, CoreError>> {
         unsupported("the library")
     }
+    /// Make a show bundle; `fill` copies the scenes in (M5).
+    fn create_show(
+        &self,
+        _title: Option<String>,
+        _created_unix_ms: u64,
+        _fill: ShowFill,
+    ) -> BoxFuture<'_, Result<CaptureItem, CoreError>> {
+        unsupported("the library")
+    }
+    /// A show's plan (`show.json`).
+    fn show_plan(&self, _id: String) -> BoxFuture<'_, Result<String, CoreError>> {
+        unsupported("the library")
+    }
+    /// Save a show's plan, scene count and output size; a `poster`
+    /// replaces the poster and thumbnail.
+    fn save_show_plan(
+        &self,
+        _id: String,
+        _json: String,
+        _scenes: u32,
+        _size_px: (u32, u32),
+        _poster: Option<Image>,
+    ) -> BoxFuture<'_, Result<CaptureItem, CoreError>> {
+        unsupported("the library")
+    }
+    /// A show was recorded: its `project.json`, length and size.
+    fn set_show_recorded(
+        &self,
+        _id: String,
+        _project_json: String,
+        _duration_ms: u64,
+        _size_px: (u32, u32),
+        _changed_unix_ms: u64,
+    ) -> BoxFuture<'_, Result<CaptureItem, CoreError>> {
+        unsupported("the library")
+    }
+    /// A recorded show's length and size changed.
+    fn set_show_info(
+        &self,
+        _id: String,
+        _duration_ms: u64,
+        _size_px: (u32, u32),
+    ) -> BoxFuture<'_, Result<CaptureItem, CoreError>> {
+        unsupported("the library")
+    }
 }
 
 /// What the core needs from `showoff-dest`. Encoding is not here: it is a
@@ -379,6 +441,8 @@ pub struct Services {
     pub video: Arc<dyn crate::video_backend::VideoBackend>,
     /// The microphone, for voiceover and narration (M4).
     pub mic: Arc<dyn crate::mic::MicService>,
+    /// Recording a show's live sources (M5).
+    pub show: Arc<dyn crate::show_backend::ShowRecorderService>,
 }
 
 impl Services {
@@ -391,6 +455,7 @@ impl Services {
             recorder: Arc::new(crate::recorder::Unsupported),
             video: Arc::new(crate::video_backend::UnsupportedVideo),
             mic: Arc::new(crate::mic::NoMic),
+            show: Arc::new(crate::show_backend::UnsupportedShow),
         }
     }
 }

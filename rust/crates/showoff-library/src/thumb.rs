@@ -202,7 +202,7 @@ pub(crate) fn decode_png(path: &Path) -> Result<Image, LibraryError> {
 fn thumb_source(bundle: &Path) -> PathBuf {
     let manifest = Manifest::read(bundle).ok();
     if let Some(manifest) = &manifest
-        && matches!(manifest.kind, Kind::Video | Kind::Storyboard)
+        && matches!(manifest.kind, Kind::Video | Kind::Storyboard | Kind::Show)
     {
         return bundle.join(manifest.poster.as_deref().unwrap_or(POSTER_FILE));
     }

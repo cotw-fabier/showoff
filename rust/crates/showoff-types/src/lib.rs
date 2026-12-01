@@ -11,17 +11,19 @@ mod dto;
 mod edit;
 mod narrate;
 mod record;
+mod show;
 mod video;
 
 pub use dto::*;
 pub use edit::*;
 pub use narrate::*;
 pub use record::*;
+pub use show::*;
 pub use video::*;
 
 /// Version of the C ABI, the op table and the DTO shapes. Bump on any change
 /// an older front-end cannot read.
-pub const ABI_VERSION: u32 = 6;
+pub const ABI_VERSION: u32 = 7;
 
 macro_rules! ops {
     ($( $(#[$doc:meta])* $variant:ident = $code:literal, $name:literal; )+) => {
@@ -30,7 +32,8 @@ macro_rules! ops {
         /// Codes are stable. Never reuse a retired code. 70 to 79 belong to
         /// the edit session (79 is free); 90 to 99 to recording; 110 to 129 to
         /// the video editor; 130 to 139 to the export queue; 140 to 144 to
-        /// storyboards; 145 to 149 to voiceover; 150 to 169 to narration.
+        /// storyboards; 145 to 149 to voiceover; 150 to 159 to narration;
+        /// 160 to 179 to the live show.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         #[repr(u32)]
         pub enum Op {
@@ -203,6 +206,13 @@ ops! {
     /// Pictures along the timeline. Payload: [`VideoFilmstripRequest`].
     /// Replies with [`VideoFilmstripReply`].
     VideoFilmstrip = 124, "video.filmstrip";
+    /// Draw every angle of a show at the playhead into a texture, on seek
+    /// and up to 15 a second while playing. Payload:
+    /// [`AnglesAttachRequest`]. Replies with [`AnglesInfo`].
+    VideoAnglesAttach = 125, "video.angles_attach";
+    /// Stop drawing the angle grid. Payload: [`VideoSessionRef`]. Replies
+    /// `{}`.
+    VideoAnglesDetach = 126, "video.angles_detach";
     /// The export presets. No payload. Replies with [`ExportPresetsReply`].
     ExportPresets = 130, "export.presets";
     /// Save a user preset. Payload: [`ExportPreset`] (no id: a new one).
@@ -269,6 +279,51 @@ ops! {
     /// The live annotations under a point on the current slide. Payload:
     /// [`NarrateHitTestRequest`]. Replies with [`EditHitTestReply`].
     NarrateHitTest = 159, "narrate.hit_test";
+    /// Make a show of library items. Payload: [`ShowCreateRequest`].
+    /// Replies with its [`CaptureItem`] (kind `show`).
+    ShowCreate = 160, "show.create";
+    /// A show's plan with every scene's availability now. Payload:
+    /// [`ItemId`]. Replies with [`ShowInfo`].
+    ShowGet = 161, "show.get";
+    /// Change a show's plan and save it. Payload: [`ShowEditRequest`].
+    /// Replies with [`ShowInfo`].
+    ShowEdit = 162, "show.edit";
+    /// Go live. Payload: [`ShowStartRequest`]. Replies with the
+    /// [`ShowState`]; `busy` while a recording, show or narration runs,
+    /// `source_unavailable` naming the scene.
+    ShowStart = 163, "show.start";
+    /// Switch to a scene. Payload: [`ShowSwitchRequest`]. Replies with the
+    /// [`ShowState`].
+    ShowSwitch = 164, "show.switch";
+    /// Next scene. Payload: [`ShowStepRequest`]. Replies with the
+    /// [`ShowState`].
+    ShowNext = 165, "show.next";
+    /// Previous scene. Payload: [`ShowStepRequest`]. Replies with the
+    /// [`ShowState`].
+    ShowPrev = 166, "show.prev";
+    /// Draw on the current slide or clip scene. Payload:
+    /// [`ShowAnnotRequest`]. Replies with [`ShowAnnotReply`].
+    ShowAnnot = 167, "show.annot";
+    /// Every live annotation leaves now. Payload: [`ShowSessionRef`].
+    /// Replies with the [`ShowState`].
+    ShowClear = 168, "show.clear";
+    /// Pause every source and the clock. Payload: [`ShowSessionRef`].
+    /// Replies with the [`ShowState`].
+    ShowPause = 169, "show.pause";
+    /// Resume. Payload: [`ShowSessionRef`]. Replies with the [`ShowState`].
+    ShowResume = 170, "show.resume";
+    /// Drop a marker. Payload: [`ShowMarkerRequest`]. Replies with the
+    /// [`ShowState`].
+    ShowMarker = 171, "show.marker";
+    /// Stop: the timeline is built and saved. Payload: [`ShowSessionRef`].
+    /// Replies with [`ShowResult`].
+    ShowStop = 172, "show.stop";
+    /// Stop and keep nothing but the plan. Payload: [`ShowSessionRef`].
+    /// Replies `{}`.
+    ShowCancel = 173, "show.cancel";
+    /// The live annotations under a point on the current scene. Payload:
+    /// [`ShowHitTestRequest`]. Replies with [`EditHitTestReply`].
+    ShowHitTest = 174, "show.hit_test";
 }
 
 impl Op {
@@ -334,6 +389,11 @@ pub enum ErrorCode {
     TooLarge,
     /// There is no microphone to record from.
     NoMicrophone,
+    /// A live scene's source cannot be recorded now (window closed,
+    /// display gone). The message names the scene.
+    SourceUnavailable,
+    /// The show has more live sources than can be recorded at once.
+    TooManySources,
 }
 
 /// An error returned to a front-end.
@@ -561,6 +621,12 @@ pub enum Event {
     NarrateState {
         /// The pass now, or `null` when it has ended.
         state: Option<NarrateState>,
+    },
+    /// A show changed state; once a second while live.
+    #[serde(rename = "show.state")]
+    ShowState {
+        /// The show now, or `null` when it has ended.
+        state: Option<ShowState>,
     },
     /// A front-end asked for a UI action through `ui.request`.
     #[serde(rename = "ui.requested")]
