@@ -1,0 +1,482 @@
+import 'dart:math' as math;
+
+import 'package:flutter/widgets.dart';
+
+import '../../ui/theme.dart';
+
+import 'package:showoff_core_api/showoff_core_api.dart';
+
+import 'timeline_layout.dart';
+import 'timeline_model.dart';
+
+/// What the timeline highlights.
+@immutable
+class TimelineSelection {
+  /// Creates the selection.
+  const TimelineSelection({
+    this.clips = const {},
+    this.annot,
+    this.cameraKeyUs,
+    this.annotKeyUs,
+  });
+
+  /// Selected clips.
+  final Set<int> clips;
+
+  /// The selected annotation.
+  final int? annot;
+
+  /// The selected camera key (source time).
+  final int? cameraKeyUs;
+
+  /// The selected annotation key (source time).
+  final int? annotKeyUs;
+}
+
+/// Paints the ruler, the rows, clips, waveforms, annotation bars, camera
+/// keys, markers and the playhead. Filmstrip frames are widgets above it.
+class TimelinePainter extends CustomPainter {
+  /// Creates the painter.
+  TimelinePainter({
+    required this.layout,
+    required this.colors,
+    required this.playheadUs,
+    required this.selection,
+    this.peaks = const {},
+    this.ghost,
+    this.cutAt,
+    this.filmstrip = false,
+  });
+
+  /// Whether filmstrip frames sit under the video clips (drawn by widgets
+  /// below this painter, which then leaves the background clear).
+  final bool filmstrip;
+
+  /// Where everything is.
+  final TimelineLayout layout;
+
+  /// The theme's colours.
+  final ShowOffColors colors;
+
+  /// The playhead, timeline time.
+  final int playheadUs;
+
+  /// What is selected.
+  final TimelineSelection selection;
+
+  /// Waveform peaks by audio track id, over the timeline's length.
+  final Map<int, List<double>> peaks;
+
+  /// A drag's preview: a rectangle outline.
+  final Rect? ghost;
+
+  /// A split line preview.
+  final int? cutAt;
+
+  static const _videoColor = Color(0xFF3F6FD8);
+  static const _audioColor = Color(0xFF2E9A6A);
+  static const _annotColor = Color(0xFFD9822B);
+  static const _autoKeyColor = Color(0xFF9A7BE6);
+  static const _keyColor = Color(0xFFF2C14E);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final l = layout;
+    if (!filmstrip) {
+      canvas.drawRect(Offset.zero & size, Paint()..color = colors.well);
+    }
+    canvas
+      ..save()
+      ..clipRect(
+        Rect.fromLTRB(TimelineLayout.header, 0, size.width, size.height),
+      );
+    _rows(canvas, size);
+    _clips(canvas);
+    _annotations(canvas);
+    _camera(canvas);
+    _ruler(canvas, size);
+    if (ghost != null) {
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(ghost!, const Radius.circular(4)),
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.5
+          ..color = colors.accent,
+      );
+    }
+    if (cutAt != null) {
+      final x = l.x(cutAt!);
+      canvas.drawLine(
+        Offset(x, TimelineLayout.ruler),
+        Offset(x, size.height),
+        Paint()
+          ..color = colors.danger
+          ..strokeWidth = 1,
+      );
+    }
+    _playhead(canvas, size);
+    canvas.restore();
+    _headers(canvas, size);
+  }
+
+  void _rows(Canvas canvas, Size size) {
+    final line = Paint()..color = colors.border;
+    for (final r in layout.rows) {
+      final y = TimelineLayout.ruler + r.bottom;
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), line);
+    }
+    // The end of the timeline.
+    final end = layout.x(layout.doc.durationUs);
+    if (end < size.width) {
+      canvas.drawRect(
+        Rect.fromLTRB(end, TimelineLayout.ruler, size.width, size.height),
+        Paint()..color = colors.bar.withValues(alpha: 0.5),
+      );
+    }
+  }
+
+  void _clips(Canvas canvas) {
+    final l = layout;
+    for (final row in l.rows) {
+      final track = row.track;
+      if (track == null) continue;
+      final base = row.kind == RowKind.video ? _videoColor : _audioColor;
+      for (final c in track.clips) {
+        final r = l.clipRect(row, c);
+        if (r.right < TimelineLayout.header || r.left > l.width) continue;
+        final selected = selection.clips.contains(c.id);
+        final rr = RRect.fromRectAndRadius(r, const Radius.circular(4));
+        canvas.drawRRect(
+          rr,
+          Paint()..color = base.withValues(alpha: track.muted ? 0.25 : 0.55),
+        );
+        if (row.kind == RowKind.audio) _waveform(canvas, r, track);
+        canvas.drawRRect(
+          rr,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = selected ? 2 : 1
+            ..color = selected ? colors.accent : base,
+        );
+        if (selected) {
+          // Trim handles.
+          final h = Paint()..color = colors.accent;
+          canvas
+            ..drawRRect(
+              RRect.fromRectAndRadius(
+                Rect.fromLTWH(r.left, r.top, 5, r.height),
+                const Radius.circular(2),
+              ),
+              h,
+            )
+            ..drawRRect(
+              RRect.fromRectAndRadius(
+                Rect.fromLTWH(r.right - 5, r.top, 5, r.height),
+                const Radius.circular(2),
+              ),
+              h,
+            );
+        }
+        final badges = [
+          if (c.speed != 1) '${_num(c.speed)}×',
+          if (c.gainDb != 0) '${c.gainDb > 0 ? '+' : ''}${_num(c.gainDb)} dB',
+          if (l.advanced && c.link != null) '∞${c.link}',
+        ];
+        if (badges.isNotEmpty && r.width > 28) {
+          _label(
+            canvas,
+            badges.join('  '),
+            Offset(math.max(r.left, TimelineLayout.header) + 6, r.bottom - 15),
+            colors.text,
+            maxWidth: r.width - 10,
+            background: colors.surface.withValues(alpha: 0.8),
+          );
+        }
+      }
+    }
+  }
+
+  void _waveform(Canvas canvas, Rect r, VideoTrack track) {
+    final p = peaks[track.id];
+    if (p == null || p.isEmpty) return;
+    // Peaks span the track's own timeline length.
+    final total = track.endUs;
+    if (total <= 0) return;
+    final paint = Paint()
+      ..color = colors.text.withValues(alpha: track.muted ? 0.2 : 0.55)
+      ..strokeWidth = 1;
+    final mid = r.center.dy;
+    final half = r.height / 2 - 3;
+    final left = math.max(r.left, TimelineLayout.header);
+    final right = math.min(r.right, layout.width);
+    for (var x = left; x < right; x += 2) {
+      final t = layout.tAt(x);
+      final i = (t / total * p.length).floor();
+      if (i < 0 || i >= p.length) continue;
+      final v = p[i].clamp(0.0, 1.0) * half;
+      canvas.drawLine(Offset(x, mid - v), Offset(x, mid + v), paint);
+    }
+  }
+
+  void _annotations(Canvas canvas) {
+    final l = layout;
+    for (final s in l.segments) {
+      final r = l.segmentRect(s);
+      if (r.right < TimelineLayout.header || r.left > l.width) continue;
+      final selected = selection.annot == s.annot.id;
+      final rr = RRect.fromRectAndRadius(r, const Radius.circular(3));
+      canvas
+        ..drawRRect(
+          rr,
+          Paint()
+            ..color = _annotColor.withValues(alpha: selected ? 0.75 : 0.45),
+        )
+        ..drawRRect(
+          rr,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = selected ? 2 : 1
+            ..color = selected ? colors.accent : _annotColor,
+        );
+      _label(
+        canvas,
+        annotLabel(s.annot),
+        Offset(math.max(r.left, TimelineLayout.header) + 5, r.top + 1),
+        colors.text,
+        maxWidth: r.width - 8,
+      );
+      for (final k in annotKeyTimes(s.annot)) {
+        for (final kt in l.timeMap.toTimeline(k)) {
+          if (kt < s.startUs || kt > s.endUs) continue;
+          _diamond(
+            canvas,
+            Offset(l.x(kt), r.center.dy),
+            4,
+            _keyColor,
+            selected: selected && selection.annotKeyUs == k,
+          );
+        }
+      }
+    }
+  }
+
+  void _camera(Canvas canvas) {
+    final l = layout;
+    final row = l.row(RowKind.camera);
+    if (row == null) return;
+    final y = TimelineLayout.ruler + row.top + row.height / 2;
+    final keys = l.cameraKeyTimes.toList();
+    // The spans between keys where the view is not the whole frame.
+    final line = Paint()
+      ..color = _autoKeyColor.withValues(alpha: 0.5)
+      ..strokeWidth = 2;
+    for (var i = 0; i < keys.length - 1; i++) {
+      canvas.drawLine(
+        Offset(l.x(keys[i].$2), y),
+        Offset(l.x(keys[i + 1].$2), y),
+        line,
+      );
+    }
+    for (final (k, t) in keys) {
+      _diamond(
+        canvas,
+        Offset(l.x(t), y),
+        5.5,
+        k.auto ? _autoKeyColor : _keyColor,
+        hollow: k.ease == Ease.hold,
+        selected: selection.cameraKeyUs == k.tUs,
+      );
+    }
+  }
+
+  void _diamond(
+    Canvas canvas,
+    Offset c,
+    double r,
+    Color color, {
+    bool hollow = false,
+    bool selected = false,
+  }) {
+    final path = Path()
+      ..moveTo(c.dx, c.dy - r)
+      ..lineTo(c.dx + r, c.dy)
+      ..lineTo(c.dx, c.dy + r)
+      ..lineTo(c.dx - r, c.dy)
+      ..close();
+    if (!hollow) canvas.drawPath(path, Paint()..color = color);
+    canvas.drawPath(
+      path,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = selected ? 2.5 : 1.2
+        ..color = selected ? colors.accent : color,
+    );
+  }
+
+  void _ruler(Canvas canvas, Size size) {
+    final l = layout;
+    canvas.drawRect(
+      Rect.fromLTWH(0, 0, size.width, TimelineLayout.ruler),
+      Paint()..color = colors.bar,
+    );
+    final step = l.tickSeconds;
+    final stepUs = (step * 1e6).round();
+    final first = (l.scrollUs ~/ stepUs) * stepUs;
+    final tick = Paint()
+      ..color = colors.secondary
+      ..strokeWidth = 1;
+    for (var t = first; t <= l.endVisibleUs; t += stepUs) {
+      final x = l.x(t);
+      canvas.drawLine(
+        Offset(x, TimelineLayout.ruler - 8),
+        Offset(x, TimelineLayout.ruler),
+        tick,
+      );
+      final minor = l.x(t + stepUs ~/ 2);
+      canvas.drawLine(
+        Offset(minor, TimelineLayout.ruler - 4),
+        Offset(minor, TimelineLayout.ruler),
+        tick,
+      );
+      if (t >= 0) {
+        _label(
+          canvas,
+          formatTimecode(t, hundredths: step < 1),
+          Offset(x + 3, 2),
+          colors.secondary,
+        );
+      }
+    }
+    for (final (m, t) in l.markerTimes) {
+      final x = l.x(t);
+      final path = Path()
+        ..moveTo(x - 5, 9)
+        ..lineTo(x + 5, 9)
+        ..lineTo(x + 5, 17)
+        ..lineTo(x, 22)
+        ..lineTo(x - 5, 17)
+        ..close();
+      canvas
+        ..drawPath(path, Paint()..color = const Color(0xFFE5484D))
+        ..drawLine(
+          Offset(x, TimelineLayout.ruler),
+          Offset(x, size.height),
+          Paint()
+            ..color = const Color(0x66E5484D)
+            ..strokeWidth = 1,
+        );
+      if (m.label != null) {
+        _label(canvas, m.label!, Offset(x + 7, 9), colors.text);
+      }
+    }
+  }
+
+  void _playhead(Canvas canvas, Size size) {
+    final x = layout.x(playheadUs);
+    final paint = Paint()
+      ..color = colors.danger
+      ..strokeWidth = 1.5;
+    canvas
+      ..drawLine(Offset(x, 0), Offset(x, size.height), paint)
+      ..drawPath(
+        Path()
+          ..moveTo(x - 6, 0)
+          ..lineTo(x + 6, 0)
+          ..lineTo(x + 6, 8)
+          ..lineTo(x, 14)
+          ..lineTo(x - 6, 8)
+          ..close(),
+        Paint()..color = colors.danger,
+      );
+  }
+
+  void _headers(Canvas canvas, Size size) {
+    canvas.drawRect(
+      Rect.fromLTWH(0, 0, TimelineLayout.header, size.height),
+      Paint()..color = colors.bar,
+    );
+    canvas.drawLine(
+      const Offset(TimelineLayout.header, 0),
+      Offset(TimelineLayout.header, size.height),
+      Paint()..color = colors.border,
+    );
+    for (final r in layout.rows) {
+      final top = TimelineLayout.ruler + r.top;
+      _label(
+        canvas,
+        r.label,
+        Offset(8, top + 4),
+        colors.text,
+        maxWidth: TimelineLayout.header - 42,
+      );
+      final t = r.track;
+      if (t != null) {
+        // The mute toggle.
+        final box = Rect.fromLTWH(TimelineLayout.header - 30, top + 4, 24, 18);
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(box, const Radius.circular(4)),
+          Paint()
+            ..color = t.muted
+                ? colors.danger.withValues(alpha: 0.25)
+                : colors.surface,
+        );
+        _label(
+          canvas,
+          'M',
+          box.topLeft + const Offset(7, 2),
+          t.muted ? colors.danger : colors.secondary,
+        );
+        if (layout.advanced && t.gainDb != 0) {
+          _label(
+            canvas,
+            '${t.gainDb > 0 ? '+' : ''}${_num(t.gainDb)} dB',
+            Offset(8, top + 20),
+            colors.secondary,
+          );
+        }
+      }
+      canvas.drawLine(
+        Offset(0, TimelineLayout.ruler + r.bottom),
+        Offset(TimelineLayout.header, TimelineLayout.ruler + r.bottom),
+        Paint()..color = colors.border,
+      );
+    }
+  }
+
+  void _label(
+    Canvas canvas,
+    String text,
+    Offset at,
+    Color color, {
+    double? maxWidth,
+    Color? background,
+  }) {
+    if (maxWidth != null && maxWidth < 8) return;
+    final tp = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: TextStyle(fontSize: 10.5, color: color, height: 1.2),
+      ),
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+      ellipsis: '…',
+    )..layout(maxWidth: maxWidth ?? double.infinity);
+    if (background != null) {
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          (at & tp.size).inflate(2),
+          const Radius.circular(3),
+        ),
+        Paint()..color = background,
+      );
+    }
+    tp.paint(canvas, at);
+  }
+
+  static String _num(double v) => v == v.roundToDouble()
+      ? '${v.round()}'
+      : v.toStringAsFixed(2).replaceFirst(RegExp(r'0+$'), '');
+
+  @override
+  bool shouldRepaint(TimelinePainter old) => true;
+}
