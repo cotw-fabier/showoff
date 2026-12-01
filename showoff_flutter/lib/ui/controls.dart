@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:showoff_core_api/showoff_core_api.dart';
 
 import 'theme.dart';
 
@@ -359,6 +360,62 @@ class _ValueSliderState extends State<ValueSlider> {
           width: 40,
           child: Text(widget.label(value), textAlign: TextAlign.right),
         ),
+      ],
+    );
+  }
+}
+
+/// A row of round colour swatches; the selected one ringed.
+class ColorSwatches extends StatelessWidget {
+  /// Creates the row.
+  const ColorSwatches({
+    super.key,
+    required this.colors,
+    required this.selected,
+    required this.onSelected,
+  });
+
+  /// The choices, in order.
+  final List<AnnotColor> colors;
+
+  /// The current colour; ringed when it is one of [colors].
+  final AnnotColor selected;
+
+  /// Called with the colour clicked.
+  final ValueChanged<AnnotColor> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Wrap(
+      spacing: 4,
+      runSpacing: 4,
+      children: [
+        for (final (i, color) in colors.indexed)
+          Semantics(
+            button: true,
+            selected: color == selected,
+            label: 'Colour ${i + 1}, ${color.hex.substring(0, 7)}',
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                onTap: () => onSelected(color),
+                child: Container(
+                  key: ValueKey('swatch.${color.hex}'),
+                  width: 22,
+                  height: 22,
+                  decoration: BoxDecoration(
+                    color: Color(color.argb),
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: color == selected ? c.accent : c.border,
+                      width: color == selected ? 2.5 : 1,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
       ],
     );
   }

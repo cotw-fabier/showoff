@@ -226,6 +226,29 @@ class FallbackPainter extends CustomPainter {
             ..blendMode = BlendMode.multiply
             ..color = _c(s.color, s.opacity),
         );
+      case LaserShape():
+        // The whole path, thin, and the dot at its end (the engine draws the
+        // timed trail).
+        if (s.points.isEmpty) return;
+        final color = _c(s.color, 1);
+        final path = Path()..moveTo(s.points.first.x, s.points.first.y);
+        for (final p in s.points.skip(1)) {
+          path.lineTo(p.x, p.y);
+        }
+        canvas
+          ..drawPath(
+            path,
+            Paint()
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = s.width / 3
+              ..strokeCap = StrokeCap.round
+              ..color = color.withValues(alpha: 0.5),
+          )
+          ..drawCircle(
+            Offset(s.points.last.x, s.points.last.y),
+            s.width / 2,
+            Paint()..color = color,
+          );
       case SpotlightShape() || BlurShape() || PixelateShape() || UnknownShape():
         break;
     }

@@ -1441,6 +1441,22 @@ class VideoEditorController extends ChangeNotifier {
     );
   }
 
+  /// Changes the selected laser's [color], [width] or trail length
+  /// ([trailMs]), as one undo step. Nothing for another kind.
+  Future<void> setLaser({
+    AnnotColor? color,
+    double? width,
+    int? trailMs,
+  }) async {
+    final id = annot?.selected;
+    final o = id == null ? null : document?.annotation(id);
+    final shape = o?.shape;
+    if (o == null || shape is! LaserShape) return;
+    final next = shape.copyWith(color: color, width: width, trailMs: trailMs);
+    if (next == shape) return;
+    await send(AnnotCommand(EditCommand.update(o.id, next)));
+  }
+
   /// The selected annotation's value of [prop] at the playhead.
   double annotValue(String prop) {
     final id = annot?.selected;

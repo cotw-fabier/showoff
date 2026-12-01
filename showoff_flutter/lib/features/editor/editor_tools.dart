@@ -221,6 +221,9 @@ class ToolStyle {
     PixelateShape(:final cellSize) => base.merge(
       StyleChange(cellSize: cellSize),
     ),
+    LaserShape(:final color, :final width) => base.merge(
+      StyleChange(color: color, width: width),
+    ),
     UnknownShape() => base,
   };
 }
@@ -307,6 +310,7 @@ AnnotShape restyle(AnnotShape shape, StyleChange change) {
     SpotlightShape() => shape.copyWith(dim: change.dim),
     BlurShape() => shape.copyWith(radius: change.blurRadius),
     PixelateShape() => shape.copyWith(cellSize: change.cellSize),
+    LaserShape() => shape.copyWith(color: change.color, width: change.width),
     UnknownShape() => shape,
   };
 }

@@ -297,8 +297,10 @@ class _AnnotationPage extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _heading(context, annotLabel(o)),
+        if (o.drawnLive) _line(context, 'Drawn', liveOriginLabel(o.liveOwner)),
         if (!visible)
           _hint(context, 'Hidden at the playhead (outside its in and out).'),
+        if (o.shape case final LaserShape laser) ..._laser(context, c, laser),
         _heading(context, 'Timing'),
         _timing(
           context,
@@ -355,6 +357,70 @@ class _AnnotationPage extends StatelessWidget {
     );
   }
 }
+
+List<Widget> _laser(
+  BuildContext context,
+  VideoEditorController c,
+  LaserShape laser,
+) => [
+  _heading(context, 'Laser'),
+  Padding(
+    padding: const EdgeInsets.only(bottom: 6),
+    child: ColorSwatches(
+      key: const ValueKey('inspector.laserColor'),
+      colors: laserColors,
+      selected: laser.color,
+      onSelected: (v) => unawaited(c.setLaser(color: v)),
+    ),
+  ),
+  _line(context, 'Width', '${_n(laser.width)} px'),
+  Segmented<double>(
+    key: const ValueKey('inspector.laserWidth'),
+    segments: [
+      for (final w in {...laserWidths, laser.width}.toList()..sort())
+        (w, _n(w), null),
+    ],
+    selected: laser.width,
+    onSelected: (w) => unawaited(c.setLaser(width: w)),
+  ),
+  _line(context, 'Trail', trailLabel(laser.trailMs)),
+  Segmented<int>(
+    key: const ValueKey('inspector.laserTrail'),
+    segments: [
+      for (final t in {...laserTrails, laser.trailMs}.toList()..sort())
+        (t, trailLabel(t), null),
+    ],
+    selected: laser.trailMs,
+    onSelected: (t) => unawaited(c.setLaser(trailMs: t)),
+  ),
+];
+
+/// The colours offered for a laser.
+const laserColors = [
+  AnnotColor.red,
+  AnnotColor(0xff, 0x9f, 0x0a),
+  AnnotColor.yellow,
+  AnnotColor(0x30, 0xd1, 0x58),
+  AnnotColor.blue,
+  AnnotColor(0xbf, 0x5a, 0xf2),
+  AnnotColor.white,
+];
+
+/// The dot sizes offered for a laser, px.
+const laserWidths = [6.0, 9.0, 12.0, 18.0, 24.0];
+
+/// The trail lengths offered for a laser, ms.
+const laserTrails = [200, 400, 800, 1500];
+
+/// A trail length as shown: `400 ms`, `1.5 s`.
+String trailLabel(int ms) => ms < 1000 ? '$ms ms' : '${_n(ms / 1000)} s';
+
+/// Where an object drawn live was drawn, as the inspector says it.
+String liveOriginLabel(LiveOwner? owner) => switch (owner) {
+  LiveWindowOwner() => 'live, over a window',
+  LiveDisplayOwner(:final display) => 'live, on display $display',
+  null => 'live',
+};
 
 Widget _timing(
   BuildContext context, {

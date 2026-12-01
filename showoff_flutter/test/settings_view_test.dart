@@ -10,7 +10,7 @@ import 'support.dart';
 
 void main() {
   // Tall enough that every section is built.
-  const size = Size(600, 2700);
+  const size = Size(600, 3500);
   final shortcut = find.byKey(const ValueKey('settings.shortcut'));
 
   testWidgets('shows the settings', (tester) async {
@@ -23,11 +23,13 @@ void main() {
     expect(find.widgetWithText(TextField, core.settings.libraryDir), findsOne);
     final boxes = tester.widgetList<Checkbox>(find.byType(Checkbox));
     // Copy, save, thumbnail; system audio, mic; clicks, keys; click rings,
-    // hide idle cursor; mute the voice track.
+    // hide idle cursor; mute the voice track; live fading, keep drawings.
     expect(boxes.map((b) => b.value), [
       true,
       false,
       true,
+      true,
+      false,
       true,
       false,
       true,
@@ -395,5 +397,83 @@ void main() {
     expect(core.settings.narrateDisplay, 1);
     await pick('settings.narrateDisplay', 'The display the library is on');
     expect(core.settings.narrateDisplay, isNull);
+  });
+
+  testWidgets('the live annotation settings reach the core', (tester) async {
+    final core = FakeCore();
+    await pumpWindow(tester, core, const SettingsView(), size: size);
+
+    expect(find.text('DRAWING ON THE SCREEN'), findsOneWidget);
+    expect(find.widgetWithText(TextField, 'ctrl+alt+a'), findsOneWidget);
+    expect(find.textContaining('Now ⌃⌥A, from any app'), findsOneWidget);
+    expect(find.textContaining('⌃⌥C clears them'), findsOneWidget);
+
+    // The shortcut takes the capture shortcut's flow: typed, Return,
+    // checked by the core.
+    final field = find.byKey(const ValueKey('settings.liveDrawShortcut'));
+    await tester.enterText(field, 'ctrl+alt+d');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(core.settings.liveDrawShortcut, 'ctrl+alt+d');
+    expect(find.textContaining('Now ⌃⌥D, from any app'), findsOneWidget);
+    await tester.enterText(field, 'not a key');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(core.settings.liveDrawShortcut, 'ctrl+alt+d');
+    expect(find.textContaining('Not accepted'), findsWidgets);
+
+    // The session keys follow the show shortcut modifiers.
+    await core.setSettings(const SettingsPatch(showHotkeyMods: 'ctrl+shift'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('⌃⇧C clears them'), findsOneWidget);
+
+    await tester.tap(find.text('Strokes fade away by themselves'));
+    await tester.pumpAndSettle();
+    expect(core.settings.liveFade, isTrue);
+
+    Future<void> pick(String key, String item) async {
+      await tester.tap(find.byKey(ValueKey(key)));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(item).last);
+      await tester.pumpAndSettle();
+    }
+
+    await pick('settings.liveFadeHoldMs', '5 seconds');
+    expect(core.settings.liveFadeHoldMs, 5000);
+    await pick('settings.liveFadeOutMs', '1 second');
+    expect(core.settings.liveFadeOutMs, 1000);
+    await pick('settings.liveLensSize', '360 points across');
+    expect(core.settings.liveLensSize, 360);
+    await pick('settings.liveSpotlightSize', '300 points across');
+    expect(core.settings.liveSpotlightSize, 300);
+
+    await tester.tap(find.byKey(const ValueKey('swatch.#0a84ffff')));
+    await tester.pumpAndSettle();
+    expect(core.settings.liveColor, AnnotColor.blue);
+    expect(find.bySemanticsLabel('Colour 5, #0a84ff'), findsOneWidget);
+
+    await tester.tap(
+      find.descendant(
+        of: find.byKey(const ValueKey('settings.liveWidth')),
+        matching: find.text('10 pt'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(core.settings.liveWidth, 10);
+
+    // The lens slider: dragged to its right end, 4×.
+    final slider = find.descendant(
+      of: find.byKey(const ValueKey('settings.liveLensZoom')),
+      matching: find.byType(Slider),
+    );
+    expect(find.text('2×'), findsOneWidget);
+    await tester.drag(slider, const Offset(600, 0));
+    await tester.pumpAndSettle();
+    expect(core.settings.liveLensZoom, 4);
+    expect(find.text('4×'), findsOneWidget);
+
+    await tester.tap(find.text('Keep drawings in recordings and shows'));
+    await tester.pumpAndSettle();
+    expect(core.settings.liveKeepInRecording, isFalse);
   });
 }

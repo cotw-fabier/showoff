@@ -12,6 +12,19 @@ import '../export/export_controller.dart';
 import '../show/accessibility_row.dart';
 import 'settings_controller.dart';
 
+/// The colours live annotation offers (keys 1–6 while drawing).
+const liveColors = [
+  AnnotColor.red,
+  AnnotColor(0xff, 0x9f, 0x0a),
+  AnnotColor.yellow,
+  AnnotColor(0x30, 0xd1, 0x58),
+  AnnotColor.blue,
+  AnnotColor(0xbf, 0x5a, 0xf2),
+];
+
+/// The line widths live annotation offers, points.
+const liveWidths = [2.0, 4.0, 6.0, 10.0, 16.0];
+
 /// The settings window.
 class SettingsView extends ConsumerStatefulWidget {
   /// Creates the page.
@@ -430,6 +443,168 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     ];
   }
 
+  List<Widget> _live(Settings s) {
+    String secs(int ms) => ms % 1000 == 0
+        ? (ms == 1000 ? '1 second' : '${ms ~/ 1000} seconds')
+        : '${ms / 1000} seconds';
+    final mods = formatAccelerator('${s.showHotkeyMods}+x');
+    final m = mods.substring(0, mods.length - 1);
+    return [
+      _Row(
+        label: 'Draw shortcut',
+        help:
+            'Now ${formatAccelerator(s.liveDrawShortcut)}, from any app, with '
+            'or without a recording: draws over the screen, then again to '
+            'work in your apps with the drawings left on. While drawings '
+            'are on screen, ${m}C clears them, ${m}Q laser, ${m}G spotlight, '
+            '${m}Z zoom lens (the show shortcut keys). Type it as text, for '
+            'example ctrl+alt+a, then press Return.',
+        child: _CommitField(
+          fieldKey: const ValueKey('settings.liveDrawShortcut'),
+          value: s.liveDrawShortcut,
+          onCommit: (text) =>
+              _change(SettingsPatch(liveDrawShortcut: text.trim())),
+        ),
+      ),
+      _Row(
+        label: 'Fading',
+        help: 'F while drawing turns it on and off.',
+        child: _Toggle(
+          label: 'Strokes fade away by themselves',
+          value: s.liveFade,
+          onChanged: (v) => _change(SettingsPatch(liveFade: v)),
+        ),
+      ),
+      _Row(
+        label: 'Fade after',
+        child: PickerBox<int>(
+          key: const ValueKey('settings.liveFadeHoldMs'),
+          selected: s.liveFadeHoldMs,
+          items: [
+            for (final ms in {
+              1000,
+              2500,
+              5000,
+              10000,
+              s.liveFadeHoldMs,
+            }.toList()..sort())
+              (ms, secs(ms)),
+          ],
+          onSelected: (v) => _change(SettingsPatch(liveFadeHoldMs: v)),
+        ),
+      ),
+      _Row(
+        label: 'Fade out over',
+        child: PickerBox<int>(
+          key: const ValueKey('settings.liveFadeOutMs'),
+          selected: s.liveFadeOutMs,
+          items: [
+            for (final ms in {
+              250,
+              500,
+              1000,
+              2000,
+              s.liveFadeOutMs,
+            }.toList()..sort())
+              (ms, secs(ms)),
+          ],
+          onSelected: (v) => _change(SettingsPatch(liveFadeOutMs: v)),
+        ),
+      ),
+      _Row(
+        label: 'Colour',
+        help: 'What drawing starts with; 1–6 change it while drawing.',
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: ColorSwatches(
+            key: const ValueKey('settings.liveColor'),
+            colors: liveColors,
+            selected: s.liveColor,
+            onSelected: (v) => _change(SettingsPatch(liveColor: v)),
+          ),
+        ),
+      ),
+      _Row(
+        label: 'Line width',
+        help: '[ and ] change it while drawing.',
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: Segmented<double>(
+            key: const ValueKey('settings.liveWidth'),
+            selected: s.liveWidth,
+            onSelected: (v) => _change(SettingsPatch(liveWidth: v)),
+            segments: [
+              for (final w in {...liveWidths, s.liveWidth}.toList()..sort())
+                (w, '${w.round()} pt', null),
+            ],
+          ),
+        ),
+      ),
+      _Row(
+        label: 'Zoom lens',
+        child: ValueSlider(
+          key: const ValueKey('settings.liveLensZoom'),
+          value: s.liveLensZoom,
+          min: 1.5,
+          max: 4,
+          divisions: 10,
+          label: (v) =>
+              '${v.toStringAsFixed(2).replaceFirst(RegExp(r'\.?0+$'), '')}×',
+          semantics: (v) => 'magnified ${v.toStringAsFixed(2)} times',
+          onChanged: (v) => _change(SettingsPatch(liveLensZoom: v)),
+        ),
+      ),
+      _Row(
+        label: 'Lens size',
+        child: PickerBox<int>(
+          key: const ValueKey('settings.liveLensSize'),
+          selected: s.liveLensSize,
+          items: [
+            for (final v in {
+              200,
+              280,
+              360,
+              440,
+              s.liveLensSize,
+            }.toList()..sort())
+              (v, '$v points across'),
+          ],
+          onSelected: (v) => _change(SettingsPatch(liveLensSize: v)),
+        ),
+      ),
+      _Row(
+        label: 'Spotlight size',
+        child: PickerBox<int>(
+          key: const ValueKey('settings.liveSpotlightSize'),
+          selected: s.liveSpotlightSize,
+          items: [
+            for (final v in {
+              160,
+              220,
+              300,
+              400,
+              s.liveSpotlightSize,
+            }.toList()..sort())
+              (v, '$v points across'),
+          ],
+          onSelected: (v) => _change(SettingsPatch(liveSpotlightSize: v)),
+        ),
+      ),
+      _Row(
+        label: 'Recordings',
+        help:
+            'While a recording or show runs, strokes, laser trails and the '
+            'spotlight are kept as annotations you can edit or delete later. '
+            'Screen sharing apps see the drawings either way.',
+        child: _Toggle(
+          label: 'Keep drawings in recordings and shows',
+          value: s.liveKeepInRecording,
+          onChanged: (v) => _change(SettingsPatch(liveKeepInRecording: v)),
+        ),
+      ),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
@@ -482,6 +657,8 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
           ..._narration(s),
           const _Section('Live shows'),
           ..._shows(s),
+          const _Section('Drawing on the screen'),
+          ..._live(s),
           const _Section('Export'),
           _Row(
             label: 'Still format',
