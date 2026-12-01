@@ -328,11 +328,8 @@ final class ThumbnailView: NSView {
   override init(frame: NSRect) {
     super.init(frame: frame)
     wantsLayer = true
-    layer?.cornerRadius = 10
+    applyBacking()
     layer?.masksToBounds = true
-    layer?.backgroundColor = NSColor(white: 0.1, alpha: 0.96).cgColor
-    layer?.borderWidth = 1
-    layer?.borderColor = NSColor(white: 1, alpha: 0.25).cgColor
 
     imageView.imageScaling = .scaleProportionallyUpOrDown
     imageView.autoresizingMask = [.width, .height]
@@ -340,57 +337,60 @@ final class ThumbnailView: NSView {
     imageView.unregisterDraggedTypes()
     addSubview(imageView)
 
-    caption.font = .monospacedDigitSystemFont(ofSize: 10, weight: .medium)
-    caption.textColor = .white
+    caption.font = Tok.Typography.micro.nsDigitsFont()
+    caption.textColor = Tok.Colors.floatText.ns
     caption.drawsBackground = true
-    caption.backgroundColor = NSColor(white: 0, alpha: 0.6)
+    caption.backgroundColor = Tok.Colors.floatBg.ns
     addSubview(caption)
 
     play.image = NSImage(systemSymbolName: "play.circle.fill", accessibilityDescription: "Recording")
-    play.symbolConfiguration = .init(pointSize: 34, weight: .regular)
-    play.contentTintColor = NSColor(white: 1, alpha: 0.9)
+    // A badge on the picture (content), not a control icon: larger than 16.
+    play.symbolConfiguration = .init(pointSize: Self.playBadgeSize, weight: .regular)
+    play.contentTintColor = Tok.Colors.floatText.ns
     play.isHidden = true
     addSubview(play)
 
-    note.font = .systemFont(ofSize: 10, weight: .semibold)
-    note.textColor = .white
+    // A failure: Danger, always with words.
+    note.font = Tok.Typography.micro.nsFont(weight: .semibold)
+    note.textColor = Tok.Colors.floatText.ns
     note.drawsBackground = true
-    note.backgroundColor = NSColor(calibratedRed: 0.55, green: 0.12, blue: 0.1, alpha: 0.9)
+    note.backgroundColor = Tok.Colors.dangerLight.ns
     note.maximumNumberOfLines = 2
     note.isHidden = true
     addSubview(note)
 
-    message.font = .systemFont(ofSize: 12, weight: .medium)
-    message.textColor = .white
+    message.font = Tok.Typography.control.nsFont()
+    message.textColor = Tok.Colors.floatText.ns
     message.alignment = .center
     message.maximumNumberOfLines = 3
     message.isHidden = true
     addSubview(message)
 
     actions.wantsLayer = true
-    actions.layer?.backgroundColor = NSColor(white: 0, alpha: 0.55).cgColor
+    actions.layer?.backgroundColor = Tok.Colors.floatBg.with(alpha: 0.75).cgColor
     actions.autoresizingMask = [.width, .height]
     actions.frame = bounds
     actions.isHidden = true
     addSubview(actions)
 
-    hint.font = .systemFont(ofSize: 10, weight: .regular)
-    hint.textColor = NSColor(white: 1, alpha: 0.85)
+    hint.font = Tok.Typography.micro.nsFont()
+    hint.textColor = Tok.Colors.floatText.ns
     hint.alignment = .center
     actions.addSubview(hint)
 
-    let specs: [(String, String, ThumbnailController.Action)] = [
-      ("doc.on.doc", "Copy", .copy), ("square.and.arrow.down", "Save", .save),
-      ("folder", "Reveal in Finder", .reveal), ("trash", "Delete", .delete),
+    let specs: [(String, String, ThumbnailController.Action, String)] = [
+      ("doc.on.doc", "Copy", .copy, "\u{2318}C"), ("square.and.arrow.down", "Save", .save, "\u{2318}S"),
+      ("folder", "Reveal in Finder", .reveal, "\u{2318}R"), ("trash", "Delete", .delete, "\u{2318}\u{232B}"),
     ]
     for (index, spec) in specs.enumerated() {
       let image = NSImage(systemSymbolName: spec.0, accessibilityDescription: spec.1) ?? NSImage()
       let button = ThumbnailButton(image: image, target: self, action: #selector(buttonPressed(_:)))
       button.tag = index
       button.isBordered = false
-      button.contentTintColor = .white
-      button.symbolConfiguration = .init(pointSize: 17, weight: .medium)
-      button.toolTip = spec.1
+      button.contentTintColor = Tok.Colors.floatText.ns
+      button.symbolConfiguration = .init(pointSize: Tok.Floats.icon, weight: .regular)
+      // Name, then shortcut (section 5, Tooltips).
+      button.toolTip = "\(spec.1)  \(spec.3)"
       button.setAccessibilityLabel(spec.1)
       actions.addSubview(button)
     }
@@ -401,6 +401,15 @@ final class ThumbnailView: NSView {
   }
 
   required init?(coder: NSCoder) { fatalError("not used") }
+
+  static let playBadgeSize: CGFloat = 34
+
+  /// The float panel's backing; again on each show, so it follows Increase
+  /// Contrast and Reduce Transparency.
+  private func applyBacking() {
+    guard let layer else { return }
+    MainActor.assumeIsolated { FloatLayerStyle.apply(to: layer) }
+  }
 
   override func layout() {
     super.layout()
@@ -423,6 +432,7 @@ final class ThumbnailView: NSView {
   }
 
   func showCapture(image: NSImage?, caption text: String, video: Bool = false, note noteText: String? = nil) {
+    applyBacking()
     imageView.image = image
     imageView.isHidden = false
     caption.stringValue = " \(text) "
@@ -440,6 +450,7 @@ final class ThumbnailView: NSView {
   }
 
   func showMessage(_ text: String) {
+    applyBacking()
     imageView.image = nil
     imageView.isHidden = true
     caption.isHidden = true

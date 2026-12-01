@@ -122,23 +122,23 @@ struct RecoveredView: View {
   @ObservedObject var model: RecoveredModel
 
   var body: some View {
-    HStack(alignment: .top, spacing: 12) {
+    HStack(alignment: .top, spacing: Tok.Spacing.md) {
       ZStack {
-        RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.08))
+        RoundedRectangle(cornerRadius: Tok.Radius.xs).fill(Tok.Colors.floatFill.color)
         if let image = model.image {
           Image(nsImage: image).resizable().aspectRatio(contentMode: .fit)
         } else {
-          Image(systemName: "film").font(.system(size: 22)).foregroundColor(.white.opacity(0.5))
+          Image(systemName: "film").font(.system(size: Tok.Floats.icon)).foregroundColor(Tok.Colors.floatSecondary.color)
         }
       }
       .frame(width: 112, height: 70)
-      .clipShape(RoundedRectangle(cornerRadius: 6))
-      VStack(alignment: .leading, spacing: 4) {
+      .clipShape(RoundedRectangle(cornerRadius: Tok.Radius.xs))
+      VStack(alignment: .leading, spacing: Tok.Spacing.xs) {
         HStack {
-          Text("Recording recovered").font(.system(size: 13, weight: .semibold))
-          Spacer(minLength: 4)
+          Text("Recording recovered").font(Tok.Typography.control.font(weight: .semibold))
+          Spacer(minLength: Tok.Spacing.xs)
           if model.more > 0 {
-            Text("+\(model.more) more").font(.system(size: 10, weight: .medium)).foregroundColor(.white.opacity(0.6))
+            Text("+\(model.more) more").font(Tok.Typography.micro.font()).foregroundColor(Tok.Colors.floatSecondary.color)
           }
         }
         Text(
@@ -146,13 +146,13 @@ struct RecoveredView: View {
             ? "ShowOff quit before a recording was saved, and nothing in it could be played back. It is kept in the library."
             : "ShowOff quit before this recording finished. It was saved up to the last moment."
         )
-        .font(.system(size: 11)).foregroundColor(.white.opacity(0.75))
+        .font(Tok.Typography.caption.font()).foregroundColor(Tok.Colors.floatSecondary.color)
         .fixedSize(horizontal: false, vertical: true)
         Text(model.detail)
-          .font(.system(size: 10).monospacedDigit()).foregroundColor(.white.opacity(0.55))
+          .font(Tok.Typography.micro.digitsFont(weight: .regular)).foregroundColor(Tok.Colors.floatSecondary.color)
           .lineLimit(1)
         Spacer(minLength: 0)
-        HStack(spacing: 8) {
+        HStack(spacing: Tok.Spacing.sm) {
           Spacer()
           Button("Dismiss", action: model.dismiss)
           Button(model.empty ? "OK" : "Open", action: model.empty ? model.dismiss : model.open)
@@ -161,14 +161,9 @@ struct RecoveredView: View {
         .controlSize(.small)
       }
     }
-    .padding(12)
+    .padding(Tok.Spacing.md)
     .frame(width: 340, height: 118, alignment: .topLeading)
-    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(white: 0.1, opacity: 0.96)))
-    .overlay(
-      RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.white.opacity(0.22), lineWidth: 1)
-    )
-    .foregroundColor(.white)
-    .environment(\.colorScheme, .dark)
+    .modifier(FloatPanelBacking())
   }
 }
 

@@ -25,7 +25,7 @@ struct ShowHUDScene: Equatable, Identifiable {
 }
 
 @MainActor
-final class ShowHUDModel: ObservableObject {
+final class ShowHUDModel: ObservableObject, FloatTipModel {
   /// "countdown" | "live" | "paused" | "stopping"
   @Published var phase = "live"
   @Published var elapsedText = "0:00"
@@ -53,6 +53,8 @@ final class ShowHUDModel: ObservableObject {
   /// Live annotation runs (wave 20261201065826): the "Drawing" chip.
   @Published var drawing = false
   var actions = ShowHUDActions()
+  var tips: [FloatTip] = []
+  let hover = FloatHover()
 }
 
 struct ShowHUDView: View {
@@ -61,108 +63,109 @@ struct ShowHUDView: View {
   @ObservedObject var model: ShowHUDModel
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 7) {
-      HStack(spacing: 8) {
+    VStack(alignment: .leading, spacing: Tok.Spacing.xs) {
+      HStack(spacing: 0) {
         time
-        Spacer(minLength: 4)
-        if model.drawing { DrawingChip() }
+        Spacer(minLength: Tok.Spacing.xs)
+        if model.drawing { DrawingChip().padding(.trailing, Tok.Spacing.sm) }
         if model.phase != "countdown" && model.phase != "stopping" {
           Text("Scene \(model.currentIndex + 1)/\(max(model.sceneCount, model.scenes.count))  \(model.sceneElapsedText)")
-            .font(.system(size: 11, weight: .medium).monospacedDigit())
-            .foregroundColor(.white.opacity(0.7))
+            .font(Tok.Typography.caption.digitsFont(weight: .medium))
+            .foregroundColor(Tok.Colors.floatSecondary.color)
             .fixedSize()
         }
-        separator
-        HUDButton(
+        FloatSeparator()
+        FloatToolButton(
           symbol: model.phase == "paused" ? "play.fill" : "pause.fill",
-          help: model.phase == "paused" ? "Resume (P)" : "Pause (P)", action: model.actions.togglePause
+          tip: FloatTipText(model.phase == "paused" ? "Resume" : "Pause", keys: ["P"]), action: model.actions.togglePause
         )
         .disabled(model.phase != "live" && model.phase != "paused")
-        HUDButton(
-          symbol: "stop.fill", help: model.phase == "countdown" ? "Cancel the show" : "Stop and edit (S)", tint: .red,
-          action: model.actions.stop
+        FloatToolButton(
+          symbol: "stop.fill",
+          tip: model.phase == "countdown" ? FloatTipText("Cancel the show") : FloatTipText("Stop and edit", keys: ["S"]),
+          tint: Tok.Colors.recordingRed.color, action: model.actions.stop
         )
         .disabled(model.phase == "stopping")
-        HUDButton(symbol: "flag.fill", help: "Add a marker (M)", action: model.actions.marker)
+        FloatToolButton(symbol: "flag.fill", tip: FloatTipText("Add a marker", keys: ["M"]), action: model.actions.marker)
           .disabled(model.phase != "live" && model.phase != "paused")
-        separator
+        FloatSeparator()
         meter
         dropped
+          .padding(.leading, Tok.Spacing.sm)
+          .padding(.trailing, Tok.Spacing.xs)
       }
-      scenesRow
-      if !model.hotkeysFailed.isEmpty {
-        Text(
-          "Taken by another app: \(model.hotkeysFailed.joined(separator: ", ")). Use the stage keys or \(model.shortcutLabel) then a key."
-        )
-        .font(.system(size: 11, weight: .medium))
-        .foregroundColor(.orange)
-        .lineLimit(1)
-        .truncationMode(.tail)
-      }
-      if !model.lost.isEmpty {
-        Text("Stopped recording: \(model.lost.joined(separator: ", ")). The other sources go on.")
-          .font(.system(size: 11, weight: .medium))
-          .foregroundColor(Color(red: 1, green: 0.55, blue: 0.5))
+      Group {
+        scenesRow
+        if !model.hotkeysFailed.isEmpty {
+          Label(
+            "Taken by another app: \(model.hotkeysFailed.joined(separator: ", ")). Use the stage keys or \(model.shortcutLabel) then a key.",
+            systemImage: "exclamationmark.triangle"
+          )
+          .font(Tok.Typography.caption.font(weight: .medium))
+          .foregroundColor(Tok.Colors.dangerDark.color)
           .lineLimit(1)
           .truncationMode(.tail)
+        }
+        if !model.lost.isEmpty {
+          Label("Stopped recording: \(model.lost.joined(separator: ", ")). The other sources go on.", systemImage: "exclamationmark.triangle")
+            .font(Tok.Typography.caption.font(weight: .medium))
+            .foregroundColor(Tok.Colors.dangerDark.color)
+            .lineLimit(1)
+            .truncationMode(.tail)
+        }
+        hintLine
       }
-      hintLine
+      .padding(.horizontal, Tok.Spacing.xs)
     }
-    .padding(.horizontal, 14)
-    .padding(.vertical, 9)
+    .floatPanel(ring: model.keyMode)
     .frame(width: Self.width)
-    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color(white: 0.09, opacity: 0.95)))
-    .overlay(
-      RoundedRectangle(cornerRadius: 14, style: .continuous)
-        .strokeBorder(model.keyMode ? Color.yellow : Color.white.opacity(0.18), lineWidth: model.keyMode ? 2 : 1)
-    )
-    .environment(\.colorScheme, .dark)
-  }
-
-  private var separator: some View {
-    Rectangle().fill(Color.white.opacity(0.15)).frame(width: 1, height: 22)
+    .floatTipSpace(model)
   }
 
   @ViewBuilder private var time: some View {
-    HStack(spacing: 8) {
-      Circle().fill(model.phase == "live" ? Color.red : Color.gray).frame(width: 10, height: 10)
+    HStack(spacing: Tok.Spacing.sm) {
+      RecordingDot(on: model.phase == "live")
       switch model.phase {
       case "countdown":
-        Text("Live in \(model.countdown)").font(.system(size: 15, weight: .semibold).monospacedDigit())
+        Text("Live in \(model.countdown)").font(Tok.Typography.title.digitsFont())
       case "stopping":
-        Text("Building the edit\u{2026}").font(.system(size: 15, weight: .semibold))
+        Text("Building the edit\u{2026}").font(Tok.Typography.title.font())
       default:
-        Text(model.elapsedText).font(.system(size: 17, weight: .semibold, design: .monospaced))
+        Text(model.elapsedText)
+          .font(Tok.Typography.hudTimecode.font())
+          .foregroundColor(model.phase == "live" ? Tok.Colors.recordingRed.color : Tok.Colors.floatText.color)
         Text(model.phase == "paused" ? "PAUSED" : "LIVE")
-          .font(.system(size: 10, weight: .heavy))
-          .foregroundColor(model.phase == "paused" ? .orange : .red)
+          .font(Tok.Typography.micro.font(weight: .semibold))
+          .foregroundColor(model.phase == "paused" ? Tok.Colors.floatSecondary.color : Tok.Colors.recordingRed.color)
       }
     }
-    .foregroundColor(.white)
+    .foregroundColor(Tok.Colors.floatText.color)
+    .padding(.leading, Tok.Spacing.xs)
     .fixedSize()
   }
 
   private var meter: some View {
-    HStack(spacing: 4) {
-      Image(systemName: model.level == nil ? "mic.slash" : "mic").font(.system(size: 9)).frame(width: 12)
+    HStack(spacing: Tok.Spacing.xs) {
+      Image(systemName: model.level == nil ? "mic.slash" : "mic").font(.system(size: Tok.Typography.micro.size)).frame(width: 12)
       LevelMeter(level: model.level ?? 0, enabled: model.level != nil)
     }
-    .foregroundColor(.white.opacity(0.7))
-    .help(model.level == nil ? "No microphone in this show" : "Microphone level")
+    .foregroundColor(Tok.Colors.floatSecondary.color)
+    .padding(.leading, Tok.Spacing.xs)
+    .floatTip(model.level == nil ? "No microphone in this show" : "Microphone level")
   }
 
   private var dropped: some View {
     Text(model.dropped == 0 ? "0 dropped" : "\(model.dropped) dropped")
-      .font(.system(size: 11, weight: model.dropped == 0 ? .regular : .bold).monospacedDigit())
-      .foregroundColor(model.dropped == 0 ? .white.opacity(0.45) : .orange)
+      .font(Tok.Typography.caption.digitsFont(weight: model.dropped == 0 ? .regular : .semibold))
+      .foregroundColor(model.dropped == 0 ? Tok.Colors.floatSecondary.color : Tok.Colors.dangerDark.color)
       .fixedSize()
-      .help("Frames dropped across the live sources")
+      .floatTip("Frames dropped across the live sources")
   }
 
   private var scenesRow: some View {
     ScrollViewReader { proxy in
       ScrollView(.horizontal, showsIndicators: false) {
-        HStack(spacing: 6) {
+        HStack(spacing: Tok.Floats.separatorGap) {
           ForEach(model.scenes) { scene in
             chip(scene).id(scene.id)
           }
@@ -176,25 +179,32 @@ struct ShowHUDView: View {
   }
 
   private func chip(_ scene: ShowHUDScene) -> some View {
+    // The scene on screen is what the audience sees: Recording Red.
     let lit = scene.id == model.current
     return Button(action: { model.actions.switchTo(scene.id) }) {
-      HStack(spacing: 5) {
+      HStack(spacing: Tok.Spacing.xs) {
         Text(scene.key.map { "\($0)" } ?? "\u{00B7}")
-          .font(.system(size: 11, weight: .bold, design: .monospaced))
-          .foregroundColor(lit ? .black : .white)
+          .font(Tok.Typography.caption.font(weight: .semibold).monospacedDigit())
+          .foregroundColor(lit ? Tok.Colors.textLight.color : Tok.Colors.floatText.color)
           .frame(width: 16, height: 16)
-          .background(RoundedRectangle(cornerRadius: 4).fill(lit ? Color.white : Color.white.opacity(0.15)))
-        Image(systemName: Self.symbol(scene.kind)).font(.system(size: 10))
-        Text(scene.label).font(.system(size: 11, weight: lit ? .semibold : .regular)).lineLimit(1)
+          .background(
+            RoundedRectangle(cornerRadius: Tok.Radius.xs, style: .continuous)
+              .fill(lit ? Tok.Colors.floatText.color : Tok.Colors.floatHover.color))
+        Image(systemName: Self.symbol(scene.kind)).font(.system(size: Tok.Typography.micro.size))
+        Text(scene.label).font(Tok.Typography.caption.font(weight: lit ? .semibold : .regular)).lineLimit(1)
       }
-      .foregroundColor(.white)
-      .padding(.horizontal, 6)
+      .foregroundColor(Tok.Colors.floatText.color)
+      .padding(.horizontal, Tok.Floats.separatorGap)
       .padding(.vertical, 3)
-      .background(RoundedRectangle(cornerRadius: 6).fill(lit ? Color.red.opacity(0.85) : Color.white.opacity(0.07)))
+      .background(
+        RoundedRectangle(cornerRadius: Tok.Radius.sm, style: .continuous)
+          .fill(lit ? Tok.Colors.recordingRed.color.opacity(0.85) : Tok.Colors.floatFill.color))
       .frame(maxWidth: 180)
     }
     .buttonStyle(.plain)
-    .help(scene.key.map { "Switch to \(scene.label) (\(model.modsLabel)\($0))" } ?? "Switch to \(scene.label)")
+    .floatTip(
+      scene.key.map { FloatTipText("Switch to \(scene.label)", keys: ["\(model.modsLabel)\($0)"]) }
+        ?? FloatTipText("Switch to \(scene.label)"))
   }
 
   static func symbol(_ kind: String) -> String {
@@ -211,44 +221,34 @@ struct ShowHUDView: View {
   @ViewBuilder private var hintLine: some View {
     if let message = model.message {
       Text(message)
-        .font(.system(size: 11, weight: .medium))
-        .foregroundColor(model.messageIsError ? Color(red: 1, green: 0.55, blue: 0.5) : .white)
+        .font(Tok.Typography.caption.font(weight: .medium))
+        .foregroundColor(model.messageIsError ? Tok.Colors.dangerDark.color : Tok.Colors.floatText.color)
         .lineLimit(1)
         .truncationMode(.tail)
         .frame(maxWidth: .infinity)
     } else if model.keyMode {
-      keyHints(
-        [
+      KeyHints(
+        keys: [
           ("1\u{2013}9", "scene"), ("\u{2192} \u{2190}", "next / previous"), ("P", "pause"), ("S", "stop"),
           ("M", "marker"), ("Esc", "close"),
-        ], prefix: "Keys: ", colour: .yellow)
+        ], prefix: "Keys:", emphasis: true
+      )
+      .frame(maxWidth: .infinity)
     } else if model.next != nil || model.notes != nil {
       Text([model.next.map { "Next: \($0)" }, model.notes].compactMap { $0 }.joined(separator: "   \u{2014}   "))
-        .font(.system(size: 11))
-        .foregroundColor(.white.opacity(0.75))
+        .font(Tok.Typography.caption.font())
+        .foregroundColor(Tok.Colors.floatSecondary.color)
         .lineLimit(2)
         .frame(maxWidth: .infinity, alignment: .leading)
     } else {
       let mods = model.modsLabel
-      keyHints(
-        [
+      KeyHints(
+        keys: [
           ("\(mods)1\u{2013}9", "scene"), ("\(mods)\u{2192} \u{2190}", "next / previous"), ("\(mods)P", "pause"),
           ("\(mods)S", "stop"), ("\(model.shortcutLabel)", "key mode"),
-        ], prefix: "", colour: Color.white.opacity(0.45))
+        ]
+      )
+      .frame(maxWidth: .infinity)
     }
-  }
-
-  private func keyHints(_ keys: [(String, String)], prefix: String, colour: Color) -> some View {
-    var text = AttributedString(prefix)
-    text.font = .system(size: 11)
-    for (key, label) in keys {
-      var k = AttributedString("  \(key)")
-      k.font = .system(size: 11, weight: .bold, design: .monospaced)
-      var l = AttributedString(" \(label)")
-      l.font = .system(size: 11)
-      text += k + l
-    }
-    text.foregroundColor = colour
-    return Text(text).lineLimit(1).frame(maxWidth: .infinity)
   }
 }

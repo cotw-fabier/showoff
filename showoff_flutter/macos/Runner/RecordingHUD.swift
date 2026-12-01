@@ -23,7 +23,7 @@ struct HUDActions {
 }
 
 @MainActor
-final class HUDModel: ObservableObject {
+final class HUDModel: ObservableObject, FloatTipModel {
   /// "countdown" | "recording" | "paused" | "stopping"
   @Published var phase = "recording"
   @Published var elapsedText = "0:00"
@@ -50,6 +50,8 @@ final class HUDModel: ObservableObject {
   /// Live annotation runs (wave 20261201065826): the "Drawing" chip.
   @Published var drawing = false
   var actions = HUDActions()
+  var tips: [FloatTip] = []
+  let hover = FloatHover()
 }
 
 struct HUDView: View {
@@ -58,85 +60,80 @@ struct HUDView: View {
   @ObservedObject var model: HUDModel
 
   var body: some View {
-    VStack(spacing: 7) {
-      HStack(spacing: 8) {
+    VStack(spacing: Tok.Spacing.xs) {
+      HStack(spacing: 0) {
         time
-        Spacer(minLength: 4)
+        Spacer(minLength: Tok.Spacing.xs)
         if model.drawing { DrawingChip() }
-        separator
-        HUDButton(
+        FloatSeparator()
+        FloatToolButton(
           symbol: model.phase == "paused" ? "play.fill" : "pause.fill",
-          help: model.phase == "paused" ? "Resume (P)" : "Pause (P)", action: model.actions.togglePause
+          tip: FloatTipText(model.phase == "paused" ? "Resume" : "Pause", keys: ["P"]), action: model.actions.togglePause
         )
         .disabled(model.phase != "recording" && model.phase != "paused")
-        HUDButton(symbol: "stop.fill", help: "Stop and save (S)", tint: .red, action: model.actions.stop)
-          .disabled(model.phase == "stopping")
-        separator
-        HUDButton(
-          symbol: "flag.fill", help: "Add a marker (M)", badge: model.markerCount > 0 ? "\(model.markerCount)" : nil,
-          action: model.actions.marker
-        )
-        .disabled(model.phase != "recording" && model.phase != "paused")
-        HUDButton(symbol: "arrow.counterclockwise", help: "Restart (R)", action: model.actions.restart)
-          .disabled(model.phase == "stopping")
-        HUDButton(
-          symbol: model.discardArmed ? "trash.fill" : "trash",
-          help: model.discardArmed ? "Click again to discard" : "Discard (press twice)",
-          tint: model.discardArmed ? .red : nil, highlighted: model.discardArmed, action: model.actions.discard
+        FloatToolButton(
+          symbol: "stop.fill", tip: FloatTipText("Stop and save", keys: ["S"]), tint: Tok.Colors.recordingRed.color,
+          action: model.actions.stop
         )
         .disabled(model.phase == "stopping")
-        separator
+        FloatSeparator()
+        FloatToolButton(
+          symbol: "flag.fill", tip: FloatTipText("Add a marker", keys: ["M"]),
+          badge: model.markerCount > 0 ? "\(model.markerCount)" : nil, action: model.actions.marker
+        )
+        .disabled(model.phase != "recording" && model.phase != "paused")
+        FloatToolButton(symbol: "arrow.counterclockwise", tip: FloatTipText("Restart", keys: ["R"]), action: model.actions.restart)
+          .disabled(model.phase == "stopping")
+        FloatToolButton(
+          symbol: model.discardArmed ? "trash.fill" : "trash",
+          tip: model.discardArmed ? FloatTipText("Click again to discard") : FloatTipText("Discard (press twice)", keys: ["\u{232B}"]),
+          tint: model.discardArmed ? Tok.Colors.dangerDark.color : nil,
+          fill: model.discardArmed ? Tok.Colors.dangerDark.color.opacity(0.25) : nil, action: model.actions.discard
+        )
+        .disabled(model.phase == "stopping")
+        FloatSeparator()
         mic
         meters
+          .padding(.leading, Tok.Spacing.sm)
+          .padding(.trailing, Tok.Spacing.xs)
       }
       hintLine
+        .padding(.horizontal, Tok.Spacing.xs)
     }
-    .padding(.horizontal, 14)
-    .padding(.vertical, 9)
+    .floatPanel(ring: model.keyMode)
     .frame(width: Self.width)
-    .background(
-      RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color(white: 0.09, opacity: 0.95))
-    )
-    .overlay(
-      RoundedRectangle(cornerRadius: 14, style: .continuous)
-        .strokeBorder(model.keyMode ? Color.yellow : Color.white.opacity(0.18), lineWidth: model.keyMode ? 2 : 1)
-    )
-    .environment(\.colorScheme, .dark)
-  }
-
-  private var separator: some View {
-    Rectangle().fill(Color.white.opacity(0.15)).frame(width: 1, height: 22)
+    .floatTipSpace(model)
   }
 
   @ViewBuilder private var time: some View {
-    HStack(spacing: 8) {
-      Circle()
-        .fill(model.phase == "recording" ? Color.red : Color.gray)
-        .frame(width: 10, height: 10)
+    HStack(spacing: Tok.Spacing.sm) {
+      RecordingDot(on: model.phase == "recording")
       switch model.phase {
       case "countdown":
         Text("Starting in \(model.countdown)")
-          .font(.system(size: 15, weight: .semibold).monospacedDigit())
+          .font(Tok.Typography.title.digitsFont())
       case "stopping":
-        Text("Saving\u{2026}").font(.system(size: 15, weight: .semibold))
+        Text("Saving\u{2026}").font(Tok.Typography.title.font())
       default:
         Text(model.elapsedText)
-          .font(.system(size: 17, weight: .semibold, design: .monospaced))
+          .font(Tok.Typography.hudTimecode.font())
+          .foregroundColor(model.phase == "recording" ? Tok.Colors.recordingRed.color : Tok.Colors.floatText.color)
         if model.phase == "paused" {
-          Text("PAUSED").font(.system(size: 10, weight: .heavy)).foregroundColor(.orange)
+          Text("PAUSED").font(Tok.Typography.micro.font(weight: .semibold)).foregroundColor(Tok.Colors.floatSecondary.color)
         }
       }
     }
-    .foregroundColor(.white)
+    .foregroundColor(Tok.Colors.floatText.color)
+    .padding(.leading, Tok.Spacing.xs)
     .fixedSize()
   }
 
   private var mic: some View {
     HStack(spacing: 0) {
-      HUDButton(
+      FloatToolButton(
         symbol: model.micEnabled ? "mic.fill" : "mic.slash",
-        help: model.micEnabled ? "Turn the microphone off (A)" : "Turn the microphone on (A)",
-        tint: model.micEnabled ? nil : .gray, action: model.actions.toggleMic)
+        tip: FloatTipText(model.micEnabled ? "Turn the microphone off" : "Turn the microphone on", keys: ["A"]),
+        tint: model.micEnabled ? nil : Tok.Colors.floatSecondary.color, action: model.actions.toggleMic)
       Menu {
         Button(check(model.micDevice == nil) + "System default") { model.actions.chooseMic(nil) }
         if !model.devices.isEmpty { Divider() }
@@ -144,37 +141,37 @@ struct HUDView: View {
           Button(check(model.micDevice == device.id) + device.name) { model.actions.chooseMic(device.id) }
         }
       } label: {
-        Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold))
+        Image(systemName: "chevron.down").font(.system(size: Tok.Typography.micro.size, weight: .semibold))
       }
       .menuStyle(.borderlessButton)
       .menuIndicator(.hidden)
       .fixedSize()
-      .help(model.micDeviceName.map { "Microphone: \($0)" } ?? "Choose the microphone")
+      .floatTip(model.micDeviceName.map { "Microphone: \($0)" } ?? "Choose the microphone")
     }
   }
 
   private func check(_ on: Bool) -> String { on ? "\u{2713} " : "    " }
 
   private var meters: some View {
-    VStack(alignment: .leading, spacing: 5) {
-      HStack(spacing: 4) {
-        Image(systemName: "mic").font(.system(size: 8)).frame(width: 10)
+    VStack(alignment: .leading, spacing: Tok.Spacing.xs) {
+      HStack(spacing: Tok.Spacing.xs) {
+        Image(systemName: "mic").font(.system(size: Tok.Typography.micro.size)).frame(width: 12)
         LevelMeter(level: model.micLevel, enabled: model.micEnabled)
       }
-      HStack(spacing: 4) {
-        Image(systemName: "speaker.wave.2").font(.system(size: 8)).frame(width: 10)
+      HStack(spacing: Tok.Spacing.xs) {
+        Image(systemName: "speaker.wave.2").font(.system(size: Tok.Typography.micro.size)).frame(width: 12)
         LevelMeter(level: model.systemLevel, enabled: model.systemAudio)
       }
     }
-    .foregroundColor(.white.opacity(0.7))
-    .help("Microphone and system audio levels")
+    .foregroundColor(Tok.Colors.floatSecondary.color)
+    .floatTip("Microphone and system audio levels")
   }
 
   @ViewBuilder private var hintLine: some View {
     if let message = model.message {
       Text(message)
-        .font(.system(size: 11, weight: .medium))
-        .foregroundColor(model.messageIsError ? Color(red: 1, green: 0.55, blue: 0.5) : .white)
+        .font(Tok.Typography.caption.font(weight: .medium))
+        .foregroundColor(model.messageIsError ? Tok.Colors.dangerDark.color : Tok.Colors.floatText.color)
         .lineLimit(1)
         .truncationMode(.tail)
         .frame(maxWidth: .infinity)
@@ -188,18 +185,20 @@ struct HUDView: View {
       ("S", "stop"), ("P", "pause"), ("M", "marker"), ("R", "restart"), ("\u{232B}\u{232B}", "discard"), ("A", "mic"),
       ("Esc", "close"),
     ]
-    let colour = model.keyMode ? Color.yellow : Color.white.opacity(0.45)
-    var text = AttributedString(model.keyMode ? "Keys: " : "\(model.shortcutLabel) then: ")
-    text.font = .system(size: 11)
-    for (key, label) in keys {
-      var k = AttributedString("  \(key)")
-      k.font = .system(size: 11, weight: .bold, design: .monospaced)
-      var l = AttributedString(" \(label)")
-      l.font = .system(size: 11)
-      text += k + l
-    }
-    text.foregroundColor = colour
-    return Text(text).lineLimit(1).frame(maxWidth: .infinity)
+    return KeyHints(keys: keys, prefix: model.keyMode ? "Keys:" : "\(model.shortcutLabel) then:", emphasis: model.keyMode)
+      .frame(maxWidth: .infinity)
+  }
+}
+
+/// The Recording Red dot (section 5, "Recording state"): still. It never
+/// pulses, so Reduce Motion has nothing to stop. Grey while not recording.
+struct RecordingDot: View {
+  let on: Bool
+
+  var body: some View {
+    Circle()
+      .fill(on ? Tok.Colors.recordingRed.color : Tok.Colors.floatSecondary.color)
+      .frame(width: 10, height: 10)
   }
 }
 
@@ -207,51 +206,16 @@ struct HUDView: View {
 /// recording or show (wave 20261201065826, decision 12).
 struct DrawingChip: View {
   var body: some View {
-    HStack(spacing: 4) {
-      Image(systemName: "pencil.tip").font(.system(size: 10, weight: .semibold))
-      Text("Drawing").font(.system(size: 10, weight: .semibold))
+    HStack(spacing: Tok.Spacing.xs) {
+      Image(systemName: "pencil.tip").font(.system(size: Tok.Typography.micro.size, weight: .semibold))
+      Text("Drawing").font(Tok.Typography.micro.font(weight: .semibold))
     }
-    .foregroundColor(.black)
-    .padding(.horizontal, 6)
+    .foregroundColor(Tok.Colors.floatText.color)
+    .padding(.horizontal, Tok.Floats.keycapPaddingH + 2)
     .padding(.vertical, 2)
-    .background(Capsule().fill(Color.yellow.opacity(0.9)))
+    .background(RoundedRectangle(cornerRadius: Tok.Radius.xs, style: .continuous).fill(Tok.Colors.floatHover.color))
     .fixedSize()
-    .help("Live annotation is on; strokes are kept as annotations")
-  }
-}
-
-struct HUDButton: View {
-  let symbol: String
-  let help: String
-  var badge: String?
-  var tint: Color?
-  var highlighted = false
-  let action: () -> Void
-  @Environment(\.isEnabled) private var enabled
-
-  var body: some View {
-    Button(action: action) {
-      ZStack(alignment: .topTrailing) {
-        Image(systemName: symbol)
-          .font(.system(size: 14, weight: .semibold))
-          .foregroundColor(tint ?? .white)
-          .frame(width: 30, height: 26)
-          .background(
-            RoundedRectangle(cornerRadius: 6).fill(highlighted ? Color.red.opacity(0.25) : Color.white.opacity(0.08)))
-        if let badge {
-          Text(badge)
-            .font(.system(size: 8, weight: .bold))
-            .foregroundColor(.black)
-            .padding(.horizontal, 3)
-            .background(Capsule().fill(Color.white))
-            .offset(x: 3, y: -3)
-        }
-      }
-      .opacity(enabled ? 1 : 0.35)
-    }
-    .buttonStyle(.plain)
-    .help(help)
-    .accessibilityLabel(help)
+    .floatTip("Live annotation is on; strokes are kept as annotations")
   }
 }
 
@@ -262,10 +226,10 @@ struct LevelMeter: View {
   var body: some View {
     GeometryReader { geometry in
       ZStack(alignment: .leading) {
-        Capsule().fill(Color.white.opacity(0.14))
+        Capsule().fill(Tok.Colors.floatBorder.color)
         if enabled {
           Capsule()
-            .fill(level > 0.92 ? Color.red : level > 0.75 ? Color.yellow : Color.green)
+            .fill(level > 0.92 ? Tok.Colors.dangerDark.color : Tok.Colors.okDark.color)
             .frame(width: max(geometry.size.width * min(max(level, 0), 1), 2))
         }
       }
@@ -349,7 +313,8 @@ final class RegionFrame {
     // A 2 pt line centred 2 pt outside the region's edge, never on it.
     border.path = CGPath(
       rect: CGRect(origin: .zero, size: outer.size).insetBy(dx: Self.outset - 2, dy: Self.outset - 2), transform: nil)
-    border.strokeColor = (paused ? NSColor.systemOrange : NSColor.systemRed).cgColor
+    // Recording Red while recording (Red Means Live); grey while paused.
+    border.strokeColor = (paused ? Tok.Colors.secondaryDark : Tok.Colors.recordingRed).cgColor
     CATransaction.commit()
     if !panel.isVisible { panel.orderFrontRegardless() }
   }

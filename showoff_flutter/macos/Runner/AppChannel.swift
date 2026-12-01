@@ -34,6 +34,14 @@ import FlutterMacOS
 /// - `requestAccessibility` -> "granted" | "not_granted": an explanation,
 ///   then macOS's prompt leading to System Settings. Only on a user action
 ///   (the planner's or settings' "Raise the exact window" row).
+///
+/// The appearance contract (wave 20261201183521; `FloatKit.swift`):
+/// - `appearance` -> `{accent_light, accent_dark: "#RRGGBB", reduce_motion,
+///   reduce_transparency, increase_contrast: bool}`: `controlAccentColor`
+///   resolved in aqua and dark aqua, in sRGB, and the accessibility display
+///   options.
+/// - Swift -> Dart `appearanceChanged` with the same map, on every engine's
+///   channel, whenever the system colours or those options change.
 @MainActor
 final class AppChannel: NSObject, NSDraggingSource {
   private let channel: FlutterMethodChannel
@@ -51,6 +59,11 @@ final class AppChannel: NSObject, NSDraggingSource {
         guard let self else { return result(FlutterMethodNotImplemented) }
         self.handle(call, result)
       }
+    }
+    // One listener per channel, so each engine that has one hears it. The
+    // channel lives as long as its engine; a dead one's listener is a no-op.
+    FloatAppearance.shared.addListener { [weak self] map in
+      self?.channel.invokeMethod("appearanceChanged", arguments: map)
     }
   }
 
@@ -77,6 +90,8 @@ final class AppChannel: NSObject, NSDraggingSource {
   private func handle(_ call: FlutterMethodCall, _ result: @escaping FlutterResult) {
     let arguments = call.arguments as? [String: Any] ?? [:]
     switch call.method {
+    case "appearance":
+      result(FloatAppearance.shared.map)
     case "setDockIconVisible":
       let visible = call.arguments as? Bool ?? false
       NSApp.setActivationPolicy(visible ? .regular : .accessory)

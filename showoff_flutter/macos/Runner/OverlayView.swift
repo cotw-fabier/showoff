@@ -25,14 +25,28 @@ struct OverlayViewState: Equatable {
   var hint: String = ""
 }
 
-/// A rounded dark label.
+/// Marks drawn straight onto the frozen screen to measure it: the dim, the
+/// crosshair, the loupe's grid. They are part of the picture being aimed at,
+/// not chrome, so they are not float tokens (wave 20261201183521).
+enum OverlayInk {
+  static let dim = CGColor(gray: 0, alpha: 0.32)
+  static let crosshair = CGColor(gray: 1, alpha: 0.85)
+  static let selection = CGColor(gray: 1, alpha: 1)
+  static let grid = CGColor(gray: 1, alpha: 0.16)
+  /// The latency bench's corner patch (`OverlayBench`), never shown to users.
+  static let benchPatch = CGColor(red: 1, green: 0, blue: 1, alpha: 1)
+}
+
+/// A label on the float backing (the No Bare Pixels Rule): the tooltip's
+/// shape by default, the float panel's for the legend.
 final class PillLabel: CALayer {
   private let text = CATextLayer()
+  private var inset = CGSize(width: Tok.Floats.tooltipPaddingH, height: Tok.Floats.tooltipPaddingV)
+  private var radius = Tok.Floats.tooltipRadius
 
   init(scale: CGFloat) {
     super.init()
-    backgroundColor = NSColor.black.withAlphaComponent(0.78).cgColor
-    cornerRadius = 5
+    MainActor.assumeIsolated { FloatLayerStyle.apply(to: self, radius: radius) }
     text.contentsScale = scale
     text.isWrapped = true
     text.alignmentMode = .center
@@ -43,20 +57,30 @@ final class PillLabel: CALayer {
   override init(layer: Any) { super.init(layer: layer) }
   required init?(coder: NSCoder) { fatalError("not used") }
 
-  static let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+  /// Control with tabular digits: pixel sizes and coordinates do not jitter.
+  static let font = Tok.Typography.control.nsDigitsFont()
+
+  /// The float panel's shape (the legend) instead of the tooltip's.
+  func usePanelShape() {
+    radius = Tok.Floats.radius
+    inset = CGSize(width: Tok.Spacing.md, height: Tok.Floats.padding)
+  }
 
   func set(_ plain: String) {
-    set(NSAttributedString(string: plain, attributes: [.font: Self.font, .foregroundColor: NSColor.white]))
+    set(NSAttributedString(string: plain, attributes: [.font: Self.font, .foregroundColor: Tok.Colors.floatText.ns]))
   }
 
   /// Sets the text and resizes to fit. Position it afterwards.
   func set(_ string: NSAttributedString) {
+    // The backing follows Increase Contrast and Reduce Transparency.
+    MainActor.assumeIsolated { FloatLayerStyle.apply(to: self, radius: radius) }
     text.string = string
     let size = string.boundingRect(
       with: CGSize(width: 2000, height: 400), options: [.usesLineFragmentOrigin, .usesFontLeading]
     ).size
-    bounds = CGRect(x: 0, y: 0, width: ceil(size.width) + 18, height: ceil(size.height) + 10)
-    text.frame = bounds.insetBy(dx: 9, dy: 5)
+    bounds = CGRect(
+      x: 0, y: 0, width: ceil(size.width) + inset.width * 2, height: ceil(size.height) + inset.height * 2)
+    text.frame = bounds.insetBy(dx: inset.width, dy: inset.height)
   }
 }
 
@@ -83,11 +107,11 @@ final class MagnifierLayer: CALayer {
     super.init()
     let side = Self.side
     lens.frame = CGRect(x: 0, y: 0, width: side, height: side)
-    lens.cornerRadius = 8
+    lens.cornerRadius = Tok.Radius.md
     lens.masksToBounds = true
     lens.borderWidth = 1.5
-    lens.borderColor = NSColor.white.withAlphaComponent(0.95).cgColor
-    lens.backgroundColor = NSColor.black.cgColor
+    lens.borderColor = Tok.Colors.floatText.cgColor
+    lens.backgroundColor = Tok.Colors.wellDark.cgColor
     addSublayer(lens)
 
     image.frame = lens.bounds
@@ -95,7 +119,7 @@ final class MagnifierLayer: CALayer {
     image.minificationFilter = .nearest
     image.contentsGravity = .resize
     // A snapshot can carry alpha below 255 in a few pixels; draw it opaque
-    // (the lens behind it is black as well).
+    // (the lens behind it is near-black as well).
     image.isOpaque = true
     lens.addSublayer(image)
 
@@ -108,7 +132,7 @@ final class MagnifierLayer: CALayer {
       lines.addLine(to: CGPoint(x: side, y: offset))
     }
     grid.path = lines
-    grid.strokeColor = NSColor.white.withAlphaComponent(0.16).cgColor
+    grid.strokeColor = OverlayInk.grid
     grid.lineWidth = 0.5
     grid.fillColor = nil
     grid.frame = lens.bounds
@@ -118,7 +142,7 @@ final class MagnifierLayer: CALayer {
     let middle = CGFloat(Self.cells / 2) * Self.cellSize
     centre.path = CGPath(
       rect: CGRect(x: middle, y: middle, width: Self.cellSize, height: Self.cellSize), transform: nil)
-    centre.strokeColor = NSColor.white.cgColor
+    centre.strokeColor = Tok.Colors.floatText.cgColor
     centre.lineWidth = 1.5
     centre.fillColor = nil
     centre.frame = lens.bounds
@@ -209,31 +233,31 @@ final class OverlayView: NSView {
     layer = root
     wantsLayer = true
 
-    dim.fillColor = NSColor.black.withAlphaComponent(0.32).cgColor
+    dim.fillColor = OverlayInk.dim
     dim.fillRule = .evenOdd
     dim.frame = bounds
     root.addSublayer(dim)
 
     border.fillColor = nil
-    border.strokeColor = NSColor.white.cgColor
+    border.strokeColor = OverlayInk.selection
     border.lineWidth = 1
     border.frame = bounds
     border.contentsScale = scale
     root.addSublayer(border)
 
     for line in [hLine, vLine] {
-      line.backgroundColor = NSColor.white.withAlphaComponent(0.85).cgColor
+      line.backgroundColor = OverlayInk.crosshair
       root.addSublayer(line)
     }
     root.addSublayer(tagLabel)
     root.addSublayer(readout)
     root.addSublayer(legend)
-    legend.cornerRadius = 9
+    legend.usePanelShape()
     root.addSublayer(magnifier)
 
     if benchPatch {
       let patch = CALayer()
-      patch.backgroundColor = CGColor(red: 1, green: 0, blue: 1, alpha: 1)
+      patch.backgroundColor = OverlayInk.benchPatch
       patch.frame = CGRect(x: 0, y: 0, width: 24, height: 24)
       root.addSublayer(patch)
     }
@@ -263,10 +287,12 @@ final class OverlayView: NSView {
       dim.path = path
     }
     if old?.video != new.video || old?.pick != new.pick || old == nil {
-      // Video mode: a red selection border, and the legend says so. Pick
-      // mode: a teal one.
+      // Video mode: a Recording Red selection border, and the legend says
+      // so. Pick mode: the accent.
       border.strokeColor =
-        new.pick ? NSColor.systemTeal.cgColor : new.video ? NSColor.systemRed.cgColor : NSColor.white.cgColor
+        new.pick
+        ? MainActor.assumeIsolated { FloatAppearance.shared.accent.cgColor }
+        : new.video ? Tok.Colors.recordingRed.cgColor : OverlayInk.selection
       border.lineWidth = new.video || new.pick ? 2 : 1
     }
 
@@ -326,18 +352,21 @@ final class OverlayView: NSView {
   /// video) from wave 20261130195709. The first thing on the line says which
   /// of the two a selection will make.
   private static func legendText(mode: OverlayMode, video: Bool, pick: Bool, hint: String) -> NSAttributedString {
-    let keyFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .bold)
-    let labelFont = NSFont.systemFont(ofSize: 12, weight: .regular)
+    let keyFont = Tok.Typography.timecode.nsFont(weight: .semibold)
+    let labelFont = Tok.Typography.body.nsFont()
     let out = NSMutableAttributedString()
-    let badgeFont = NSFont.systemFont(ofSize: 12, weight: .heavy)
+    let badgeFont = Tok.Typography.control.nsFont(weight: .bold)
+    let accent = MainActor.assumeIsolated { FloatAppearance.shared.accent.ns }
     out.append(
       NSAttributedString(
         string: pick ? "\u{25CE} CHOOSE SCENE" : video ? "\u{25CF} RECORD VIDEO" : "\u{25A2} SCREENSHOT",
         attributes: [
-          .font: badgeFont, .foregroundColor: pick ? NSColor.systemTeal : video ? NSColor.systemRed : NSColor.white,
+          .font: badgeFont,
+          .foregroundColor: pick ? accent : video ? Tok.Colors.recordingRed.ns : Tok.Colors.floatText.ns,
         ]))
     func add(_ key: String, _ label: String, active: Bool = false, enabled: Bool = true) {
-      let colour: NSColor = !enabled ? NSColor(white: 1, alpha: 0.35) : active ? .systemYellow : .white
+      let colour: NSColor =
+        !enabled ? Tok.Colors.floatSecondary.ns.withAlphaComponent(0.35) : active ? accent : Tok.Colors.floatText.ns
       if out.length > 0 { out.append(NSAttributedString(string: "    ", attributes: [.font: labelFont])) }
       out.append(NSAttributedString(string: key, attributes: [.font: keyFont, .foregroundColor: colour]))
       out.append(
@@ -357,7 +386,7 @@ final class OverlayView: NSView {
       out.append(
         NSAttributedString(
           string: "\n" + hint,
-          attributes: [.font: labelFont, .foregroundColor: NSColor(white: 1, alpha: 0.7)]))
+          attributes: [.font: labelFont, .foregroundColor: Tok.Colors.floatSecondary.ns]))
     }
     let style = NSMutableParagraphStyle()
     style.alignment = .center

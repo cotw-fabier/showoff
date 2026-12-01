@@ -16,7 +16,9 @@ final class ShowController {
   private let client: CoreClient
   private let model = ShowHUDModel()
   private let panel = HUDPanel()
-  private let hosting: FirstMouseHostingView<ShowHUDView>
+  private let hosting: FloatTipHostingView<ShowHUDView>
+  /// The HUD's own tooltips: `.help` needs an active app.
+  private var tips: FloatTipController!
   private let keys: TemporaryHotkeys
   private var keyModeTimer: Timer?
   private var messageTimer: Timer?
@@ -50,13 +52,14 @@ final class ShowController {
 
   init(client: CoreClient) {
     self.client = client
-    hosting = FirstMouseHostingView(rootView: ShowHUDView(model: model))
+    hosting = FloatTipHostingView(rootView: ShowHUDView(model: model))
     keys = TemporaryHotkeys(
       client: client, prefix: "showhud.key.",
       keys: ShowLogic.keyModeMap + OverlayController.swallowed(except: Set(ShowLogic.keyModeMap.map(\.accelerator))))
     panel.contentView = hosting
     // Above the stage window, which sits at the status bar level too.
     panel.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
+    tips = FloatTipController(window: panel, hosting: hosting, model: model)
     model.actions = ShowHUDActions(
       togglePause: { [weak self] in self?.togglePause() },
       stop: { [weak self] in self?.stop() },
@@ -250,6 +253,7 @@ final class ShowController {
     messageTimer?.invalidate()
     model.message = nil
     model.level = nil
+    tips.hide()
     panel.orderOut(nil)
     onStatus?(nil, 0)
     NSCursor.setHiddenUntilMouseMoves(false)
@@ -466,6 +470,36 @@ final class ShowController {
       if model.countdown != seconds { model.countdown = seconds }
     }
     onStatus?(state, elapsed)
+  }
+
+  /// DEBUG HOOK (wave 20261201183521): see `RecordingController.debugPreview`.
+  func debugPreview() -> Int {
+    model.phase = "live"
+    model.elapsedText = "4:05"
+    model.sceneElapsedText = "0:42"
+    model.scenes = [
+      ShowHUDScene(id: "a", label: "Title slide", key: 1, kind: "slide"),
+      ShowHUDScene(id: "b", label: "Editor window", key: 2, kind: "window"),
+      ShowHUDScene(id: "c", label: "Whole display", key: 3, kind: "display"),
+    ]
+    model.current = "b"
+    model.currentIndex = 1
+    model.sceneCount = 3
+    model.level = 0.4
+    model.next = "Whole display"
+    panel.orderFrontRegardless()
+    // A turn later, once SwiftUI has laid out the sample state.
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [self] in
+      MainActor.assumeIsolated {
+        let size = hosting.fittingSize
+        if let v = NSScreen.main?.visibleFrame {
+          panel.setFrame(
+            NSRect(x: v.midX - size.width / 2, y: v.minY + 140, width: size.width, height: size.height), display: true)
+        }
+        FloatSnapshot.write(hosting, name: "show-hud")
+      }
+    }
+    return panel.windowNumber
   }
 
   /// On a display that no live scene records, else in the stage display's

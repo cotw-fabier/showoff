@@ -26,7 +26,9 @@ final class RecordingController {
   private let permission: PermissionFlow
   private let model = HUDModel()
   private let panel = HUDPanel()
-  private let hosting: FirstMouseHostingView<HUDView>
+  private let hosting: FloatTipHostingView<HUDView>
+  /// The HUD's own tooltips: `.help` needs an active app.
+  private var tips: FloatTipController!
   private let regionFrame = RegionFrame()
   private let keys: TemporaryHotkeys
   private var keyModeTimer: Timer?
@@ -70,11 +72,12 @@ final class RecordingController {
   init(client: CoreClient, permission: PermissionFlow) {
     self.client = client
     self.permission = permission
-    hosting = FirstMouseHostingView(rootView: HUDView(model: model))
+    hosting = FloatTipHostingView(rootView: HUDView(model: model))
     keys = TemporaryHotkeys(
       client: client, prefix: "hud.key.",
       keys: Self.keyModeMap + OverlayController.swallowed(except: Set(Self.keyModeMap.map(\.accelerator))))
     panel.contentView = hosting
+    tips = FloatTipController(window: panel, hosting: hosting, model: model)
     model.actions = HUDActions(
       togglePause: { [weak self] in self?.togglePause() },
       stop: { [weak self] in self?.stop() },
@@ -193,6 +196,7 @@ final class RecordingController {
     model.message = nil
     model.micLevel = 0
     model.systemLevel = 0
+    tips.hide()
     panel.orderOut(nil)
     regionFrame.hide()
     syncDirectShortcuts()
@@ -587,6 +591,24 @@ final class RecordingController {
     case nil:
       return nil
     }
+  }
+
+  /// DEBUG HOOK (wave 20261201183521): `SHOWOFF_DEBUG_FLOATS=1` shows the
+  /// HUD with sample state and no recording, so its look can be checked by
+  /// a screenshot of its own window. Nothing is recorded; no key is held.
+  func debugPreview(keyMode: Bool) -> Int {
+    model.phase = "recording"
+    model.elapsedText = "1:23"
+    model.micEnabled = true
+    model.micLevel = 0.55
+    model.systemLevel = 0.3
+    model.markerCount = 2
+    model.drawing = true
+    model.keyMode = keyMode
+    place(for: nil)
+    panel.orderFrontRegardless()
+    FloatSnapshot.write(hosting, name: keyMode ? "hud-keys" : "hud")
+    return panel.windowNumber
   }
 
   /// Below the recorded area if there is room, else above it, else inside

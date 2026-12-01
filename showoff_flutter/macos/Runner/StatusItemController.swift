@@ -149,7 +149,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
       let paused = state.state == "paused"
       setLook(
         paused ? "paused" : "recording", symbol: paused ? "pause.circle.fill" : "record.circle.fill",
-        color: paused ? .systemOrange : .systemRed, label: paused ? "Paused" : "Recording",
+        color: paused ? nil : Tok.Colors.recordingRed.ns, label: paused ? "Paused" : "Recording",
         toolTip: paused ? "ShowOff: recording paused" : "ShowOff: recording")
       switch state.state {
       case "countdown": setTitle(" Starting")
@@ -160,7 +160,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
       let paused = phase == "paused"
       setLook(
         paused ? "show-paused" : "show", symbol: paused ? "pause.circle.fill" : "dot.radiowaves.left.and.right",
-        color: paused ? .systemOrange : .systemRed, label: paused ? "Show paused" : "Live show",
+        color: paused ? nil : Tok.Colors.recordingRed.ns, label: paused ? "Show paused" : "Live show",
         toolTip: paused ? "ShowOff: show paused" : "ShowOff: live show")
       switch phase {
       case "countdown": setTitle(" Starting")
@@ -193,12 +193,14 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     item.length = NSStatusItem.variableLength
     var image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
     if let color {
-      let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
-        .applying(.init(paletteColors: [.white, color]))
+      // Recording Red while recording or live (Red Means Live); paused is
+      // the menu bar's own colour, with the pause symbol.
+      let config = NSImage.SymbolConfiguration(pointSize: Tok.Typography.body.size, weight: .regular)
+        .applying(.init(paletteColors: [Tok.Colors.floatText.ns, color]))
       image = image?.withSymbolConfiguration(config)
       image?.isTemplate = false
     } else {
-      image = image?.withSymbolConfiguration(.init(pointSize: 13, weight: .regular))
+      image = image?.withSymbolConfiguration(.init(pointSize: Tok.Typography.body.size, weight: .regular))
       image?.isTemplate = true
     }
     item.button?.image = image
@@ -210,7 +212,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     guard title != shownTitle else { return }
     shownTitle = title
     item.button?.attributedTitle = NSAttributedString(
-      string: title, attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)])
+      string: title, attributes: [.font: Tok.Typography.body.nsDigitsFont()])
   }
 
   /// A job's name for the menu: its label, else its file name, else its id.

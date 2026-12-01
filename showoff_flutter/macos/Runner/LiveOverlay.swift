@@ -56,7 +56,8 @@ final class LiveOverlayController {
       root.addSublayer(world)
       LiveObjectLayer.span(base, desktop)
       selection.fillColor = nil
-      selection.strokeColor = CGColor(srgbRed: 0.04, green: 0.52, blue: 1, alpha: 1)
+      // The selection outline is chrome: the Mac's accent (on dark).
+      selection.strokeColor = FloatAppearance.shared.accent.cgColor
       selection.lineWidth = 1.5
       selection.lineDashPattern = [5, 3]
       prediction.lineCap = .round
@@ -82,6 +83,8 @@ final class LiveOverlayController {
   private let client: CoreClient
   private let keys: TemporaryHotkeys
   private let toolbar: LiveToolbarController
+  /// DEBUG HOOK (wave 20261201183521).
+  func debugSnapshotToolbar() { toolbar.debugSnapshot() }
   private var slots: [Slot] = []
   private var desktop = CGRect.zero
 
@@ -1190,10 +1193,14 @@ final class LiveTextEditor: NSObject, NSTextFieldDelegate {
     field.stringValue = text
     field.font = NSFont.systemFont(ofSize: size, weight: .semibold)
     field.textColor = NSColor(cgColor: color.cgColor)
-    field.isBordered = true
+    // On the float backing (the No Bare Pixels Rule), which every one of
+    // the six drawing colours reads on; the text keeps the user's colour
+    // and size (content).
+    field.isBordered = false
     field.isBezeled = false
-    field.drawsBackground = true
-    field.backgroundColor = NSColor(white: 1, alpha: 0.92)
+    field.drawsBackground = false
+    field.wantsLayer = true
+    if let layer = field.layer { FloatLayerStyle.apply(to: layer, radius: Tok.Radius.xs) }
     field.focusRingType = .none
     field.usesSingleLineMode = false
     field.cell?.wraps = true

@@ -62,6 +62,19 @@ final class NativeApp {
       bench = OverlayBench(client: client, overlay: overlay)
     }
     overlay.rebuildPanels()
+    if environment["SHOWOFF_DEBUG_FLOATS"] != nil {
+      // DEBUG HOOK (wave 20261201183521): both HUDs with sample state, no
+      // recording, window numbers logged for a screenshot by window id.
+      DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+        MainActor.assumeIsolated {
+          guard let self else { return }
+          let hud = self.recording.debugPreview(keyMode: environment["SHOWOFF_DEBUG_FLOATS"] == "keys")
+          let showHUD = self.show.debugPreview()
+          FileHandle.standardError.write(Data("showoff[swift] floats hud=\(hud) show=\(showHUD)\n".utf8))
+          self.live.debugSnapshotToolbar()
+        }
+      }
+    }
     overlay.onCapture = { [weak self] target in self?.capture(target) }
     overlay.onRecord = { [weak self] target in self?.record(target) }
     overlay.onVideoChosen = { [weak self] in self?.prepareRecorder() }
