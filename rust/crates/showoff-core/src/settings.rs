@@ -178,6 +178,53 @@ mod tests {
     }
 
     #[test]
+    fn an_m1_file_gains_the_recording_defaults_and_keeps_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        // Exactly what an M1 build writes: none of the recording keys.
+        let m1 = br#"{
+  "primary_shortcut": "cmd+shift+3",
+  "copy_after_capture": false,
+  "save_after_capture": true,
+  "show_thumbnail": true,
+  "still_format": "jpeg",
+  "jpeg_quality": 80,
+  "export_dir": "/e",
+  "library_dir": "/e/Library",
+  "retention_days": 30,
+  "last_region": {"display": 1, "rect": {"x": 0.0, "y": 0.0, "w": 10.0, "h": 10.0}}
+}"#;
+        std::fs::write(paths.settings_file(), m1).unwrap();
+        let store = SettingsStore::open(&paths);
+        let settings = store.get();
+        assert_eq!(settings.primary_shortcut, "cmd+shift+3");
+        assert!(!settings.copy_after_capture);
+        assert_eq!(settings.retention_days, Some(30));
+        assert!(settings.last_region.is_some());
+        assert_eq!(settings.record_codec, showoff_types::RecordCodec::Hevc);
+        assert_eq!(settings.record_fps, 60);
+        assert!(!settings.record_mic);
+        assert_eq!(settings.record_mic_device, None);
+        assert!(settings.record_system_audio);
+        assert_eq!(settings.record_countdown_s, 0);
+        assert!(settings.record_clicks);
+        assert!(!settings.record_keys);
+        assert_eq!(settings.shortcut_record_stop, None);
+        assert_eq!(settings.shortcut_record_pause, None);
+        assert_eq!(settings.shortcut_record_marker, None);
+        // Reading changes nothing on disk; the next change writes every key.
+        assert_eq!(std::fs::read(paths.settings_file()).unwrap(), m1);
+        store.set(&json!({"record_fps": 30})).unwrap();
+        let written: Value =
+            serde_json::from_slice(&std::fs::read(paths.settings_file()).unwrap()).unwrap();
+        for key in Settings::KEYS {
+            assert!(written.get(*key).is_some(), "{key}");
+        }
+        assert_eq!(written["record_fps"], 30);
+        assert_eq!(written["jpeg_quality"], 80);
+    }
+
+    #[test]
     fn a_corrupt_file_falls_back_to_defaults_and_is_left_alone() {
         let dir = tempfile::tempdir().unwrap();
         let paths = paths(dir.path());

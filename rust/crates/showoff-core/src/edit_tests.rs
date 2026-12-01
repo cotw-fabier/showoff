@@ -110,6 +110,9 @@ impl ExportService for Clipboard {
     fn reveal(&self, _path: PathBuf) -> BoxFuture<'_, Result<(), CoreError>> {
         Box::pin(async { Ok(()) })
     }
+    fn open(&self, _path: PathBuf) -> BoxFuture<'_, Result<(), CoreError>> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 struct Rig {

@@ -18,15 +18,15 @@ use showoff_library::{
 };
 use showoff_types::{
     CaptureItem, CaptureKind, CaptureSource, ContentReply, CoreError, Display, ErrorCode, Event,
-    LibraryChange, LibraryListReply, LibraryListRequest, Permission, Rect, SourceKind, StillFormat,
-    Window,
+    LibraryChange, LibraryListReply, LibraryListRequest, Permission, RecordedTracks, Rect,
+    SourceKind, StillFormat, Window,
 };
 use tokio::sync::broadcast;
 
 use crate::paths::DataPaths;
 use crate::services::{
-    BoxFuture, CaptureService, ExportService, LibraryService, Services, Snapshot, Still,
-    StillTarget,
+    BoxFuture, CaptureService, ExportService, LibraryService, NewVideo, Services, Snapshot, Still,
+    StillTarget, VideoMeta,
 };
 use crate::surface::RetainedSurface;
 
@@ -60,6 +60,7 @@ pub fn services(
             }),
         }),
         export: Arc::new(RealExport),
+        recorder: Arc::new(crate::real_record::RealRecorder),
     }
 }
 
@@ -68,7 +69,7 @@ pub fn services(
 const THUMBNAIL_WAIT: Duration = Duration::from_millis(250);
 
 /// Run blocking work off the runtime's worker threads.
-async fn blocking<T, F>(work: F) -> Result<T, CoreError>
+pub(crate) async fn blocking<T, F>(work: F) -> Result<T, CoreError>
 where
     T: Send + 'static,
     F: FnOnce() -> Result<T, CoreError> + Send + 'static,
@@ -85,7 +86,7 @@ where
 // ---------------------------------------------------------------- capture
 
 /// The contract's code for a capture failure.
-fn capture_error(error: CaptureError) -> CoreError {
+pub(crate) fn capture_error(error: CaptureError) -> CoreError {
     let code = match &error {
         CaptureError::PermissionDenied => ErrorCode::PermissionDenied,
         CaptureError::DisplayNotFound(_) | CaptureError::WindowNotFound(_) => ErrorCode::NotFound,
@@ -102,7 +103,7 @@ fn capture_error(error: CaptureError) -> CoreError {
     CoreError::new(code, message)
 }
 
-fn permission(permission: showoff_capture::Permission) -> Permission {
+pub(crate) fn permission(permission: showoff_capture::Permission) -> Permission {
     match permission {
         showoff_capture::Permission::Granted => Permission::Granted,
         showoff_capture::Permission::Denied => Permission::Denied,
@@ -119,7 +120,7 @@ fn rect(rect: showoff_capture::Rect) -> Rect {
     }
 }
 
-fn capture_source(source: showoff_capture::Source) -> CaptureSource {
+pub(crate) fn capture_source(source: showoff_capture::Source) -> CaptureSource {
     CaptureSource {
         kind: match source.kind {
             showoff_capture::SourceKind::Display => SourceKind::Display,
@@ -303,7 +304,48 @@ fn capture_item(item: Item) -> CaptureItem {
         thumb_path: path_string(&item.thumb_path),
         edited: item.edited,
         bytes: item.bytes,
+        duration_ms: item.duration_ms,
+        recovered: item.recovered,
+        tracks: item.tracks.map(|t| RecordedTracks {
+            system_audio: t.system_audio,
+            mic: t.mic,
+            input: t.input,
+        }),
+        markers: item.markers,
     }
+}
+
+fn library_source(source: CaptureSource) -> showoff_library::Source {
+    showoff_library::Source {
+        kind: match source.kind {
+            SourceKind::Display => showoff_library::SourceKind::Display,
+            SourceKind::Region => showoff_library::SourceKind::Region,
+            SourceKind::Window => showoff_library::SourceKind::Window,
+        },
+        app: source.app,
+        window_title: source.window_title,
+        display: source.display,
+    }
+}
+
+fn library_meta(meta: VideoMeta) -> showoff_library::VideoMeta {
+    let tracks = showoff_library::Tracks {
+        system_audio: meta.tracks.system_audio,
+        mic: meta.tracks.mic,
+        input: meta.tracks.input,
+    };
+    let mut out =
+        showoff_library::VideoMeta::new(meta.duration_ms, tracks).with_markers(meta.markers);
+    if let Some(poster) = meta.poster {
+        out = out.with_poster(poster);
+    }
+    if let Some((w, h)) = meta.size_px
+        && w > 0
+        && h > 0
+    {
+        out = out.with_size(w, h);
+    }
+    out
 }
 
 struct OpenLibrary {
@@ -396,16 +438,7 @@ impl LibraryService for RealLibrary {
         created_unix_ms: u64,
     ) -> BoxFuture<'_, Result<CaptureItem, CoreError>> {
         self.with(move |library| {
-            let source = showoff_library::Source {
-                kind: match still.source.kind {
-                    SourceKind::Display => showoff_library::SourceKind::Display,
-                    SourceKind::Region => showoff_library::SourceKind::Region,
-                    SourceKind::Window => showoff_library::SourceKind::Window,
-                },
-                app: still.source.app,
-                window_title: still.source.window_title,
-                display: still.source.display,
-            };
+            let source = library_source(still.source);
             let new = NewStill::from_pixels(still.image, still.scale, source)
                 .with_png(png)
                 .created_at(i64::try_from(created_unix_ms).unwrap_or(i64::MAX));
@@ -494,6 +527,74 @@ impl LibraryService for RealLibrary {
     fn clear_edits(&self, id: String) -> BoxFuture<'_, Result<CaptureItem, CoreError>> {
         self.with(move |library| library.clear_edits(&id).map(capture_item))
     }
+
+    fn begin_video(
+        &self,
+        video: NewVideo,
+    ) -> BoxFuture<'_, Result<(CaptureItem, PathBuf), CoreError>> {
+        self.with(move |library| {
+            let new = showoff_library::NewVideo::new(
+                video.width_px,
+                video.height_px,
+                video.scale,
+                library_source(video.source),
+            )
+            .created_at(i64::try_from(video.created_unix_ms).unwrap_or(i64::MAX));
+            library
+                .begin_video(new)
+                .map(|(item, bundle)| (capture_item(item), bundle))
+        })
+    }
+
+    fn finish_video(
+        &self,
+        id: String,
+        meta: VideoMeta,
+    ) -> BoxFuture<'_, Result<CaptureItem, CoreError>> {
+        self.with(move |library| {
+            let item = library.finish_video(&id, library_meta(meta))?;
+            wait_for_thumbnail(&item);
+            Ok(capture_item(item))
+        })
+    }
+
+    fn mark_recovered(
+        &self,
+        id: String,
+        meta: VideoMeta,
+    ) -> BoxFuture<'_, Result<CaptureItem, CoreError>> {
+        self.with(move |library| {
+            library
+                .mark_recovered(&id, library_meta(meta))
+                .map(capture_item)
+        })
+    }
+
+    fn ack_recovered(&self, id: String) -> BoxFuture<'_, Result<CaptureItem, CoreError>> {
+        self.with(move |library| library.ack_recovered(&id).map(capture_item))
+    }
+
+    fn unfinished(&self) -> BoxFuture<'_, Result<Vec<(String, PathBuf)>, CoreError>> {
+        self.with(|library| library.unfinished())
+    }
+
+    fn discard(&self, id: String) -> BoxFuture<'_, Result<(), CoreError>> {
+        self.with(move |library| library.discard(&id))
+    }
+}
+
+/// How long `finish_video` waits for a recording's thumbnail (made from the
+/// poster on the library's thread) before replying without it.
+const VIDEO_THUMBNAIL_WAIT: Duration = Duration::from_secs(1);
+
+fn wait_for_thumbnail(item: &Item) {
+    let waited = Instant::now();
+    while !item.thumb_path.exists() && waited.elapsed() < VIDEO_THUMBNAIL_WAIT {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    if !item.thumb_path.exists() {
+        log::warn!("library: thumbnail of {} is late", item.id);
+    }
 }
 
 // ----------------------------------------------------------- destinations
@@ -556,22 +657,85 @@ impl ExportService for RealExport {
     }
 
     fn reveal(&self, path: PathBuf) -> BoxFuture<'_, Result<(), CoreError>> {
+        // `open -R` selects the item in a Finder window. It needs no
+        // Automation permission, unlike scripting Finder.
+        Box::pin(blocking(move || run_open(&["-R"], &path)))
+    }
+
+    fn open(&self, path: PathBuf) -> BoxFuture<'_, Result<(), CoreError>> {
+        // Launch Services picks the default app, as a double-click would.
+        Box::pin(blocking(move || run_open(&[], &path)))
+    }
+
+    fn copy_file(&self, path: PathBuf) -> BoxFuture<'_, Result<(), CoreError>> {
         Box::pin(blocking(move || {
-            // `open -R` selects the item in a Finder window. It needs no
-            // Automation permission, unlike scripting Finder.
-            let status = std::process::Command::new("/usr/bin/open")
-                .arg("-R")
-                .arg(&path)
-                .status()
-                .map_err(|e| CoreError::new(ErrorCode::Platform, format!("open -R: {e}")))?;
-            if status.success() {
-                Ok(())
-            } else {
-                Err(CoreError::new(
-                    ErrorCode::Platform,
-                    format!("open -R {} exited with {status}", path.display()),
-                ))
-            }
+            Clipboard::new().put_file(&path).map_err(dest_error)
         }))
+    }
+
+    fn save_file_copy(
+        &self,
+        dir: PathBuf,
+        source: PathBuf,
+        created_unix_ms: u64,
+    ) -> BoxFuture<'_, Result<PathBuf, CoreError>> {
+        Box::pin(blocking(move || {
+            let created = i64::try_from(created_unix_ms).unwrap_or(i64::MAX);
+            let extension = source
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("mp4")
+                .to_owned();
+            let stem = FileDest::new(dir.clone()).file_stem(created);
+            showoff_dest::write_new(&dir, &stem, &extension, |file| {
+                let mut input = std::fs::File::open(&source)?;
+                std::io::copy(&mut input, file).map(|_| ())
+            })
+            .map_err(dest_error)
+        }))
+    }
+
+    fn copy_file_to(&self, source: PathBuf, path: PathBuf) -> BoxFuture<'_, Result<(), CoreError>> {
+        Box::pin(blocking(move || {
+            // Copy beside the target, then rename over it: never a half file.
+            let temp = path.with_extension("showoff-tmp");
+            std::fs::copy(&source, &temp)
+                .and_then(|_| std::fs::rename(&temp, &path))
+                .map_err(|e| {
+                    let _ = std::fs::remove_file(&temp);
+                    let code = match e.kind() {
+                        std::io::ErrorKind::NotFound => ErrorCode::NotFound,
+                        _ => ErrorCode::Io,
+                    };
+                    CoreError::new(code, format!("copy to {}: {e}", path.display()))
+                })
+        }))
+    }
+}
+
+/// Run `/usr/bin/open` with `flags` on `path`.
+fn run_open(flags: &[&str], path: &Path) -> Result<(), CoreError> {
+    let command = std::iter::once("open")
+        .chain(flags.iter().copied())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if !path.exists() {
+        return Err(CoreError::new(
+            ErrorCode::NotFound,
+            format!("{command}: {} does not exist", path.display()),
+        ));
+    }
+    let status = std::process::Command::new("/usr/bin/open")
+        .args(flags)
+        .arg(path)
+        .status()
+        .map_err(|e| CoreError::new(ErrorCode::Platform, format!("{command}: {e}")))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(CoreError::new(
+            ErrorCode::Platform,
+            format!("{command} {} exited with {status}", path.display()),
+        ))
     }
 }

@@ -12,6 +12,10 @@ showoff-hotkey = { workspace = true }
 showoff-capture = { workspace = true }
 showoff-library = { workspace = true }
 showoff-dest = { workspace = true }
+# Recording (M2): screen and audio to MP4, the input track, audio devices.
+showoff-record = { workspace = true }
+showoff-input = { workspace = true }
+showoff-audio = { workspace = true }
 # The edit session: the document model, and the engine that draws it. The
 # engine is only ever called from the `showoff-engine` thread (src/edit.rs).
 showoff-annot = { workspace = true }

@@ -5,6 +5,8 @@ use showoff_dest::{AlphaMode, ColorProfile, Image, PixelFormat};
 use showoff_types::{CaptureKind, CaptureSource, Permission, Rect, SourceKind};
 
 use super::*;
+
+mod record_tests;
 use crate::services::{CaptureService, ExportService, LibraryService, Snapshot, Still};
 use crate::surface::tests::FakeSurface;
 
@@ -98,6 +100,8 @@ struct FakeLibrary {
     prunable: Mutex<Vec<String>>,
     pruned_with: Mutex<Vec<u32>>,
     broken: AtomicBool,
+    /// Videos still recording: found by `get`, not listed.
+    recording: Mutex<Vec<String>>,
 }
 
 impl FakeLibrary {
@@ -110,6 +114,7 @@ impl FakeLibrary {
             prunable: Mutex::new(Vec::new()),
             pruned_with: Mutex::new(Vec::new()),
             broken: AtomicBool::new(false),
+            recording: Mutex::new(Vec::new()),
         }
     }
 }
@@ -161,6 +166,10 @@ impl LibraryService for FakeLibrary {
                 source: still.source,
                 edited: false,
                 bytes: png.len() as u64,
+                duration_ms: None,
+                recovered: false,
+                tracks: None,
+                markers: None,
             };
             items.push(item.clone());
             Ok(item)
@@ -171,7 +180,14 @@ impl LibraryService for FakeLibrary {
         _request: LibraryListRequest,
     ) -> BoxFuture<'_, Result<LibraryListReply, CoreError>> {
         Box::pin(async {
-            let items = self.items.lock().clone();
+            let recording = self.recording.lock().clone();
+            let items: Vec<CaptureItem> = self
+                .items
+                .lock()
+                .iter()
+                .filter(|i| !recording.contains(&i.id))
+                .cloned()
+                .collect();
             Ok(LibraryListReply {
                 total: items.len() as u32,
                 items,
@@ -223,6 +239,136 @@ impl LibraryService for FakeLibrary {
     fn clear_edits(&self, id: String) -> BoxFuture<'_, Result<CaptureItem, CoreError>> {
         self.get(id)
     }
+    fn begin_video(
+        &self,
+        video: crate::services::NewVideo,
+    ) -> BoxFuture<'_, Result<(CaptureItem, PathBuf), CoreError>> {
+        Box::pin(async move { Ok(self.add_video(video)) })
+    }
+    fn finish_video(
+        &self,
+        id: String,
+        meta: crate::services::VideoMeta,
+    ) -> BoxFuture<'_, Result<CaptureItem, CoreError>> {
+        Box::pin(async move { self.complete_video(&id, meta, false) })
+    }
+    fn mark_recovered(
+        &self,
+        id: String,
+        meta: crate::services::VideoMeta,
+    ) -> BoxFuture<'_, Result<CaptureItem, CoreError>> {
+        Box::pin(async move { self.complete_video(&id, meta, true) })
+    }
+    fn ack_recovered(&self, id: String) -> BoxFuture<'_, Result<CaptureItem, CoreError>> {
+        Box::pin(async move {
+            let mut items = self.items.lock();
+            let item = items
+                .iter_mut()
+                .find(|i| i.id == id)
+                .ok_or_else(|| CoreError::new(ErrorCode::NotFound, id.clone()))?;
+            item.recovered = false;
+            Ok(item.clone())
+        })
+    }
+    fn unfinished(&self) -> BoxFuture<'_, Result<Vec<(String, PathBuf)>, CoreError>> {
+        Box::pin(async {
+            let recording = self.recording.lock().clone();
+            Ok(self
+                .items
+                .lock()
+                .iter()
+                .filter(|i| recording.contains(&i.id))
+                .map(|i| (i.id.clone(), PathBuf::from(&i.bundle_path)))
+                .collect())
+        })
+    }
+    fn discard(&self, id: String) -> BoxFuture<'_, Result<(), CoreError>> {
+        Box::pin(async move {
+            let mut items = self.items.lock();
+            let Some(at) = items.iter().position(|i| i.id == id) else {
+                return Err(CoreError::new(ErrorCode::NotFound, id));
+            };
+            let item = items.remove(at);
+            self.recording.lock().retain(|r| *r != id);
+            let _ = std::fs::remove_dir_all(&item.bundle_path);
+            Ok(())
+        })
+    }
+}
+
+impl FakeLibrary {
+    /// A video bundle in state recording.
+    fn add_video(&self, video: crate::services::NewVideo) -> (CaptureItem, PathBuf) {
+        static NEXT: AtomicUsize = AtomicUsize::new(1);
+        let mut items = self.items.lock();
+        let id = format!("video-{}", NEXT.fetch_add(1, Ordering::SeqCst));
+        let bundle = self.dir.join(format!("{id}.showoff"));
+        std::fs::create_dir_all(&bundle).unwrap();
+        let media = bundle.join("recording.mp4");
+        let item = CaptureItem {
+            id: id.clone(),
+            kind: CaptureKind::Video,
+            created_unix_ms: video.created_unix_ms,
+            width_px: video.width_px,
+            height_px: video.height_px,
+            scale: video.scale,
+            title: "Recording".into(),
+            source: video.source,
+            bundle_path: bundle.to_string_lossy().into_owned(),
+            media_path: media.to_string_lossy().into_owned(),
+            source_path: media.to_string_lossy().into_owned(),
+            thumb_path: bundle.join("thumb.png").to_string_lossy().into_owned(),
+            edited: false,
+            bytes: 0,
+            duration_ms: None,
+            recovered: false,
+            tracks: None,
+            markers: None,
+        };
+        items.push(item.clone());
+        self.recording.lock().push(id);
+        (item, bundle)
+    }
+
+    fn complete_video(
+        &self,
+        id: &str,
+        meta: crate::services::VideoMeta,
+        recovered: bool,
+    ) -> Result<CaptureItem, CoreError> {
+        if !self.recording.lock().iter().any(|r| r == id) {
+            return Err(CoreError::new(
+                ErrorCode::InvalidArgument,
+                format!("{id} is not recording"),
+            ));
+        }
+        let mut items = self.items.lock();
+        let item = items
+            .iter_mut()
+            .find(|i| i.id == id)
+            .ok_or_else(|| CoreError::new(ErrorCode::NotFound, id.to_owned()))?;
+        let media = PathBuf::from(&item.media_path);
+        if !recovered && !media.is_file() {
+            return Err(CoreError::new(
+                ErrorCode::InvalidArgument,
+                "no recording.mp4",
+            ));
+        }
+        item.bytes = std::fs::metadata(&media).map_or(0, |m| m.len());
+        item.duration_ms = Some(meta.duration_ms);
+        item.tracks = Some(meta.tracks);
+        item.markers = Some(meta.markers);
+        item.recovered = recovered;
+        if let Some((w, h)) = meta.size_px {
+            item.width_px = w;
+            item.height_px = h;
+        }
+        if meta.poster.is_some() {
+            std::fs::write(&item.thumb_path, b"thumb").unwrap();
+        }
+        self.recording.lock().retain(|r| r != id);
+        Ok(item.clone())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -236,6 +382,9 @@ struct Copied {
 struct FakeExport {
     clipboard: Mutex<Vec<Copied>>,
     revealed: Mutex<Vec<PathBuf>>,
+    opened: Mutex<Vec<PathBuf>>,
+    /// Files put on the clipboard as file references.
+    files: Mutex<Vec<PathBuf>>,
     clipboard_broken: AtomicBool,
 }
 
@@ -289,12 +438,46 @@ impl ExportService for FakeExport {
             Ok(())
         })
     }
+    fn open(&self, path: PathBuf) -> BoxFuture<'_, Result<(), CoreError>> {
+        Box::pin(async move {
+            self.opened.lock().push(path);
+            Ok(())
+        })
+    }
+    fn copy_file(&self, path: PathBuf) -> BoxFuture<'_, Result<(), CoreError>> {
+        Box::pin(async move {
+            self.files.lock().push(path);
+            Ok(())
+        })
+    }
+    fn save_file_copy(
+        &self,
+        dir: PathBuf,
+        source: PathBuf,
+        _created_unix_ms: u64,
+    ) -> BoxFuture<'_, Result<PathBuf, CoreError>> {
+        Box::pin(async move {
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("saved.mp4");
+            std::fs::copy(&source, &path)
+                .map_err(|e| CoreError::new(ErrorCode::Io, e.to_string()))?;
+            Ok(path)
+        })
+    }
+    fn copy_file_to(&self, source: PathBuf, path: PathBuf) -> BoxFuture<'_, Result<(), CoreError>> {
+        Box::pin(async move {
+            std::fs::copy(&source, &path)
+                .map(|_| ())
+                .map_err(|e| CoreError::new(ErrorCode::Io, e.to_string()))
+        })
+    }
 }
 
 struct Fakes {
     capture: Arc<FakeCapture>,
     library: Arc<FakeLibrary>,
     export: Arc<FakeExport>,
+    recorder: Arc<record_tests::FakeRecorder>,
     core: Core,
     dir: tempfile::TempDir,
 }
@@ -304,16 +487,19 @@ fn with_fakes() -> Fakes {
     let capture = Arc::new(FakeCapture::default());
     let library = Arc::new(FakeLibrary::new(dir.path().join("bundles")));
     let export = Arc::new(FakeExport::default());
+    let recorder = Arc::new(record_tests::FakeRecorder::default());
     let services = Services {
         capture: capture.clone(),
         library: library.clone(),
         export: export.clone(),
+        recorder: recorder.clone(),
     };
     let core = Core::open_at(paths(&dir), services);
     Fakes {
         capture,
         library,
         export,
+        recorder,
         core,
         dir,
     }
@@ -348,7 +534,7 @@ fn ping_and_info_report_the_version_and_the_locations() {
     let core = open_bare(&dir);
     assert_eq!(core.ping().abi, ABI_VERSION);
     let info = core.info();
-    assert_eq!(info.abi, 3);
+    assert_eq!(info.abi, 4);
     assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
     assert_eq!(Path::new(&info.data_dir), core.data_dir());
     assert_eq!(
@@ -403,6 +589,43 @@ async fn a_rejected_settings_change_sends_no_event() {
         .await
         .unwrap();
     assert_eq!(settings.primary_shortcut, "cmd+shift+5");
+}
+
+#[tokio::test]
+async fn recording_shortcuts_are_checked_like_the_primary_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = open_bare(&dir);
+    for bad in [
+        json!({"shortcut_record_stop": "not a key"}),
+        json!({"shortcut_record_pause": ""}),
+        json!({"shortcut_record_marker": "cmd+"}),
+        json!({"record_fps": 25}),
+        json!({"record_countdown_s": 10}),
+    ] {
+        let err = core.set_settings(&bad).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArgument, "{bad}");
+    }
+    let settings = core
+        .set_settings(&json!({
+            "shortcut_record_stop": "cmd+shift+9",
+            "record_mic": true,
+            "record_mic_device": "USB-Mic",
+            "record_codec": "h264",
+        }))
+        .await
+        .unwrap();
+    assert_eq!(
+        settings.shortcut_record_stop.as_deref(),
+        Some("cmd+shift+9")
+    );
+    assert!(settings.record_mic);
+    let settings = core
+        .set_settings(&json!({"shortcut_record_stop": null, "record_mic_device": null}))
+        .await
+        .unwrap();
+    assert_eq!(settings.shortcut_record_stop, None);
+    assert_eq!(settings.record_mic_device, None);
+    assert_eq!(open_bare(&dir).settings(), settings);
 }
 
 #[tokio::test]
@@ -931,7 +1154,9 @@ async fn permissions_come_from_the_capture_service() {
     assert_eq!(
         fakes.core.permission_status().await.unwrap(),
         PermissionReply {
-            screen_recording: Permission::Denied
+            screen_recording: Permission::Denied,
+            microphone: Permission::Granted,
+            input_monitoring: Permission::Granted,
         }
     );
     assert_eq!(
@@ -941,9 +1166,126 @@ async fn permissions_come_from_the_capture_service() {
             .await
             .unwrap(),
         PermissionReply {
-            screen_recording: Permission::Granted
+            screen_recording: Permission::Granted,
+            microphone: Permission::Granted,
+            input_monitoring: Permission::Granted,
         }
     );
+    // Microphone and Input Monitoring come from the recorder.
+    *fakes.recorder.mic.lock() = Permission::Unknown;
+    *fakes.recorder.input.lock() = Permission::Denied;
+    let status = fakes.core.permission_status().await.unwrap();
+    assert_eq!(status.microphone, Permission::Unknown);
+    assert_eq!(status.input_monitoring, Permission::Denied);
+    let asked = fakes
+        .core
+        .request_permission(PermissionKind::Microphone)
+        .await
+        .unwrap();
+    assert_eq!(asked.microphone, Permission::Granted);
+    assert_eq!(*fakes.recorder.asked.lock(), ["microphone"]);
+    let asked = fakes
+        .core
+        .request_permission(PermissionKind::InputMonitoring)
+        .await
+        .unwrap();
+    assert_eq!(asked.input_monitoring, Permission::Granted);
+}
+
+#[tokio::test]
+async fn library_open_opens_the_media_and_ack_recovered_returns_the_item() {
+    let fakes = with_fakes();
+    let item = fakes
+        .core
+        .take(TakeRequest {
+            target: region(),
+            copy: Some(false),
+            save: Some(false),
+        })
+        .await
+        .unwrap();
+    fakes.core.library_open(item.id.clone()).await.unwrap();
+    assert_eq!(
+        *fakes.export.opened.lock(),
+        [PathBuf::from(&item.media_path)]
+    );
+    let err = fakes.core.library_open("nope".into()).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound);
+
+    // A capture that is not recovered comes back as it is.
+    let acked = fakes
+        .core
+        .library_ack_recovered(item.id.clone())
+        .await
+        .unwrap();
+    assert_eq!(acked, item);
+    assert!(!acked.recovered);
+    let err = fakes
+        .core
+        .library_ack_recovered("nope".into())
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound);
+}
+
+#[tokio::test]
+async fn recording_ops_answer_without_a_recorder() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = open_bare(&dir);
+    let mut events = core.subscribe();
+    assert_eq!(
+        core.record_status().await.unwrap(),
+        showoff_types::RecordStatusReply { state: None }
+    );
+    let unsupported = [
+        core.record_prepare(Default::default()).await.unwrap_err(),
+        core.record_start(showoff_types::RecordStartRequest {
+            target: Target::Display { display: 1 },
+            mic: None,
+            system_audio: None,
+            countdown_s: None,
+        })
+        .await
+        .unwrap_err(),
+    ];
+    for err in unsupported {
+        assert_eq!(err.code, ErrorCode::Unsupported, "{err}");
+    }
+    assert_eq!(
+        core.audio_devices().await.unwrap_err().code,
+        ErrorCode::Unsupported
+    );
+    let not_recording = [
+        core.record_pause().await.map(|_| ()).unwrap_err(),
+        core.record_resume().await.map(|_| ()).unwrap_err(),
+        core.record_stop().await.map(|_| ()).unwrap_err(),
+        core.record_discard().await.unwrap_err(),
+        core.record_restart().await.map(|_| ()).unwrap_err(),
+        core.record_marker(Default::default())
+            .await
+            .map(|_| ())
+            .unwrap_err(),
+        core.record_set_mic(Default::default())
+            .await
+            .map(|_| ())
+            .unwrap_err(),
+    ];
+    for err in not_recording {
+        assert_eq!(err.code, ErrorCode::NotRecording, "{err}");
+    }
+    // Only the refused start says anything.
+    let events = drain(&mut events);
+    assert!(
+        events.iter().all(|e| matches!(
+            e,
+            Event::RecordFailed {
+                code: ErrorCode::Unsupported,
+                ..
+            }
+        )),
+        "{events:?}"
+    );
+    assert_eq!(events.len(), 1);
 }
 
 #[test]
@@ -1014,6 +1356,9 @@ impl ExportService for RealFilesFakeClipboard {
     }
     fn reveal(&self, path: PathBuf) -> BoxFuture<'_, Result<(), CoreError>> {
         self.fake.reveal(path)
+    }
+    fn open(&self, path: PathBuf) -> BoxFuture<'_, Result<(), CoreError>> {
+        self.fake.open(path)
     }
 }
 

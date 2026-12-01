@@ -15,8 +15,10 @@ use std::sync::Arc;
 use showoff_dest::Image;
 use showoff_types::{
     CaptureItem, CaptureSource, ContentReply, CoreError, ErrorCode, LibraryListReply,
-    LibraryListRequest, Permission, Rect, StillFormat,
+    LibraryListRequest, Permission, RecordedTracks, Rect, StillFormat,
 };
+
+use crate::recorder::RecorderService;
 
 use crate::surface::RetainedSurface;
 
@@ -81,6 +83,36 @@ pub trait CaptureService: Send + Sync + 'static {
     fn still(&self, target: StillTarget) -> BoxFuture<'_, Result<Still, CoreError>>;
 }
 
+/// A recording about to start, for its bundle.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewVideo {
+    /// Video width in pixels.
+    pub width_px: u32,
+    /// Video height in pixels.
+    pub height_px: u32,
+    /// Pixels per point.
+    pub scale: f64,
+    /// What is recorded.
+    pub source: CaptureSource,
+    /// Start time.
+    pub created_unix_ms: u64,
+}
+
+/// What is known about a recording once finished or recovered.
+#[derive(Debug, Clone)]
+pub struct VideoMeta {
+    /// Length in ms.
+    pub duration_ms: u64,
+    /// Tracks besides video.
+    pub tracks: RecordedTracks,
+    /// Markers in ms of video time.
+    pub markers: Vec<u64>,
+    /// The poster frame.
+    pub poster: Option<Image>,
+    /// The final pixel size, when known.
+    pub size_px: Option<(u32, u32)>,
+}
+
 /// What the core needs from `showoff-library`.
 pub trait LibraryService: Send + Sync + 'static {
     /// Open the library now rather than at first use.
@@ -127,6 +159,42 @@ pub trait LibraryService: Send + Sync + 'static {
     /// Return the capture to what was captured: no document, no edited
     /// picture, the thumbnail of the source.
     fn clear_edits(&self, id: String) -> BoxFuture<'_, Result<CaptureItem, CoreError>>;
+    /// Create a recording's bundle (state `recording`): the item and the
+    /// bundle directory.
+    fn begin_video(
+        &self,
+        _video: NewVideo,
+    ) -> BoxFuture<'_, Result<(CaptureItem, PathBuf), CoreError>> {
+        unsupported("the library")
+    }
+    /// A recording stopped normally.
+    fn finish_video(
+        &self,
+        _id: String,
+        _meta: VideoMeta,
+    ) -> BoxFuture<'_, Result<CaptureItem, CoreError>> {
+        unsupported("the library")
+    }
+    /// A recording finished by crash recovery.
+    fn mark_recovered(
+        &self,
+        _id: String,
+        _meta: VideoMeta,
+    ) -> BoxFuture<'_, Result<CaptureItem, CoreError>> {
+        unsupported("the library")
+    }
+    /// Clear the `recovered` flag.
+    fn ack_recovered(&self, _id: String) -> BoxFuture<'_, Result<CaptureItem, CoreError>> {
+        unsupported("the library")
+    }
+    /// Bundles still in state `recording`.
+    fn unfinished(&self) -> BoxFuture<'_, Result<Vec<(String, PathBuf)>, CoreError>> {
+        unsupported("the library")
+    }
+    /// Remove a capture from disk at once (not to the Trash).
+    fn discard(&self, _id: String) -> BoxFuture<'_, Result<(), CoreError>> {
+        unsupported("the library")
+    }
 }
 
 /// What the core needs from `showoff-dest`. Encoding is not here: it is a
@@ -153,6 +221,30 @@ pub trait ExportService: Send + Sync + 'static {
     fn save_to(&self, path: PathBuf, bytes: Arc<[u8]>) -> BoxFuture<'_, Result<(), CoreError>>;
     /// Show a file or directory in Finder.
     fn reveal(&self, path: PathBuf) -> BoxFuture<'_, Result<(), CoreError>>;
+    /// Open a file in its default app.
+    fn open(&self, path: PathBuf) -> BoxFuture<'_, Result<(), CoreError>>;
+    /// Replace the clipboard with a reference to a file.
+    fn copy_file(&self, _path: PathBuf) -> BoxFuture<'_, Result<(), CoreError>> {
+        unsupported("the clipboard")
+    }
+    /// Copy `source` into `dir` under a new name from the capture time, with
+    /// `source`'s extension. Returns the new path.
+    fn save_file_copy(
+        &self,
+        _dir: PathBuf,
+        _source: PathBuf,
+        _created_unix_ms: u64,
+    ) -> BoxFuture<'_, Result<PathBuf, CoreError>> {
+        unsupported("export")
+    }
+    /// Copy `source` to exactly `path`, replacing what is there.
+    fn copy_file_to(
+        &self,
+        _source: PathBuf,
+        _path: PathBuf,
+    ) -> BoxFuture<'_, Result<(), CoreError>> {
+        unsupported("export")
+    }
 }
 
 /// The services a core runs on.
@@ -164,6 +256,8 @@ pub struct Services {
     pub library: Arc<dyn LibraryService>,
     /// Destinations.
     pub export: Arc<dyn ExportService>,
+    /// Recording.
+    pub recorder: Arc<dyn RecorderService>,
 }
 
 impl Services {
@@ -173,6 +267,7 @@ impl Services {
             capture: Arc::new(Unsupported),
             library: Arc::new(Unsupported),
             export: Arc::new(Unsupported),
+            recorder: Arc::new(crate::recorder::Unsupported),
         }
     }
 }
@@ -286,5 +381,8 @@ impl ExportService for Unsupported {
     }
     fn reveal(&self, _path: PathBuf) -> BoxFuture<'_, Result<(), CoreError>> {
         unsupported("reveal")
+    }
+    fn open(&self, _path: PathBuf) -> BoxFuture<'_, Result<(), CoreError>> {
+        unsupported("open")
     }
 }

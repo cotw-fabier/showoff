@@ -10,6 +10,7 @@
 //! prints one envelope per step. See [`edit`].
 
 mod edit;
+mod record;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -61,7 +62,7 @@ enum Command {
         #[command(subcommand)]
         command: SettingsCommand,
     },
-    /// Screen Recording permission.
+    /// Screen Recording, Microphone and Input Monitoring permissions.
     Permission {
         #[command(subcommand)]
         command: PermissionCommand,
@@ -107,6 +108,21 @@ enum Command {
         #[command(subcommand)]
         command: edit::EditCommand,
     },
+    /// Record the screen.
+    Record {
+        #[command(subcommand)]
+        command: RecordCommand,
+    },
+    /// Audio devices.
+    Audio {
+        #[command(subcommand)]
+        command: AudioCommand,
+    },
+    /// Input tracks.
+    Input {
+        #[command(subcommand)]
+        command: InputCommand,
+    },
     /// Ask a front-end to do something, for example `overlay.open`.
     Ui {
         /// The action: `overlay.open`, `library.open`, `settings.open`,
@@ -134,10 +150,180 @@ enum SettingsCommand {
 
 #[derive(Subcommand)]
 enum PermissionCommand {
-    /// Read the permission without prompting.
+    /// Read the permissions without prompting.
     Status,
-    /// Ask macOS for the permission.
-    Request,
+    /// Ask macOS for a permission.
+    Request {
+        /// Which one.
+        #[arg(value_enum, default_value = "screen-recording")]
+        kind: PermissionArg,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum PermissionArg {
+    ScreenRecording,
+    Microphone,
+    InputMonitoring,
+}
+
+fn permission_name(kind: PermissionArg) -> &'static str {
+    match kind {
+        PermissionArg::ScreenRecording => "screen_recording",
+        PermissionArg::Microphone => "microphone",
+        PermissionArg::InputMonitoring => "input_monitoring",
+    }
+}
+
+/// What to record or prepare for.
+#[derive(Subcommand, Clone)]
+enum RecordTarget {
+    /// A whole display.
+    Display {
+        /// The display id, from `showoff content`.
+        display: u32,
+    },
+    /// Part of a display, in display-local points.
+    Region {
+        /// The display id.
+        display: u32,
+        /// Left edge.
+        #[arg(allow_negative_numbers = true)]
+        x: f64,
+        /// Top edge.
+        #[arg(allow_negative_numbers = true)]
+        y: f64,
+        /// Width.
+        w: f64,
+        /// Height.
+        h: f64,
+    },
+    /// One window.
+    Window {
+        /// The window id, from `showoff content`.
+        window: u32,
+    },
+    /// The region captured last time.
+    LastRegion,
+}
+
+fn record_target(target: RecordTarget) -> Value {
+    match target {
+        RecordTarget::Display { display } => json!({"kind": "display", "display": display}),
+        RecordTarget::Region {
+            display,
+            x,
+            y,
+            w,
+            h,
+        } => json!({
+            "kind": "region",
+            "display": display,
+            "rect": {"x": x, "y": y, "w": w, "h": h},
+        }),
+        RecordTarget::Window { window } => json!({"kind": "window", "window": window}),
+        RecordTarget::LastRegion => json!({"kind": "last_region"}),
+    }
+}
+
+/// Overrides of the recording settings for one `record start`.
+#[derive(Args, Clone, Copy)]
+struct RecordOptions {
+    /// Record the microphone, whatever the settings say.
+    #[arg(long, overrides_with = "no_mic")]
+    mic: bool,
+    /// Do not record the microphone.
+    #[arg(long)]
+    no_mic: bool,
+    /// Record system audio, whatever the settings say.
+    #[arg(long, overrides_with = "no_system_audio")]
+    system_audio: bool,
+    /// Do not record system audio.
+    #[arg(long)]
+    no_system_audio: bool,
+    /// Countdown in seconds (0, 3 or 5).
+    #[arg(long)]
+    countdown: Option<u32>,
+}
+
+#[derive(Subcommand)]
+enum RecordCommand {
+    /// Warm what a recording needs (`record.prepare`).
+    Prepare {
+        /// The target that will probably be recorded.
+        #[command(subcommand)]
+        target: Option<RecordTarget>,
+    },
+    /// Start recording, then stop after `--secs` or when Enter is pressed
+    /// (a recording lives as long as this process). Prints both replies.
+    Start {
+        #[command(flatten)]
+        options: RecordOptions,
+        /// Stop after this many seconds; without it, on Enter.
+        #[arg(long)]
+        secs: Option<f64>,
+        /// What to record.
+        #[command(subcommand)]
+        target: RecordTarget,
+    },
+    /// Pause the recording.
+    Pause,
+    /// Resume the recording.
+    Resume,
+    /// Stop and save the recording.
+    Stop,
+    /// Stop and throw the recording away.
+    Discard,
+    /// Throw the recording away and start again.
+    Restart,
+    /// Drop a marker.
+    Marker {
+        /// A label for it.
+        #[arg(long)]
+        label: Option<String>,
+    },
+    /// The recording in progress.
+    Status,
+    /// Time prepare, start and stop over several short recordings of the
+    /// main display (no mic, nothing copied or saved, each deleted after).
+    Bench {
+        /// Recordings.
+        #[arg(long, default_value_t = 5)]
+        runs: usize,
+        /// Seconds each.
+        #[arg(long, default_value_t = 2.0)]
+        secs: f64,
+    },
+    /// Change the microphone while recording.
+    SetMic {
+        /// Turn the microphone on.
+        #[arg(long, conflicts_with = "off")]
+        on: bool,
+        /// Turn the microphone off.
+        #[arg(long)]
+        off: bool,
+        /// Use this device (an id from `showoff audio devices`).
+        #[arg(long, conflicts_with = "default_device")]
+        device: Option<String>,
+        /// Follow the system default device.
+        #[arg(long)]
+        default_device: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum InputCommand {
+    /// Print an input track (`input.soit`) as JSON Lines; key codes hidden.
+    Dump {
+        /// The track file.
+        file: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum AudioCommand {
+    /// List the audio input devices.
+    Devices,
 }
 
 /// Whether to copy and save, overriding the settings.
@@ -248,6 +434,16 @@ enum LibraryCommand {
         /// The capture id.
         id: String,
     },
+    /// Open a capture in its default app.
+    Open {
+        /// The capture id.
+        id: String,
+    },
+    /// Acknowledge a recovered recording.
+    AckRecovered {
+        /// The capture id.
+        id: String,
+    },
 }
 
 #[derive(Args)]
@@ -349,9 +545,10 @@ fn request(command: Command) -> Result<(Op, Value), String> {
         },
         Command::Permission { command } => match command {
             PermissionCommand::Status => (Op::PermissionStatus, Value::Null),
-            PermissionCommand::Request => {
-                (Op::PermissionRequest, json!({"kind": "screen_recording"}))
-            }
+            PermissionCommand::Request { kind } => (
+                Op::PermissionRequest,
+                json!({"kind": permission_name(kind)}),
+            ),
         },
         Command::Content => (Op::CaptureContent, Value::Null),
         Command::Take { target } => {
@@ -398,7 +595,14 @@ fn request(command: Command) -> Result<(Op, Value), String> {
             LibraryCommand::Get { id } => (Op::LibraryGet, json!({"id": id})),
             LibraryCommand::Delete { id } => (Op::LibraryDelete, json!({"id": id})),
             LibraryCommand::Reveal { id } => (Op::LibraryReveal, json!({"id": id})),
+            LibraryCommand::Open { id } => (Op::LibraryOpen, json!({"id": id})),
+            LibraryCommand::AckRecovered { id } => (Op::LibraryAckRecovered, json!({"id": id})),
         },
+        Command::Record { command } => record_request(command),
+        Command::Audio {
+            command: AudioCommand::Devices,
+        } => (Op::AudioDevices, Value::Null),
+        Command::Input { .. } => handled_earlier(),
         Command::Export(args) => {
             let destination = match args.to {
                 Some(Destination::Clipboard) => "clipboard",
@@ -425,6 +629,62 @@ fn request(command: Command) -> Result<(Op, Value), String> {
             (Op::UiRequest, Value::Object(payload))
         }
     })
+}
+
+/// The op and payload of a `record` command.
+fn record_request(command: RecordCommand) -> (Op, Value) {
+    let tri = |yes: bool, no: bool| match (yes, no) {
+        (true, _) => Some(true),
+        (false, true) => Some(false),
+        (false, false) => None,
+    };
+    match command {
+        RecordCommand::Prepare { target } => {
+            let mut payload = Map::new();
+            put(&mut payload, "target", target.map(record_target));
+            (Op::RecordPrepare, Value::Object(payload))
+        }
+        RecordCommand::Start {
+            options, target, ..
+        } => {
+            let mut payload = Map::new();
+            payload.insert("target".to_owned(), record_target(target));
+            put(&mut payload, "mic", tri(options.mic, options.no_mic));
+            put(
+                &mut payload,
+                "system_audio",
+                tri(options.system_audio, options.no_system_audio),
+            );
+            put(&mut payload, "countdown_s", options.countdown);
+            (Op::RecordStart, Value::Object(payload))
+        }
+        RecordCommand::Pause => (Op::RecordPause, Value::Null),
+        RecordCommand::Resume => (Op::RecordResume, Value::Null),
+        RecordCommand::Stop => (Op::RecordStop, Value::Null),
+        RecordCommand::Discard => (Op::RecordDiscard, Value::Null),
+        RecordCommand::Restart => (Op::RecordRestart, Value::Null),
+        RecordCommand::Marker { label } => {
+            let mut payload = Map::new();
+            put(&mut payload, "label", label);
+            (Op::RecordMarker, Value::Object(payload))
+        }
+        RecordCommand::Status => (Op::RecordStatus, Value::Null),
+        RecordCommand::Bench { .. } => handled_earlier(),
+        RecordCommand::SetMic {
+            on,
+            off,
+            device,
+            default_device,
+        } => {
+            let mut payload = Map::new();
+            put(&mut payload, "enabled", tri(on, off));
+            if default_device {
+                payload.insert("device".to_owned(), Value::Null);
+            }
+            put(&mut payload, "device", device);
+            (Op::RecordSetMic, Value::Object(payload))
+        }
+    }
 }
 
 /// `ops`, `bench`, `import` and `edit` are answered before a request is
@@ -587,6 +847,19 @@ async fn main() -> ExitCode {
         edit::print_samples();
         return ExitCode::SUCCESS;
     }
+    if let Command::Input {
+        command: InputCommand::Dump { file },
+    } = &cli.command
+    {
+        // Needs no core.
+        return match record::dump(file) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("showoff: {message}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let bench_args = match cli.command {
         Command::Bench { runs, no_copy } => Some((runs, !no_copy)),
         _ => None,
@@ -630,6 +903,36 @@ async fn main() -> ExitCode {
                 eprintln!("showoff: {message}");
                 ExitCode::FAILURE
             }
+        };
+    }
+    if let Command::Record {
+        command: RecordCommand::Bench { runs, secs },
+    } = command
+    {
+        return match record::bench(&session, runs, secs).await {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("showoff: {message}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if let Command::Record {
+        command: RecordCommand::Start { secs, .. },
+    } = &command
+    {
+        let secs = *secs;
+        let (_, payload) = match request(command) {
+            Ok(request) => request,
+            Err(message) => {
+                eprintln!("showoff: {message}");
+                return ExitCode::from(2);
+            }
+        };
+        return if record::start_and_stop(&session, payload, secs, cli.events).await {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
         };
     }
     let (op, payload) = match request(command) {
@@ -680,7 +983,8 @@ async fn main() -> ExitCode {
 mod tests {
     use super::*;
     use showoff_types::{
-        ExportRequest, LibraryListRequest, PermissionRequest, TakeRequest, UiRequest,
+        ExportRequest, LibraryListRequest, PermissionKind, PermissionRequest, RecordMarkerRequest,
+        RecordPrepareRequest, RecordSetMicRequest, RecordStartRequest, TakeRequest, UiRequest,
     };
     use std::path::Path;
 
@@ -704,6 +1008,16 @@ mod tests {
         let (op, payload) = parse(&["permission", "request"]);
         assert_eq!(op, Op::PermissionRequest);
         serde_json::from_value::<PermissionRequest>(payload).unwrap();
+        let (_, payload) = parse(&["permission", "request", "microphone"]);
+        let request: PermissionRequest = serde_json::from_value(payload).unwrap();
+        assert_eq!(request.kind, PermissionKind::Microphone);
+        let (_, payload) = parse(&["permission", "request", "input-monitoring"]);
+        let request: PermissionRequest = serde_json::from_value(payload).unwrap();
+        assert_eq!(request.kind, PermissionKind::InputMonitoring);
+        assert_eq!(
+            parse(&["audio", "devices"]),
+            (Op::AudioDevices, Value::Null)
+        );
         assert_eq!(
             parse(&["call", "library.get", r#"{"id":"a"}"#]),
             (Op::LibraryGet, json!({"id": "a"}))
@@ -815,6 +1129,102 @@ mod tests {
             parse(&["library", "reveal", "a"]),
             (Op::LibraryReveal, json!({"id": "a"}))
         );
+        assert_eq!(
+            parse(&["library", "open", "a"]),
+            (Op::LibraryOpen, json!({"id": "a"}))
+        );
+        assert_eq!(
+            parse(&["library", "ack-recovered", "a"]),
+            (Op::LibraryAckRecovered, json!({"id": "a"}))
+        );
+    }
+
+    #[test]
+    fn record_commands_build_their_payloads() {
+        let (op, payload) = parse(&["record", "prepare"]);
+        assert_eq!((op, &payload), (Op::RecordPrepare, &json!({})));
+        serde_json::from_value::<RecordPrepareRequest>(payload).unwrap();
+        let (_, payload) = parse(&["record", "prepare", "window", "77"]);
+        assert_eq!(payload, json!({"target": {"kind": "window", "window": 77}}));
+        serde_json::from_value::<RecordPrepareRequest>(payload).unwrap();
+
+        let (op, payload) = parse(&["record", "start", "display", "1"]);
+        assert_eq!(op, Op::RecordStart);
+        assert_eq!(
+            payload,
+            json!({"target": {"kind": "display", "display": 1}})
+        );
+        let (_, payload) = parse(&[
+            "record",
+            "start",
+            "--mic",
+            "--no-system-audio",
+            "--countdown",
+            "3",
+            "region",
+            "1",
+            "0",
+            "-10",
+            "640",
+            "480",
+        ]);
+        assert_eq!(
+            payload,
+            json!({
+                "target": {
+                    "kind": "region",
+                    "display": 1,
+                    "rect": {"x": 0.0, "y": -10.0, "w": 640.0, "h": 480.0},
+                },
+                "mic": true,
+                "system_audio": false,
+                "countdown_s": 3,
+            })
+        );
+        serde_json::from_value::<RecordStartRequest>(payload).unwrap();
+
+        for (word, op) in [
+            ("pause", Op::RecordPause),
+            ("resume", Op::RecordResume),
+            ("stop", Op::RecordStop),
+            ("discard", Op::RecordDiscard),
+            ("restart", Op::RecordRestart),
+            ("status", Op::RecordStatus),
+        ] {
+            assert_eq!(parse(&["record", word]), (op, Value::Null));
+        }
+        let (op, payload) = parse(&["record", "marker", "--label", "intro"]);
+        assert_eq!(
+            (op, &payload),
+            (Op::RecordMarker, &json!({"label": "intro"}))
+        );
+        serde_json::from_value::<RecordMarkerRequest>(payload).unwrap();
+
+        let (op, payload) = parse(&["record", "set-mic", "--on", "--device", "USB"]);
+        assert_eq!(op, Op::RecordSetMic);
+        assert_eq!(payload, json!({"enabled": true, "device": "USB"}));
+        let request: RecordSetMicRequest = serde_json::from_value(payload).unwrap();
+        assert_eq!(request.device, Some(Some("USB".into())));
+        let (_, payload) = parse(&["record", "set-mic", "--default-device"]);
+        assert_eq!(payload, json!({"device": null}));
+        let request: RecordSetMicRequest = serde_json::from_value(payload).unwrap();
+        assert_eq!(request.device, Some(None));
+        assert!(Cli::try_parse_from(["showoff", "record", "set-mic", "--on", "--off"]).is_err());
+        // `--secs` is the CLI's, not the op's.
+        let (_, payload) = parse(&["record", "start", "--secs", "2", "display", "1"]);
+        assert_eq!(
+            payload,
+            json!({"target": {"kind": "display", "display": 1}})
+        );
+        for line in [
+            &["showoff", "record", "bench", "--runs", "2", "--secs", "1"][..],
+            &["showoff", "input", "dump", "/tmp/input.soit"],
+        ] {
+            assert!(
+                Cli::try_parse_from(line.iter().copied()).is_ok(),
+                "{line:?}"
+            );
+        }
     }
 
     #[test]

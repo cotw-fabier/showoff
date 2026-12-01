@@ -9,6 +9,9 @@ mod codec;
 pub mod edit;
 pub mod paths;
 pub mod real;
+mod real_record;
+mod record;
+pub mod recorder;
 pub mod services;
 pub mod settings;
 pub mod surface;
@@ -21,11 +24,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use parking_lot::Mutex;
 use serde_json::Value;
 use showoff_types::{
-    ABI_VERSION, CaptureItem, CaptureKind, CaptureSource, ContentReply, CoreError, CoreInfo,
-    DisplayRegion, EditApplyRequest, EditHitTestReply, EditHitTestRequest, EditState, ErrorCode,
-    Event, ExportDestination, ExportReply, ExportRequest, HotkeyBinding, LibraryChange,
-    LibraryListReply, LibraryListRequest, PermissionKind, PermissionReply, PingReply, Settings,
-    SnapshotReply, SourceKind, StillFormat, TakeRequest, Target, UiRequest,
+    ABI_VERSION, AudioDevicesReply, CaptureItem, CaptureKind, CaptureSource, ContentReply,
+    CoreError, CoreInfo, DisplayRegion, EditApplyRequest, EditHitTestReply, EditHitTestRequest,
+    EditState, ErrorCode, Event, ExportDestination, ExportReply, ExportRequest, HotkeyBinding,
+    LibraryChange, LibraryListReply, LibraryListRequest, PermissionKind, PermissionReply,
+    PingReply, RecordMarkerReply, RecordMarkerRequest, RecordPrepareRequest, RecordSetMicRequest,
+    RecordStartRequest, RecordStatusReply, RecordingState, Settings, SnapshotReply, SourceKind,
+    StillFormat, TakeRequest, Target, UiRequest,
 };
 use tokio::sync::broadcast;
 
@@ -127,7 +132,9 @@ pub struct Core {
     services: Services,
     /// The file each capture was last saved as, for `library.reveal` and the
     /// clipboard's file reference.
-    saved: Mutex<HashMap<String, PathBuf>>,
+    saved: Arc<Mutex<HashMap<String, PathBuf>>>,
+    /// The recording session.
+    hub: Arc<record::Hub>,
     /// Set once the library has been opened and retention has run.
     library_ready: tokio::sync::OnceCell<()>,
     last_take: Mutex<Option<TakeTimings>>,
@@ -192,14 +199,25 @@ impl Core {
             });
         }));
         log::info!("core: data dir {}", paths.data_dir.display());
+        let saved = Arc::new(Mutex::new(HashMap::new()));
+        let settings = Arc::new(settings);
+        let hub = record::Hub::new(
+            events.clone(),
+            settings.clone(),
+            services.library.clone(),
+            services.export.clone(),
+            services.recorder.clone(),
+            saved.clone(),
+        );
         Self {
+            hub,
             engine: edit::Engine::new(services.library.clone(), events.clone()),
             events,
             paths,
-            settings: Arc::new(settings),
+            settings,
             surfaces: SurfaceRegistry::default(),
             services,
-            saved: Mutex::new(HashMap::new()),
+            saved,
             library_ready: tokio::sync::OnceCell::new(),
             last_take: Mutex::new(None),
         }
@@ -285,13 +303,27 @@ impl Core {
     pub async fn set_settings(&self, patch: &Value) -> Result<Settings, CoreError> {
         let before = self.settings.get();
         let wanted = before.patched(patch, true)?;
-        if wanted.primary_shortcut != before.primary_shortcut {
-            showoff_hotkey::validate_accelerator(&wanted.primary_shortcut).map_err(|e| {
+        let accelerator = |key: &str, accelerator: &str| {
+            showoff_hotkey::validate_accelerator(accelerator).map_err(|e| {
                 CoreError::new(
                     ErrorCode::InvalidArgument,
-                    format!("settings: primary_shortcut: {}", e.message),
+                    format!("settings: {key}: {}", e.message),
                 )
-            })?;
+            })
+        };
+        if wanted.primary_shortcut != before.primary_shortcut {
+            accelerator("primary_shortcut", &wanted.primary_shortcut)?;
+        }
+        for ((key, now), (_, was)) in wanted
+            .record_shortcuts()
+            .into_iter()
+            .zip(before.record_shortcuts())
+        {
+            if let Some(now) = now
+                && Some(now) != was
+            {
+                accelerator(key, now)?;
+            }
         }
         let moved = wanted.library_dir != before.library_dir;
         if moved {
@@ -349,22 +381,43 @@ impl Core {
         Ok(())
     }
 
-    /// The Screen Recording permission, without prompting.
+    /// The permissions, without prompting.
     pub async fn permission_status(&self) -> Result<PermissionReply, CoreError> {
+        let recorder = self.hub.recorder();
         Ok(PermissionReply {
             screen_recording: self.services.capture.permission_status().await?,
+            microphone: recorder.mic_permission().await?,
+            input_monitoring: recorder.input_permission().await?,
         })
     }
 
-    /// Ask for a permission.
+    /// Ask for a permission. The reply has every permission's status.
     pub async fn request_permission(
         &self,
         kind: PermissionKind,
     ) -> Result<PermissionReply, CoreError> {
         match kind {
-            PermissionKind::ScreenRecording => Ok(PermissionReply {
-                screen_recording: self.services.capture.request_permission().await?,
-            }),
+            PermissionKind::ScreenRecording => {
+                let screen_recording = self.services.capture.request_permission().await?;
+                Ok(PermissionReply {
+                    screen_recording,
+                    ..self.permission_status().await?
+                })
+            }
+            PermissionKind::Microphone => {
+                let microphone = self.hub.recorder().request_mic_permission().await?;
+                Ok(PermissionReply {
+                    microphone,
+                    ..self.permission_status().await?
+                })
+            }
+            PermissionKind::InputMonitoring => {
+                let input_monitoring = self.hub.recorder().request_input_permission().await?;
+                Ok(PermissionReply {
+                    input_monitoring,
+                    ..self.permission_status().await?
+                })
+            }
         }
     }
 
@@ -375,6 +428,9 @@ impl Core {
         let ready = self.library_ready.get_or_try_init(|| async {
             self.services.library.warm().await?;
             prune(&self.settings, self.services.library.as_ref(), &self.events).await;
+            // Before any recording can start: crash recovery lists the
+            // unfinished bundles now and finishes them in the background.
+            self.hub.recover_unfinished().await;
             let settings = self.settings.clone();
             let library = self.services.library.clone();
             let events = self.events.clone();
@@ -388,6 +444,15 @@ impl Core {
         });
         if let Err(err) = ready.await {
             log::debug!("library: not ready: {err}");
+        }
+    }
+
+    /// Work the core does at launch without being asked: when the library
+    /// directory exists, open it, apply retention and recover recordings a
+    /// crash cut off (wave decision 9). Opening still writes nothing new.
+    pub async fn start_background(&self) {
+        if Path::new(&self.settings.get().library_dir).is_dir() {
+            self.library_ready().await;
         }
     }
 
@@ -605,6 +670,34 @@ impl Core {
         self.services.export.reveal(path).await
     }
 
+    /// Open a capture's media in its default app (`library.open`): the
+    /// edited picture of an edited still, the MP4 of a recording.
+    pub async fn library_open(&self, id: String) -> Result<(), CoreError> {
+        self.library_ready().await;
+        let item = self.services.library.get(id).await?;
+        self.services
+            .export
+            .open(PathBuf::from(&item.media_path))
+            .await
+    }
+
+    /// The user has seen a recovered recording (`library.ack_recovered`):
+    /// it stops being offered as recovered. A capture that is not marked
+    /// recovered comes back as it is.
+    pub async fn library_ack_recovered(&self, id: String) -> Result<CaptureItem, CoreError> {
+        self.library_ready().await;
+        let item = self.services.library.get(id).await?;
+        if !item.recovered {
+            return Ok(item);
+        }
+        let item = self.services.library.ack_recovered(item.id).await?;
+        self.emit(Event::LibraryChanged {
+            reason: LibraryChange::Updated,
+            id: Some(item.id.clone()),
+        });
+        Ok(item)
+    }
+
     /// Export a capture to the clipboard or a file.
     ///
     /// The format is the request's; else, for a file with a `path`, the one
@@ -641,6 +734,9 @@ impl Core {
         });
         self.library_ready().await;
         let item = self.services.library.get(request.id).await?;
+        if item.kind == CaptureKind::Video {
+            return self.export_video(item, request.destination, path).await;
+        }
         let bytes = match self.edits_of(&item).await? {
             Some(document) => self.rendered_as(&item, document, format, quality).await?,
             None => Self::media_as(&item, format, quality).await?,
@@ -664,6 +760,42 @@ impl Core {
                         let export = &self.services.export;
                         export
                             .save_new(dir, format, bytes, item.created_unix_ms)
+                            .await?
+                    }
+                };
+                self.saved.lock().insert(item.id, written.clone());
+                Ok(ExportReply {
+                    path: Some(written.to_string_lossy().into_owned()),
+                })
+            }
+        }
+    }
+
+    /// A recording's export: the file itself on the clipboard, or the MP4
+    /// copied (never re-encoded).
+    async fn export_video(
+        &self,
+        item: CaptureItem,
+        destination: ExportDestination,
+        path: Option<PathBuf>,
+    ) -> Result<ExportReply, CoreError> {
+        let media = PathBuf::from(&item.media_path);
+        let export = &self.services.export;
+        match destination {
+            ExportDestination::Clipboard => {
+                export.copy_file(media).await?;
+                Ok(ExportReply { path: None })
+            }
+            ExportDestination::File => {
+                let written = match path {
+                    Some(path) => {
+                        export.copy_file_to(media, path.clone()).await?;
+                        path
+                    }
+                    None => {
+                        let dir = PathBuf::from(&self.settings.get().export_dir);
+                        export
+                            .save_file_copy(dir, media, item.created_unix_ms)
                             .await?
                     }
                 };
@@ -927,6 +1059,84 @@ impl Core {
             id: Some(item.id.clone()),
         });
         Ok(item)
+    }
+}
+
+impl Core {
+    /// Warm what a recording needs before the user confirms
+    /// (`record.prepare`). Idempotent; a writer nobody starts is dropped
+    /// after 30 s.
+    pub async fn record_prepare(&self, request: RecordPrepareRequest) -> Result<(), CoreError> {
+        self.library_ready().await;
+        self.hub.prepare(request).await
+    }
+
+    /// Start recording (`record.start`). A refusal is also a
+    /// `record.failed`.
+    pub async fn record_start(
+        &self,
+        request: RecordStartRequest,
+    ) -> Result<RecordingState, CoreError> {
+        // Recovery has listed the unfinished bundles once this returns.
+        self.library_ready().await;
+        self.hub.start(request).await
+    }
+
+    /// Pause (`record.pause`); while counting down or paused, the state.
+    pub async fn record_pause(&self) -> Result<RecordingState, CoreError> {
+        self.hub.pause().await
+    }
+
+    /// Resume (`record.resume`); while not paused, the state.
+    pub async fn record_resume(&self) -> Result<RecordingState, CoreError> {
+        self.hub.resume().await
+    }
+
+    /// Stop, finish the file and index it (`record.stop`).
+    pub async fn record_stop(&self) -> Result<CaptureItem, CoreError> {
+        self.hub.stop().await
+    }
+
+    /// Stop and remove the recording's bundle (`record.discard`).
+    pub async fn record_discard(&self) -> Result<(), CoreError> {
+        self.hub.discard().await
+    }
+
+    /// Discard and start again on the same target (`record.restart`).
+    pub async fn record_restart(&self) -> Result<RecordingState, CoreError> {
+        self.hub.restart().await
+    }
+
+    /// Drop a marker (`record.marker`).
+    pub async fn record_marker(
+        &self,
+        request: RecordMarkerRequest,
+    ) -> Result<RecordMarkerReply, CoreError> {
+        Ok(RecordMarkerReply {
+            at_ms: self.hub.marker(request).await?,
+        })
+    }
+
+    /// The recording in progress, if any (`record.status`).
+    pub async fn record_status(&self) -> Result<RecordStatusReply, CoreError> {
+        Ok(RecordStatusReply {
+            state: self.hub.status().await,
+        })
+    }
+
+    /// Change the microphone while recording (`record.set_mic`).
+    pub async fn record_set_mic(
+        &self,
+        request: RecordSetMicRequest,
+    ) -> Result<RecordingState, CoreError> {
+        self.hub.set_mic(request).await
+    }
+
+    /// The audio input devices (`audio.devices`).
+    pub async fn audio_devices(&self) -> Result<AudioDevicesReply, CoreError> {
+        Ok(AudioDevicesReply {
+            inputs: self.hub.devices().await?,
+        })
     }
 }
 

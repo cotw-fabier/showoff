@@ -81,6 +81,19 @@ objc2-metal = { version = "0.3.2", features = ["objc2-io-surface"] }
 objc2-io-surface = "0.3.2"
 pollster = "1"
 
+# showoff-audio (wave 20261130195709-3). block2: completion blocks for
+# AVCaptureDevice permission requests.
+showoff-audio = { path = "crates/showoff-audio" }
+block2 = "0.6"
+
+# showoff-input (wave 20261130195709-4).
+showoff-input = { path = "crates/showoff-input" }
+
+# showoff-record (wave 20261130195709-2): AVAssetWriter / AVAssetReader.
+showoff-record = { path = "crates/showoff-record" }
+objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-core-media", "objc2-core-foundation", "AVAsset", "AVAssetReader", "AVAssetReaderOutput", "AVAssetTrack", "AVAssetWriter", "AVAssetWriterInput", "AVMediaFormat"] }
+objc2-core-media = { version = "0.3.2", default-features = false, features = ["std", "CMTime", "CMTimeRange", "CMSampleBuffer", "CMFormatDescription"] }
+
 [workspace.lints.rust]
 # Crates that need `unsafe` (capture, record, audio, input, ffi) override this
 # in their own manifest. See docs/CONVENTIONS.md.
