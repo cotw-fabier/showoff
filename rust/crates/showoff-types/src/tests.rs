@@ -101,6 +101,9 @@ fn item() -> CaptureItem {
         recovered: false,
         tracks: None,
         markers: None,
+        edited_unix_ms: None,
+        exported_path: None,
+        exported_unix_ms: None,
     }
 }
 
@@ -126,7 +129,9 @@ const SETTINGS: &str = concat!(
     r#""retention_days":null,"record_codec":"hevc","record_fps":60,"record_mic":false,"#,
     r#""record_mic_device":null,"record_system_audio":true,"record_countdown_s":0,"#,
     r#""record_clicks":true,"record_keys":false,"shortcut_record_stop":null,"#,
-    r#""shortcut_record_pause":null,"shortcut_record_marker":null}"#
+    r#""shortcut_record_pause":null,"shortcut_record_marker":null,"#,
+    r#""editor_cursor_size":1.0,"editor_cursor_smoothing":0.5,"editor_click_rings":true,"#,
+    r#""editor_hide_idle_cursor":false,"export_preset":"mp4-source"}"#
 );
 
 #[test]
@@ -174,9 +179,32 @@ fn the_op_table_is_the_contract() {
             (98, "record.status"),
             (99, "record.set_mic"),
             (100, "audio.devices"),
+            (110, "video.open"),
+            (111, "video.apply"),
+            (112, "video.end_gesture"),
+            (113, "video.undo"),
+            (114, "video.redo"),
+            (115, "video.attach_texture"),
+            (116, "video.close"),
+            (117, "video.hit_test"),
+            (118, "video.revert"),
+            (119, "video.play"),
+            (120, "video.pause"),
+            (121, "video.seek"),
+            (122, "video.step"),
+            (123, "video.waveform"),
+            (124, "video.filmstrip"),
+            (130, "export.presets"),
+            (131, "export.preset_save"),
+            (132, "export.preset_delete"),
+            (133, "export.enqueue"),
+            (134, "export.jobs"),
+            (135, "export.cancel"),
+            (136, "export.retry"),
+            (137, "export.remove"),
         ]
     );
-    assert_eq!(ABI_VERSION, 4);
+    assert_eq!(ABI_VERSION, 5);
     for op in Op::ALL {
         assert_eq!(Op::from_name(op.name()), Some(*op));
     }
@@ -203,6 +231,7 @@ fn error_codes_are_snake_case() {
         (ErrorCode::DisplayRemoved, "display_removed"),
         (ErrorCode::DiskLow, "disk_low"),
         (ErrorCode::StreamFailed, "stream_failed"),
+        (ErrorCode::JobNotFound, "job_not_found"),
     ];
     for (code, name) in codes {
         pin(&code, &format!("\"{name}\""));
@@ -295,7 +324,7 @@ fn settings_shape_and_defaults() {
     let json = serde_json::to_string(&full).unwrap();
     assert!(
         json.ends_with(&format!(
-            r#""shortcut_record_marker":null,"last_region":{{"display":1,"rect":{RECT}}}}}"#
+            r#""export_preset":"mp4-source","last_region":{{"display":1,"rect":{RECT}}}}}"#
         )),
         "{json}"
     );
@@ -1088,3 +1117,6 @@ fn an_m1_settings_file_takes_the_recording_defaults() {
     assert_eq!(read.record_clicks, defaults.record_clicks);
     assert_eq!(read.shortcut_record_marker, None);
 }
+
+#[cfg(test)]
+mod video_tests;

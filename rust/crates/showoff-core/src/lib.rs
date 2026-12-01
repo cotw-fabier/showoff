@@ -7,14 +7,20 @@
 
 mod codec;
 pub mod edit;
+mod export_queue;
 pub mod paths;
 pub mod real;
 mod real_record;
+pub mod real_video;
 mod record;
 pub mod recorder;
 pub mod services;
 pub mod settings;
 pub mod surface;
+mod video;
+pub mod video_backend;
+pub mod video_fx;
+mod video_session;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -39,6 +45,8 @@ pub use paths::{DATA_DIR_ENV, DataPaths};
 pub use services::{BoxFuture, Services};
 pub use settings::SettingsStore;
 pub use surface::{RetainedSurface, SURFACE_TTL, SurfaceRegistry};
+pub use video_backend::{PlayheadSink, UnsupportedVideo, VideoBackend, VideoPreview};
+pub use video_fx::FxLayers;
 
 use services::{LibraryService, Still, StillTarget};
 
@@ -57,6 +65,9 @@ pub struct CoreConfig {
     /// removal under a data root, so tests and development runs never fill
     /// the user's Trash.
     pub trash: Option<bool>,
+    /// Play the video editor's preview without sound (benchmarks, tests:
+    /// the clock is the host's, nothing reaches a speaker).
+    pub silent: bool,
 }
 
 /// Where the time of the last `capture.take` went, in milliseconds.
@@ -141,6 +152,10 @@ pub struct Core {
     /// The edit sessions and the engine thread; nothing runs until the
     /// first edit op or the first export of an edited capture.
     engine: edit::Engine,
+    /// The video edit sessions; nothing runs until the first `video.open`.
+    video: Arc<video_session::VideoHub>,
+    /// The render queue and the presets.
+    queue: Arc<export_queue::ExportQueue>,
 }
 
 impl std::fmt::Debug for Core {
@@ -160,12 +175,15 @@ impl Core {
         let paths = DataPaths::resolve(config.data_dir.as_deref())?;
         let settings = SettingsStore::open(&paths);
         let (events, _) = broadcast::channel(EVENT_BUFFER);
-        let services = real::services(
+        let mut services = real::services(
             &paths,
             PathBuf::from(settings.get().library_dir),
             config.trash.unwrap_or(!paths.rooted),
             events.clone(),
         );
+        if config.silent {
+            services.video = Arc::new(real_video::RealVideo { silent: true });
+        }
         Ok(Self::build(paths, settings, events, services))
     }
 
@@ -209,9 +227,28 @@ impl Core {
             services.recorder.clone(),
             saved.clone(),
         );
+        let engine = edit::Engine::new(services.library.clone(), events.clone());
+        let video = Arc::new(video_session::VideoHub::new(
+            services.library.clone(),
+            services.video.clone(),
+            events.clone(),
+            engine.presenter_slot(),
+            paths.data_dir.join("cache"),
+        ));
+        let queue = export_queue::ExportQueue::new(
+            events.clone(),
+            services.library.clone(),
+            services.export.clone(),
+            services.capture.clone(),
+            settings.clone(),
+            video.clone(),
+            &paths.data_dir,
+        );
         Self {
             hub,
-            engine: edit::Engine::new(services.library.clone(), events.clone()),
+            engine,
+            video,
+            queue,
             events,
             paths,
             settings,
@@ -645,6 +682,12 @@ impl Core {
                 id: id.clone(),
             });
         }
+        if let Some(session) = self.video.discard(&id).await {
+            self.emit(Event::VideoClosed {
+                session,
+                id: id.clone(),
+            });
+        }
         self.emit(Event::LibraryChanged {
             reason: LibraryChange::Removed,
             id: Some(id),
@@ -771,14 +814,26 @@ impl Core {
         }
     }
 
-    /// A recording's export: the file itself on the clipboard, or the MP4
-    /// copied (never re-encoded).
+    /// A recording's export. Unedited: the file itself on the clipboard,
+    /// or the MP4 copied (never re-encoded). Edited: see
+    /// [`Core::export_edited_video`].
     async fn export_video(
         &self,
         item: CaptureItem,
         destination: ExportDestination,
         path: Option<PathBuf>,
     ) -> Result<ExportReply, CoreError> {
+        if self.video_is_edited(&item).await {
+            let id = item.id.clone();
+            let clipboard = destination == ExportDestination::Clipboard;
+            let written = self.export_edited_video(item, clipboard, path).await?;
+            if let Some(written) = &written {
+                self.saved.lock().insert(id, written.clone());
+            }
+            return Ok(ExportReply {
+                path: written.map(|p| p.to_string_lossy().into_owned()),
+            });
+        }
         let media = PathBuf::from(&item.media_path);
         let export = &self.services.export;
         match destination {
@@ -894,7 +949,7 @@ impl Core {
     /// Whether the editing engine has been started in this process. It
     /// starts at the first edit op or the first export of an edited capture.
     pub fn engine_started(&self) -> bool {
-        self.engine.started()
+        self.engine.started() || self.video.started()
     }
 
     /// How long edits took to reach the screen since the last call.
@@ -1063,6 +1118,75 @@ impl Core {
 }
 
 impl Core {
+    /// Add an MP4 file to the library as a finished recording, as if it had
+    /// just been recorded: the first audio track counts as system audio,
+    /// the second as the microphone; `input` is an input track to keep
+    /// beside it. Not an op: the CLI and tests use it where there is no
+    /// screen to record. Announces `library.changed {added}`.
+    pub async fn import_video(
+        &self,
+        mp4: PathBuf,
+        scale: f64,
+        input: Option<PathBuf>,
+    ) -> Result<CaptureItem, CoreError> {
+        let probe = mp4.clone();
+        let probed =
+            match tokio::task::spawn_blocking(move || real_record::probe_video(&probe)).await {
+                Ok(probed) => probed?,
+                Err(e) => return Err(CoreError::new(ErrorCode::Internal, e.to_string())),
+            };
+        self.library_ready().await;
+        let library = &self.services.library;
+        let (item, bundle) = library
+            .begin_video(services::NewVideo {
+                width_px: probed.width_px,
+                height_px: probed.height_px,
+                scale,
+                source: CaptureSource {
+                    kind: SourceKind::Region,
+                    app: None,
+                    window_title: None,
+                    display: None,
+                },
+                created_unix_ms: now_unix_ms(),
+            })
+            .await?;
+        let copied =
+            std::fs::copy(&mp4, bundle.join(showoff_library::VIDEO_FILE)).and_then(
+                |_| match &input {
+                    Some(input) => {
+                        std::fs::copy(input, bundle.join(showoff_library::INPUT_FILE)).map(|_| ())
+                    }
+                    None => Ok(()),
+                },
+            );
+        if let Err(e) = copied {
+            let _ = library.discard(item.id.clone()).await;
+            return Err(CoreError::new(ErrorCode::Io, format!("import: {e}")));
+        }
+        let item = library
+            .finish_video(
+                item.id,
+                services::VideoMeta {
+                    duration_ms: probed.duration_ms,
+                    tracks: showoff_types::RecordedTracks {
+                        system_audio: probed.audio_tracks >= 1,
+                        mic: probed.audio_tracks >= 2,
+                        input: input.is_some(),
+                    },
+                    markers: Vec::new(),
+                    poster: probed.poster,
+                    size_px: Some((probed.width_px, probed.height_px)),
+                },
+            )
+            .await?;
+        self.emit(Event::LibraryChanged {
+            reason: LibraryChange::Added,
+            id: Some(item.id.clone()),
+        });
+        Ok(item)
+    }
+
     /// Warm what a recording needs before the user confirms
     /// (`record.prepare`). Idempotent; a writer nobody starts is dropped
     /// after 30 s.

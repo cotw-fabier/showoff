@@ -61,6 +61,7 @@ pub fn services(
         }),
         export: Arc::new(RealExport),
         recorder: Arc::new(crate::real_record::RealRecorder),
+        video: Arc::new(crate::real_video::RealVideo::default()),
     }
 }
 
@@ -312,6 +313,12 @@ fn capture_item(item: Item) -> CaptureItem {
             input: t.input,
         }),
         markers: item.markers,
+        edited_unix_ms: item.edited_unix_ms.and_then(|t| u64::try_from(t).ok()),
+        exported_path: item.exported.as_ref().map(|(path, _)| path_string(path)),
+        exported_unix_ms: item
+            .exported
+            .as_ref()
+            .and_then(|(_, at)| u64::try_from(*at).ok()),
     }
 }
 
@@ -526,6 +533,50 @@ impl LibraryService for RealLibrary {
 
     fn clear_edits(&self, id: String) -> BoxFuture<'_, Result<CaptureItem, CoreError>> {
         self.with(move |library| library.clear_edits(&id).map(capture_item))
+    }
+
+    fn project(&self, id: String) -> BoxFuture<'_, Result<Option<String>, CoreError>> {
+        self.with(move |library| library.project(&id))
+    }
+
+    fn save_project(
+        &self,
+        id: String,
+        json: String,
+        edited: bool,
+        changed_unix_ms: u64,
+    ) -> BoxFuture<'_, Result<CaptureItem, CoreError>> {
+        self.with(move |library| {
+            let at = i64::try_from(changed_unix_ms).unwrap_or(i64::MAX);
+            library
+                .save_project(&id, &json, edited, at)
+                .map(capture_item)
+        })
+    }
+
+    fn set_video_poster(
+        &self,
+        id: String,
+        image: Image,
+        png: Arc<[u8]>,
+    ) -> BoxFuture<'_, Result<CaptureItem, CoreError>> {
+        self.with(move |library| {
+            library
+                .set_video_poster(&id, &png, image.as_ref())
+                .map(capture_item)
+        })
+    }
+
+    fn set_exported(
+        &self,
+        id: String,
+        path: PathBuf,
+        unix_ms: u64,
+    ) -> BoxFuture<'_, Result<CaptureItem, CoreError>> {
+        self.with(move |library| {
+            let at = i64::try_from(unix_ms).unwrap_or(i64::MAX);
+            library.set_exported(&id, &path, at).map(capture_item)
+        })
     }
 
     fn begin_video(

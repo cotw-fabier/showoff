@@ -38,7 +38,7 @@ async fn ping_and_info_round_trip_through_the_dispatcher() {
     assert_eq!(reply.abi, ABI_VERSION);
     let info: CoreInfo =
         serde_json::from_value(call(&f.session, Op::CoreInfo, Value::Null).await.unwrap()).unwrap();
-    assert_eq!(info.abi, 4);
+    assert_eq!(info.abi, 5);
     assert_eq!(std::path::Path::new(&info.data_dir), f.dir.path());
 }
 
@@ -120,6 +120,10 @@ async fn ui_request_replies_empty_and_is_rebroadcast() {
     );
 }
 
+/// What `export.preset_save` of a good preset answers: it is saved (the
+/// presets file lives in the data directory, not behind a service).
+const PRESET_SAVE: Option<ErrorCode> = None;
+
 /// Every op is dispatched: a well-formed payload reaches the core (here over
 /// stand-in services, which answer `unsupported`, so no screen is needed),
 /// and a malformed one is `invalid_argument` for every op that takes a
@@ -130,6 +134,7 @@ async fn every_op_decodes_its_payload_and_reaches_the_core() {
     let unsupported = Some(ErrorCode::Unsupported);
     let not_found = Some(ErrorCode::NotFound);
     let not_recording = Some(ErrorCode::NotRecording);
+    let job_not_found = Some(ErrorCode::JobNotFound);
     let region =
         json!({"kind": "region", "display": 1, "rect": {"x": 0, "y": 0, "w": 10, "h": 10}});
     // (op, a good payload, the error a good payload gets, takes a payload)
@@ -246,6 +251,86 @@ async fn every_op_decodes_its_payload_and_reaches_the_core() {
             false,
         ),
         (Op::AudioDevices, Value::Null, unsupported, false),
+        // The video editor: `video.open` asks the library first; the other
+        // video ops name a session, and there is none.
+        (Op::VideoOpen, json!({"id": "a"}), unsupported, true),
+        (
+            Op::VideoApply,
+            json!({"session": 1, "command": {"op": "split", "at_us": 0}}),
+            not_found,
+            true,
+        ),
+        (Op::VideoEndGesture, json!({"session": 1}), not_found, true),
+        (Op::VideoUndo, json!({"session": 1}), not_found, true),
+        (Op::VideoRedo, json!({"session": 1}), not_found, true),
+        (
+            Op::VideoAttachTexture,
+            json!({"session": 1, "texture": 7}),
+            not_found,
+            true,
+        ),
+        (Op::VideoClose, json!({"session": 1}), not_found, true),
+        (
+            Op::VideoHitTest,
+            json!({"session": 1, "point": {"x": 1, "y": 2}, "tolerance": 4}),
+            not_found,
+            true,
+        ),
+        (Op::VideoRevert, json!({"session": 1}), not_found, true),
+        (
+            Op::VideoPlay,
+            json!({"session": 1, "rate": 2}),
+            not_found,
+            true,
+        ),
+        (Op::VideoPause, json!({"session": 1}), not_found, true),
+        (
+            Op::VideoSeek,
+            json!({"session": 1, "at_us": 0, "scrub": true}),
+            not_found,
+            true,
+        ),
+        (
+            Op::VideoStep,
+            json!({"session": 1, "frames": -1}),
+            not_found,
+            true,
+        ),
+        (
+            Op::VideoWaveform,
+            json!({"session": 1, "track": 2, "buckets": 100}),
+            not_found,
+            true,
+        ),
+        (
+            Op::VideoFilmstrip,
+            json!({"session": 1, "count": 10, "height_px": 48}),
+            not_found,
+            true,
+        ),
+        (Op::ExportPresets, Value::Null, None, false),
+        (
+            Op::ExportPresetSave,
+            json!({"name": "Mine", "format": "gif", "fps": 10, "audio": false}),
+            PRESET_SAVE,
+            true,
+        ),
+        (
+            Op::ExportPresetDelete,
+            json!({"id": "nope"}),
+            not_found,
+            true,
+        ),
+        (
+            Op::ExportEnqueue,
+            json!({"id": "a", "preset_id": "mp4-720p"}),
+            unsupported,
+            true,
+        ),
+        (Op::ExportJobs, Value::Null, None, false),
+        (Op::ExportCancel, json!({"job": 1}), job_not_found, true),
+        (Op::ExportRetry, json!({"job": 1}), job_not_found, true),
+        (Op::ExportRemove, json!({"job": 1}), job_not_found, true),
     ];
     // `hotkey.unregister` needs a main run loop to answer; its decoding is
     // covered below with the malformed payload.
@@ -291,6 +376,24 @@ async fn every_op_decodes_its_payload_and_reaches_the_core() {
             );
         }
     }
+    // The built-in presets, and they cannot be deleted.
+    let presets = call(&f.session, Op::ExportPresets, Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(presets["presets"][0]["id"], "mp4-source");
+    // The seven built-ins and the one the table saved.
+    assert_eq!(presets["presets"].as_array().unwrap().len(), 8);
+    assert_eq!(presets["presets"][7]["name"], "Mine");
+    let err = call(
+        &f.session,
+        Op::ExportPresetDelete,
+        json!({"id": "gif-480p"}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+    let jobs = call(&f.session, Op::ExportJobs, Value::Null).await;
+    assert_eq!(jobs.unwrap(), json!({"jobs": []}));
     let status = call(&f.session, Op::RecordStatus, Value::Null).await;
     assert_eq!(status.unwrap(), json!({"state": null}));
     let bad = call(&f.session, Op::HotkeyUnregister, json!({})).await;

@@ -195,6 +195,40 @@ pub trait LibraryService: Send + Sync + 'static {
     fn discard(&self, _id: String) -> BoxFuture<'_, Result<(), CoreError>> {
         unsupported("the library")
     }
+    /// A recording's saved video document (`project.json`), if it has one.
+    fn project(&self, _id: String) -> BoxFuture<'_, Result<Option<String>, CoreError>> {
+        unsupported("the library")
+    }
+    /// Save a recording's video document; `edited` says whether it differs
+    /// from the fresh one; `changed_unix_ms` is when it last changed.
+    fn save_project(
+        &self,
+        _id: String,
+        _json: String,
+        _edited: bool,
+        _changed_unix_ms: u64,
+    ) -> BoxFuture<'_, Result<CaptureItem, CoreError>> {
+        unsupported("the library")
+    }
+    /// Replace a recording's poster with a frame of the edited timeline and
+    /// make the thumbnail from it. `png` is the encoding of `image`.
+    fn set_video_poster(
+        &self,
+        _id: String,
+        _image: Image,
+        _png: Arc<[u8]>,
+    ) -> BoxFuture<'_, Result<CaptureItem, CoreError>> {
+        unsupported("the library")
+    }
+    /// Record the latest export of an edited video.
+    fn set_exported(
+        &self,
+        _id: String,
+        _path: PathBuf,
+        _unix_ms: u64,
+    ) -> BoxFuture<'_, Result<CaptureItem, CoreError>> {
+        unsupported("the library")
+    }
 }
 
 /// What the core needs from `showoff-dest`. Encoding is not here: it is a
@@ -258,6 +292,8 @@ pub struct Services {
     pub export: Arc<dyn ExportService>,
     /// Recording.
     pub recorder: Arc<dyn RecorderService>,
+    /// The video editor's engine side.
+    pub video: Arc<dyn crate::video_backend::VideoBackend>,
 }
 
 impl Services {
@@ -268,6 +304,7 @@ impl Services {
             library: Arc::new(Unsupported),
             export: Arc::new(Unsupported),
             recorder: Arc::new(crate::recorder::Unsupported),
+            video: Arc::new(crate::video_backend::UnsupportedVideo),
         }
     }
 }

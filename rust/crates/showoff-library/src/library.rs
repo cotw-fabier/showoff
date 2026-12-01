@@ -11,9 +11,9 @@ use showoff_dest::{Format, ImageRef, encode};
 use crate::error::LibraryError;
 use crate::index::{Index, Row, is_corruption};
 use crate::manifest::{
-    DOCUMENT_FILE, EDITED_FILE, EditedRef, MANIFEST_FILE, MANIFEST_VERSION, Manifest, MediaRef,
-    POSTER_FILE, STILL_FILE, THUMB_FILE, VIDEO_FILE, bundle_path, id_from_bundle_name, is_valid_id,
-    manifest_stamp, write_in_bundle,
+    DOCUMENT_FILE, EDITED_FILE, EditedRef, ExportedRef, MANIFEST_FILE, MANIFEST_VERSION, Manifest,
+    MediaRef, POSTER_FILE, PROJECT_FILE, STILL_FILE, THUMB_FILE, VIDEO_FILE, bundle_path,
+    id_from_bundle_name, is_valid_id, manifest_stamp, write_in_bundle,
 };
 use crate::thumb::{ThumbWorker, png_size, write_thumb};
 use crate::types::{
@@ -245,6 +245,8 @@ impl Library {
             recovered: row.recovered,
             tracks: row.tracks,
             markers: row.markers,
+            edited_unix_ms: row.edited_unix_ms,
+            exported: row.exported.map(|(path, at)| (PathBuf::from(path), at)),
         }
     }
 
@@ -344,6 +346,8 @@ impl Library {
             tracks: None,
             markers: None,
             poster: None,
+            edited_unix_ms: None,
+            exported: None,
             extra: serde_json::Map::new(),
         };
 
@@ -426,6 +430,8 @@ impl Library {
             tracks: None,
             markers: None,
             poster: None,
+            edited_unix_ms: None,
+            exported: None,
             extra: serde_json::Map::new(),
         };
         fs::create_dir_all(&self.library_dir)
@@ -753,14 +759,85 @@ impl Library {
 
     /// Saves the capture's annotation document (`document.json`, written
     /// whole or not at all) and records whether the capture now counts as
-    /// edited: pass `false` for a document with nothing in it. The edited
-    /// picture and the thumbnail are not touched; see
+    /// edited: pass `false` for a document with nothing in it, and the time
+    /// (`edited_unix_ms`, now). The edited picture and the thumbnail are not
+    /// touched; see
     /// [`Library::set_edited_image`].
     pub fn save_document(&self, id: &str, json: &str, edited: bool) -> Result<Item, LibraryError> {
         self.update_manifest(id, |bundle, manifest| {
             write_in_bundle(bundle, DOCUMENT_FILE, json.as_bytes())?;
             manifest.document = Some(DOCUMENT_FILE.to_owned());
             manifest.edited = edited;
+            manifest.edited_unix_ms = Some(now_unix_ms());
+            Ok(())
+        })
+    }
+
+    /// A recording's video document as saved (`project.json`), or `None`
+    /// when it has never been edited. The library does not look inside.
+    pub fn project(&self, id: &str) -> Result<Option<String>, LibraryError> {
+        let item = self.get(id)?;
+        let path = item.bundle_path.join(PROJECT_FILE);
+        match fs::read_to_string(&path) {
+            Ok(text) => Ok(Some(text)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(LibraryError::io(path, e)),
+        }
+    }
+
+    /// Saves a recording's video document (`project.json`, whole or not at
+    /// all), whether it counts as edited, and when it changed
+    /// (`edited_unix_ms`). `recording.mp4` is never touched.
+    pub fn save_project(
+        &self,
+        id: &str,
+        json: &str,
+        edited: bool,
+        changed_unix_ms: i64,
+    ) -> Result<Item, LibraryError> {
+        self.update_manifest(id, |bundle, manifest| {
+            if manifest.kind != Kind::Video {
+                return Err(LibraryError::Invalid(format!("{id} is not a video")));
+            }
+            write_in_bundle(bundle, PROJECT_FILE, json.as_bytes())?;
+            manifest.document = Some(PROJECT_FILE.to_owned());
+            manifest.edited = edited;
+            manifest.edited_unix_ms = Some(changed_unix_ms);
+            Ok(())
+        })
+    }
+
+    /// Replaces a recording's poster (`poster.png`) with a frame of the
+    /// edited timeline and makes the thumbnail from it, both before this
+    /// returns. The media stays `recording.mp4`.
+    pub fn set_video_poster(
+        &self,
+        id: &str,
+        png: &[u8],
+        pixels: ImageRef<'_>,
+    ) -> Result<Item, LibraryError> {
+        pixels.validate()?;
+        self.thumbs.wait_idle();
+        let item = self.update_manifest(id, |bundle, manifest| {
+            if manifest.kind != Kind::Video {
+                return Err(LibraryError::Invalid(format!("{id} is not a video")));
+            }
+            write_in_bundle(bundle, POSTER_FILE, png)?;
+            manifest.poster = Some(POSTER_FILE.to_owned());
+            Ok(())
+        })?;
+        write_thumb(&item.bundle_path, Some(pixels))?;
+        Ok(self.item_refreshed(item))
+    }
+
+    /// Records the latest export of an edited video: an absolute path
+    /// outside the bundle and when it finished.
+    pub fn set_exported(&self, id: &str, path: &Path, unix_ms: i64) -> Result<Item, LibraryError> {
+        self.update_manifest(id, |_, manifest| {
+            manifest.exported = Some(ExportedRef {
+                path: path.to_string_lossy().into_owned(),
+                unix_ms,
+            });
             Ok(())
         })
     }
@@ -805,6 +882,7 @@ impl Library {
             manifest.edited = false;
             manifest.edited_media = None;
             manifest.document = None;
+            manifest.edited_unix_ms = None;
             for name in [DOCUMENT_FILE, EDITED_FILE] {
                 match fs::remove_file(bundle.join(name)) {
                     Err(e) if e.kind() != std::io::ErrorKind::NotFound => {

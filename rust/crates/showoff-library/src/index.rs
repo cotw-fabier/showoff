@@ -12,10 +12,10 @@ use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use crate::manifest::{Manifest, MediaRef};
 use crate::types::{Kind, Query, Source, SourceKind, Tracks, VideoState};
 
-/// Bumped when the table layout changes. Version 2 (M1) is migrated in
-/// place; any other mismatch empties the index, which is then refilled
+/// Bumped when the table layout changes. Versions 2 (M1) and 3 (M2) are
+/// migrated in place; any other mismatch empties the index, which is then refilled
 /// from the bundles.
-pub(crate) const SCHEMA_VERSION: i64 = 3;
+pub(crate) const SCHEMA_VERSION: i64 = 4;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS captures (
@@ -45,7 +45,10 @@ CREATE TABLE IF NOT EXISTS captures (
     track_system_audio INTEGER,
     track_mic        INTEGER,
     track_input      INTEGER,
-    markers          TEXT
+    markers          TEXT,
+    edited_unix_ms   INTEGER,
+    exported_path    TEXT,
+    exported_unix_ms INTEGER
 );
 CREATE INDEX IF NOT EXISTS captures_newest ON captures (created_unix_ms DESC, id DESC);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -63,10 +66,18 @@ ALTER TABLE captures ADD COLUMN track_input INTEGER;
 ALTER TABLE captures ADD COLUMN markers TEXT;
 ";
 
+/// Version 3 to 4: the edit and export times (M3).
+const MIGRATE_3_TO_4: &str = "
+ALTER TABLE captures ADD COLUMN edited_unix_ms INTEGER;
+ALTER TABLE captures ADD COLUMN exported_path TEXT;
+ALTER TABLE captures ADD COLUMN exported_unix_ms INTEGER;
+";
+
 const COLUMNS: &str = "id, kind, created_unix_ms, width_px, height_px, scale, title, \
      source_kind, app, window_title, display, edited, media_file, bytes, \
      edited_file, edited_width_px, edited_height_px, state, duration_ms, recovered, \
-     track_system_audio, track_mic, track_input, markers";
+     track_system_audio, track_mic, track_input, markers, edited_unix_ms, exported_path, \
+     exported_unix_ms";
 
 /// Rows a list shows: everything but recordings in progress.
 const LISTED: &str = "state IS NOT 'recording'";
@@ -93,6 +104,9 @@ pub(crate) struct Row {
     pub recovered: bool,
     pub tracks: Option<Tracks>,
     pub markers: Option<Vec<u64>>,
+    pub edited_unix_ms: Option<i64>,
+    /// The latest export: absolute path and when.
+    pub exported: Option<(String, i64)>,
 }
 
 impl Row {
@@ -118,6 +132,11 @@ impl Row {
             recovered: manifest.recovered && manifest.kind == Kind::Video,
             tracks: manifest.tracks,
             markers: manifest.markers.clone(),
+            edited_unix_ms: manifest.edited_unix_ms,
+            exported: manifest
+                .exported
+                .as_ref()
+                .map(|e| (e.path.clone(), e.unix_ms)),
         }
     }
 
@@ -174,6 +193,11 @@ impl Row {
             markers: row
                 .get::<_, Option<String>>(23)?
                 .and_then(|json| serde_json::from_str(&json).ok()),
+            edited_unix_ms: row.get(24)?,
+            exported: match (row.get(25)?, row.get(26)?) {
+                (Some(path), Some(at)) => Some((path, at)),
+                _ => None,
+            },
         })
     }
 }
@@ -253,14 +277,22 @@ impl Index {
         }
         let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         let mut fresh = !existed;
-        if version == 2 {
+        if version == 2 || version == 3 {
+            let steps = if version == 2 {
+                format!("{MIGRATE_2_TO_3}{MIGRATE_3_TO_4}")
+            } else {
+                MIGRATE_3_TO_4.to_owned()
+            };
             conn.execute_batch(&format!(
-                "BEGIN; {MIGRATE_2_TO_3} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                "BEGIN; {steps} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
             ))
             .inspect_err(|_| {
                 let _ = conn.execute_batch("ROLLBACK");
             })?;
-            log::info!("index {} migrated from schema 2 to 3", path.display());
+            log::info!(
+                "index {} migrated from schema {version} to {SCHEMA_VERSION}",
+                path.display()
+            );
         } else if version != SCHEMA_VERSION {
             conn.execute_batch("DROP TABLE IF EXISTS captures; DROP TABLE IF EXISTS meta;")?;
             fresh = true;
@@ -293,9 +325,9 @@ impl Index {
              scale, title, source_kind, app, window_title, display, edited, media_file, bytes, \
              search, manifest_mtime_ns, manifest_len, edited_file, edited_width_px, \
              edited_height_px, state, duration_ms, recovered, track_system_audio, track_mic, \
-             track_input, markers) \
+             track_input, markers, edited_unix_ms, exported_path, exported_unix_ms) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
-             ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)",
+             ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)",
             params![
                 row.id,
                 row.kind.as_str(),
@@ -327,6 +359,9 @@ impl Index {
                 row.markers
                     .as_ref()
                     .and_then(|m| serde_json::to_string(m).ok()),
+                row.edited_unix_ms,
+                row.exported.as_ref().map(|e| e.0.as_str()),
+                row.exported.as_ref().map(|e| e.1),
             ],
         )?;
         Ok(())

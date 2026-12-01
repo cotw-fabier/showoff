@@ -174,6 +174,16 @@ pub struct CaptureItem {
     /// A video's markers, in video time in milliseconds. Absent for stills.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub markers: Option<Vec<u64>>,
+    /// When the capture's edit document last changed (autosave or close),
+    /// milliseconds since the Unix epoch. Absent when never edited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edited_unix_ms: Option<u64>,
+    /// The latest export of an edited video. Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exported_path: Option<String>,
+    /// When that export finished, milliseconds since the Unix epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exported_unix_ms: Option<u64>,
 }
 
 /// An image format for stills.
@@ -243,14 +253,25 @@ pub struct Settings {
     pub shortcut_record_pause: Option<String>,
     /// Global shortcut that drops a marker; `null` is unbound.
     pub shortcut_record_marker: Option<String>,
+    /// The video editor's cursor size for a new edit, 0.5 to 3.
+    pub editor_cursor_size: f32,
+    /// The video editor's cursor smoothing for a new edit, 0 to 1.
+    pub editor_cursor_smoothing: f32,
+    /// Click rings on for a new edit.
+    pub editor_click_rings: bool,
+    /// Hide an idle cursor in a new edit.
+    pub editor_hide_idle_cursor: bool,
+    /// The export preset used when none is named (an [`crate::ExportPreset`]
+    /// id).
+    pub export_preset: String,
     /// The last region captured, for "last region again".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_region: Option<DisplayRegion>,
 }
 
 impl Settings {
-    /// The settings a fresh install starts with (M1a decisions 3 and 4, M2
-    /// contract).
+    /// The settings a fresh install starts with (M1a decisions 3 and 4, the M2
+    /// and M3 contracts).
     /// The two directories depend on the data root, so the caller gives them.
     pub fn defaults(export_dir: impl Into<String>, library_dir: impl Into<String>) -> Self {
         Self {
@@ -274,6 +295,11 @@ impl Settings {
             shortcut_record_stop: None,
             shortcut_record_pause: None,
             shortcut_record_marker: None,
+            editor_cursor_size: 1.0,
+            editor_cursor_smoothing: 0.5,
+            editor_click_rings: true,
+            editor_hide_idle_cursor: false,
+            export_preset: crate::ExportPreset::DEFAULT_ID.to_owned(),
             last_region: None,
         }
     }
@@ -338,6 +364,11 @@ impl Settings {
         "shortcut_record_stop",
         "shortcut_record_pause",
         "shortcut_record_marker",
+        "editor_cursor_size",
+        "editor_cursor_smoothing",
+        "editor_click_rings",
+        "editor_hide_idle_cursor",
+        "export_preset",
         "last_region",
     ];
 
@@ -380,6 +411,15 @@ impl Settings {
             .is_some_and(|device| device.is_empty())
         {
             return invalid("settings: record_mic_device is empty (use null for the default)");
+        }
+        if !(0.5..=3.0).contains(&self.editor_cursor_size) {
+            return invalid("settings: editor_cursor_size must be 0.5 to 3");
+        }
+        if !(0.0..=1.0).contains(&self.editor_cursor_smoothing) {
+            return invalid("settings: editor_cursor_smoothing must be 0 to 1");
+        }
+        if self.export_preset.trim().is_empty() {
+            return invalid("settings: export_preset is empty");
         }
         for (key, shortcut) in self.record_shortcuts() {
             if shortcut.is_some_and(|s| s.trim().is_empty()) {
@@ -563,7 +603,7 @@ pub struct ExportReply {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UiRequest {
     /// For example `overlay.open`, `library.open`, `settings.open`,
-    /// `editor.open`.
+    /// `editor.open`, `export.queue`.
     pub action: String,
     /// The action's arguments, an object.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -584,6 +624,8 @@ pub enum LibraryChange {
     Rebuilt,
     /// An unfinished recording was finished by crash recovery.
     Recovered,
+    /// An edited video was exported (`exported_path` changed).
+    Exported,
 }
 
 /// The reply to an op that has nothing to say: `{}`.

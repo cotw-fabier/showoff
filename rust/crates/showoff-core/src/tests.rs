@@ -7,6 +7,7 @@ use showoff_types::{CaptureKind, CaptureSource, Permission, Rect, SourceKind};
 use super::*;
 
 mod record_tests;
+mod video_tests;
 use crate::services::{CaptureService, ExportService, LibraryService, Snapshot, Still};
 use crate::surface::tests::FakeSurface;
 
@@ -170,6 +171,9 @@ impl LibraryService for FakeLibrary {
                 recovered: false,
                 tracks: None,
                 markers: None,
+                edited_unix_ms: None,
+                exported_path: None,
+                exported_unix_ms: None,
             };
             items.push(item.clone());
             Ok(item)
@@ -324,6 +328,9 @@ impl FakeLibrary {
             recovered: false,
             tracks: None,
             markers: None,
+            edited_unix_ms: None,
+            exported_path: None,
+            exported_unix_ms: None,
         };
         items.push(item.clone());
         self.recording.lock().push(id);
@@ -493,6 +500,7 @@ fn with_fakes() -> Fakes {
         library: library.clone(),
         export: export.clone(),
         recorder: recorder.clone(),
+        video: Arc::new(crate::video_backend::UnsupportedVideo),
     };
     let core = Core::open_at(paths(&dir), services);
     Fakes {
@@ -534,7 +542,7 @@ fn ping_and_info_report_the_version_and_the_locations() {
     let core = open_bare(&dir);
     assert_eq!(core.ping().abi, ABI_VERSION);
     let info = core.info();
-    assert_eq!(info.abi, 4);
+    assert_eq!(info.abi, 5);
     assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
     assert_eq!(Path::new(&info.data_dir), core.data_dir());
     assert_eq!(
@@ -1294,6 +1302,7 @@ fn open_resolves_the_configured_data_dir() {
     let core = Core::open(CoreConfig {
         data_dir: Some(dir.path().to_path_buf()),
         trash: Some(false),
+        silent: false,
     })
     .unwrap();
     // `SHOWOFF_DATA_DIR`, if set for the test run, wins over the config.

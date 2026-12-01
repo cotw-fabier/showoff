@@ -20,6 +20,9 @@ showoff-audio = { workspace = true }
 # engine is only ever called from the `showoff-engine` thread (src/edit.rs).
 showoff-annot = { workspace = true }
 showoff-craft = { workspace = true }
+showoff-timeline = { workspace = true }
+showoff-fx = { workspace = true }
+serde = { workspace = true }
 png = { workspace = true }
 log = { workspace = true }
 parking_lot = { workspace = true }

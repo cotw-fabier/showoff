@@ -23,9 +23,9 @@ mod types;
 pub use error::LibraryError;
 pub use library::{INDEX_FILE_NAME, LIBRARY_DIR_NAME, Library, LibraryOptions, now_unix_ms};
 pub use manifest::{
-    BUNDLE_EXTENSION, DOCUMENT_FILE, EDITED_FILE, EditedRef, INPUT_FILE, MANIFEST_FILE,
-    MANIFEST_VERSION, Manifest, MediaRef, POSTER_FILE, STILL_FILE, THUMB_FILE, VIDEO_FILE,
-    bundle_path, id_from_bundle_name, is_valid_id,
+    BUNDLE_EXTENSION, DOCUMENT_FILE, EDITED_FILE, EditedRef, ExportedRef, INPUT_FILE,
+    MANIFEST_FILE, MANIFEST_VERSION, Manifest, MediaRef, POSTER_FILE, PROJECT_FILE, STILL_FILE,
+    THUMB_FILE, VIDEO_FILE, bundle_path, id_from_bundle_name, is_valid_id,
 };
 pub use thumb::{THUMB_MAX_PX, downscale, png_size, thumb_size, thumbnail_png};
 pub use types::{

@@ -189,6 +189,10 @@ pub struct Item {
     pub tracks: Option<Tracks>,
     /// Videos: marker times in ms of video time.
     pub markers: Option<Vec<u64>>,
+    /// When the edit document last changed.
+    pub edited_unix_ms: Option<i64>,
+    /// Videos: the latest export of the edited video and when it finished.
+    pub exported: Option<(PathBuf, i64)>,
 }
 
 /// A still to add. Give the encoded PNG, the pixels, or both.

@@ -380,6 +380,14 @@ impl RecordEvents for Forward {
         self.events.levels(mic_dbfs, system_dbfs);
     }
 
+    fn capture_frame(&self, host_ns: u64, frame: showoff_record::CaptureFrame) {
+        // What the frame shows, for mapping input points to video pixels
+        // in the editor (wave 20261130221546, decision 7).
+        if let Some(input) = self.input.lock().as_ref() {
+            input.capture_frame(host_ns, frame);
+        }
+    }
+
     fn ended(&self, reason: EndReason) {
         self.events.ended(match reason {
             EndReason::WindowClosed => TakeEnd::WindowClosed,
@@ -534,4 +542,38 @@ impl Take for RealTake {
         }
         self.stop_input();
     }
+}
+
+/// What [`probe_video`] learns about an MP4 file.
+pub(crate) struct ProbedVideo {
+    pub duration_ms: u64,
+    pub width_px: u32,
+    pub height_px: u32,
+    pub audio_tracks: usize,
+    pub poster: Option<Image>,
+}
+
+/// Decode an MP4 file through and take its poster (for
+/// [`crate::Core::import_video`]). Blocks.
+pub(crate) fn probe_video(mp4: &Path) -> Result<ProbedVideo, CoreError> {
+    let verified = showoff_record::verify(mp4).map_err(|e| {
+        CoreError::new(
+            ErrorCode::InvalidArgument,
+            format!("{}: {e}", mp4.display()),
+        )
+    })?;
+    if verified.frames == 0 || verified.width_px == 0 {
+        return Err(CoreError::new(
+            ErrorCode::InvalidArgument,
+            format!("{}: no video frames", mp4.display()),
+        ));
+    }
+    let duration = verified.video_end;
+    Ok(ProbedVideo {
+        duration_ms: u64::try_from(duration.as_millis()).unwrap_or(u64::MAX),
+        width_px: verified.width_px,
+        height_px: verified.height_px,
+        audio_tracks: verified.audio_ends.len(),
+        poster: poster_image(mp4, duration),
+    })
 }

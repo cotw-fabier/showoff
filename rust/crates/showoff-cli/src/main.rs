@@ -11,6 +11,7 @@
 
 mod edit;
 mod record;
+mod video;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -122,6 +123,11 @@ enum Command {
     Input {
         #[command(subcommand)]
         command: InputCommand,
+    },
+    /// Edit and export recordings. Headless.
+    Video {
+        #[command(subcommand)]
+        command: video::VideoCommand,
     },
     /// Ask a front-end to do something, for example `overlay.open`.
     Ui {
@@ -603,6 +609,9 @@ fn request(command: Command) -> Result<(Op, Value), String> {
             command: AudioCommand::Devices,
         } => (Op::AudioDevices, Value::Null),
         Command::Input { .. } => handled_earlier(),
+        Command::Video { command } => {
+            video::request(&command).ok_or("this video command is more than one op")?
+        }
         Command::Export(args) => {
             let destination = match args.to {
                 Some(Destination::Clipboard) => "clipboard",
@@ -867,6 +876,8 @@ async fn main() -> ExitCode {
     let core = match Core::open(CoreConfig {
         data_dir: cli.data_dir,
         trash: None,
+        // Headless: the video preview never makes a sound.
+        silent: true,
     }) {
         Ok(core) => Arc::new(core),
         Err(err) => {
@@ -881,6 +892,9 @@ async fn main() -> ExitCode {
             Some(edit::run(&core, &session, command, cli.events).await),
             None,
         ),
+        Command::Video { command } if video::request(&command).is_none() => {
+            (Some(video::run(&core, &session, command).await), None)
+        }
         other => (None, Some(other)),
     };
     if let Some(outcome) = own {
@@ -1001,6 +1015,15 @@ mod tests {
         assert_eq!(parse(&["info"]), (Op::CoreInfo, Value::Null));
         assert_eq!(parse(&["content"]), (Op::CaptureContent, Value::Null));
         assert_eq!(parse(&["settings", "get"]), (Op::SettingsGet, Value::Null));
+        assert_eq!(
+            parse(&["video", "preset-delete", "user-1"]),
+            (Op::ExportPresetDelete, json!({"id": "user-1"}))
+        );
+        assert_eq!(
+            parse(&["video", "presets"]),
+            (Op::ExportPresets, Value::Null)
+        );
+        assert_eq!(parse(&["video", "jobs"]), (Op::ExportJobs, Value::Null));
         assert_eq!(
             parse(&["permission", "status"]),
             (Op::PermissionStatus, Value::Null)

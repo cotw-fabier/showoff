@@ -10,21 +10,24 @@ use serde::{Deserialize, Serialize};
 mod dto;
 mod edit;
 mod record;
+mod video;
 
 pub use dto::*;
 pub use edit::*;
 pub use record::*;
+pub use video::*;
 
 /// Version of the C ABI, the op table and the DTO shapes. Bump on any change
 /// an older front-end cannot read.
-pub const ABI_VERSION: u32 = 4;
+pub const ABI_VERSION: u32 = 5;
 
 macro_rules! ops {
     ($( $(#[$doc:meta])* $variant:ident = $code:literal, $name:literal; )+) => {
         /// An operation a front-end can ask the core to perform.
         ///
         /// Codes are stable. Never reuse a retired code. 70 to 79 belong to
-        /// the edit session (79 is free); 90 to 99 to recording.
+        /// the edit session (79 is free); 90 to 99 to recording; 110 to 129 to
+        /// the video editor; 130 to 139 to the export queue.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         #[repr(u32)]
         pub enum Op {
@@ -150,6 +153,69 @@ ops! {
     /// The audio input devices. No payload. Replies with
     /// [`AudioDevicesReply`].
     AudioDevices = 100, "audio.devices";
+    /// Open a recording in the video editor. Payload: [`ItemId`]. Replies
+    /// with a full [`VideoState`]; an open capture returns its session.
+    VideoOpen = 110, "video.open";
+    /// Apply one video command. Payload: [`VideoApplyRequest`]. Replies with
+    /// a [`VideoState`], without the document when the call names a gesture.
+    VideoApply = 111, "video.apply";
+    /// End the current gesture. Payload: [`VideoSessionRef`]. Replies with a
+    /// full [`VideoState`].
+    VideoEndGesture = 112, "video.end_gesture";
+    /// Undo one step. Payload: [`VideoSessionRef`]. Replies with a full
+    /// [`VideoState`].
+    VideoUndo = 113, "video.undo";
+    /// Redo one step. Payload: [`VideoSessionRef`]. Replies with a full
+    /// [`VideoState`].
+    VideoRedo = 114, "video.redo";
+    /// Show the session's preview in a texture. Payload:
+    /// [`VideoAttachTextureRequest`]. Replies `{}`.
+    VideoAttachTexture = 115, "video.attach_texture";
+    /// Close a session. Payload: [`VideoSessionRef`]. Replies with the
+    /// capture's [`CaptureItem`].
+    VideoClose = 116, "video.close";
+    /// The annotations under a point at the playhead. Payload:
+    /// [`VideoHitTestRequest`]. Replies with [`EditHitTestReply`].
+    VideoHitTest = 117, "video.hit_test";
+    /// Back to the fresh document, as one undoable step. Payload:
+    /// [`VideoSessionRef`]. Replies with a full [`VideoState`].
+    VideoRevert = 118, "video.revert";
+    /// Play. Payload: [`VideoPlayRequest`]. Replies with a [`VideoState`].
+    VideoPlay = 119, "video.play";
+    /// Pause. Payload: [`VideoSessionRef`]. Replies with a [`VideoState`].
+    VideoPause = 120, "video.pause";
+    /// Move the playhead. Payload: [`VideoSeekRequest`]. Replies with a
+    /// [`VideoState`] once the frame is on screen.
+    VideoSeek = 121, "video.seek";
+    /// Move the playhead by frames. Payload: [`VideoStepRequest`]. Replies
+    /// with a [`VideoState`].
+    VideoStep = 122, "video.step";
+    /// An audio track's peaks. Payload: [`VideoWaveformRequest`]. Replies
+    /// with [`VideoWaveformReply`].
+    VideoWaveform = 123, "video.waveform";
+    /// Pictures along the timeline. Payload: [`VideoFilmstripRequest`].
+    /// Replies with [`VideoFilmstripReply`].
+    VideoFilmstrip = 124, "video.filmstrip";
+    /// The export presets. No payload. Replies with [`ExportPresetsReply`].
+    ExportPresets = 130, "export.presets";
+    /// Save a user preset. Payload: [`ExportPreset`] (no id: a new one).
+    /// Replies with the saved [`ExportPreset`].
+    ExportPresetSave = 131, "export.preset_save";
+    /// Delete a user preset. Payload: [`PresetId`]. Replies `{}`.
+    ExportPresetDelete = 132, "export.preset_delete";
+    /// Queue an export. Payload: [`ExportEnqueueRequest`]. Replies with the
+    /// new [`ExportJob`].
+    ExportEnqueue = 133, "export.enqueue";
+    /// This launch's export jobs. No payload. Replies with
+    /// [`ExportJobsReply`].
+    ExportJobs = 134, "export.jobs";
+    /// Cancel a job. Payload: [`JobRef`]. Replies with the [`ExportJob`].
+    ExportCancel = 135, "export.cancel";
+    /// Run a failed or cancelled job again. Payload: [`JobRef`]. Replies
+    /// with the new [`ExportJob`].
+    ExportRetry = 136, "export.retry";
+    /// Forget a queued or finished job. Payload: [`JobRef`]. Replies `{}`.
+    ExportRemove = 137, "export.remove";
 }
 
 impl Op {
@@ -207,6 +273,8 @@ pub enum ErrorCode {
     /// `record.failed` after an automatic stop, or a writer failure: the
     /// screen stream failed.
     StreamFailed,
+    /// The export job named does not exist.
+    JobNotFound,
 }
 
 /// An error returned to a front-end.
@@ -368,6 +436,45 @@ pub enum Event {
     AudioDevices {
         /// Every audio input device now.
         inputs: Vec<AudioDevice>,
+    },
+    /// A video session's document changed. For windows other than the one
+    /// that made the change.
+    #[serde(rename = "video.changed")]
+    VideoChanged {
+        /// The session.
+        session: u64,
+        /// The session's revision now.
+        revision: u64,
+        /// Whether there is a step to undo.
+        can_undo: bool,
+        /// Whether there is a step to redo.
+        can_redo: bool,
+    },
+    /// The playhead moved: about 30 a second while playing, once after a
+    /// seek.
+    #[serde(rename = "video.playhead")]
+    VideoPlayhead {
+        /// The session.
+        session: u64,
+        /// The playhead, in timeline time.
+        at_us: i64,
+        /// Whether it is playing.
+        playing: bool,
+    },
+    /// A video session ended: it was closed, or its capture was deleted.
+    #[serde(rename = "video.closed")]
+    VideoClosed {
+        /// The session.
+        session: u64,
+        /// The capture it was editing.
+        id: String,
+    },
+    /// An export job changed state, or made progress (about 4 a second
+    /// while running).
+    #[serde(rename = "export.progress")]
+    ExportProgress {
+        /// The job now.
+        job: ExportJob,
     },
     /// A front-end asked for a UI action through `ui.request`.
     #[serde(rename = "ui.requested")]

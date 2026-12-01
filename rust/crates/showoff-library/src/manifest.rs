@@ -14,7 +14,9 @@
 //!                   recording, a plain MP4 once finished)
 //!   input.soit      the input track
 //!   poster.png      a frame, once finished or recovered
-//!   thumb.png       made from the poster
+//!   thumb.png       made from the poster (the edited timeline's, once
+//!                   the video editor has closed on it)
+//!   project.json    the video document, once edited
 //! ```
 
 use std::fs;
@@ -44,6 +46,8 @@ pub const VIDEO_FILE: &str = "recording.mp4";
 pub const INPUT_FILE: &str = "input.soit";
 /// The poster frame of a recording.
 pub const POSTER_FILE: &str = "poster.png";
+/// The video document of an edited recording (wave 20261130221546).
+pub const PROJECT_FILE: &str = "project.json";
 /// The manifest version this build writes and the newest it reads.
 ///
 /// The fields added for editing (`document`, `edited_media`) are optional,
@@ -73,6 +77,15 @@ pub struct EditedRef {
     pub width_px: u32,
     /// Its height in pixels.
     pub height_px: u32,
+}
+
+/// The latest export of an edited video (outside the bundle).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportedRef {
+    /// The file written, an absolute path.
+    pub path: String,
+    /// When it was finished.
+    pub unix_ms: i64,
 }
 
 /// `manifest.json`: all that is needed to rebuild the index.
@@ -131,6 +144,12 @@ pub struct Manifest {
     /// Videos: file name of the poster frame inside the bundle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poster: Option<String>,
+    /// When the edit document last changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edited_unix_ms: Option<i64>,
+    /// Videos: the latest export of the edited video.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exported: Option<ExportedRef>,
     /// Unknown keys, preserved.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,

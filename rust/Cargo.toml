@@ -94,6 +94,20 @@ showoff-record = { path = "crates/showoff-record" }
 objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-core-media", "objc2-core-foundation", "AVAsset", "AVAssetReader", "AVAssetReaderOutput", "AVAssetTrack", "AVAssetWriter", "AVAssetWriterInput", "AVMediaFormat"] }
 objc2-core-media = { version = "0.3.2", default-features = false, features = ["std", "CMTime", "CMTimeRange", "CMSampleBuffer", "CMFormatDescription"] }
 
+# showoff-timeline (wave 20261130221546-3): the video document. showoff-fx
+# (wave 20261130221546-4): cursor, clicks and auto zoom from the input track.
+showoff-timeline = { path = "crates/showoff-timeline" }
+showoff-fx = { path = "crates/showoff-fx" }
+# FilmCraft, same pin (wave 20261130221546-2 and -5). Only showoff-craft may
+# depend on these. VideoToolbox decode and encode, media probing, export.
+filmcraft-platform = { git = "https://github.com/storytold/filmcraft", rev = "431d5df1b1d0d2f4732e7b3d9140787ea96df575" }
+filmcraft-media = { git = "https://github.com/storytold/filmcraft", rev = "431d5df1b1d0d2f4732e7b3d9140787ea96df575" }
+filmcraft-export = { git = "https://github.com/storytold/filmcraft", rev = "431d5df1b1d0d2f4732e7b3d9140787ea96df575" }
+# Our GIF writer (wave 20261130221546-5): MIT / Apache-2.0.
+gif = "0.14"
+color_quant = "1.1"
+rayon = "1"
+
 [workspace.lints.rust]
 # Crates that need `unsafe` (capture, record, audio, input, ffi) override this
 # in their own manifest. See docs/CONVENTIONS.md.

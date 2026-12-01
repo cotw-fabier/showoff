@@ -14,6 +14,11 @@ use showoff_types::{
     LibraryListRequest, Op, PermissionRequest, RecordMarkerRequest, RecordPrepareRequest,
     RecordSetMicRequest, RecordStartRequest, SnapshotRequest, TakeRequest, UiRequest,
 };
+use showoff_types::{
+    ExportEnqueueRequest, ExportPreset, JobRef, PresetId, VideoApplyRequest,
+    VideoAttachTextureRequest, VideoFilmstripRequest, VideoHitTestRequest, VideoPlayRequest,
+    VideoSeekRequest, VideoSessionRef, VideoStepRequest, VideoWaveformRequest,
+};
 use tokio::sync::broadcast;
 
 pub use showoff_core::BoxFuture;
@@ -194,6 +199,96 @@ impl CoreBackend for Core {
                     encode(&self.record_set_mic(request).await?)
                 }
                 Op::AudioDevices => encode(&self.audio_devices().await?),
+                Op::VideoOpen => {
+                    let id: ItemId = decode(op, &payload)?;
+                    encode(&self.video_open(id.id).await?)
+                }
+                Op::VideoApply => {
+                    let request: VideoApplyRequest = decode(op, &payload)?;
+                    encode(&self.video_apply(request).await?)
+                }
+                Op::VideoEndGesture => {
+                    let request: VideoSessionRef = decode(op, &payload)?;
+                    encode(&self.video_end_gesture(request.session).await?)
+                }
+                Op::VideoUndo => {
+                    let request: VideoSessionRef = decode(op, &payload)?;
+                    encode(&self.video_undo(request.session).await?)
+                }
+                Op::VideoRedo => {
+                    let request: VideoSessionRef = decode(op, &payload)?;
+                    encode(&self.video_redo(request.session).await?)
+                }
+                Op::VideoAttachTexture => {
+                    let request: VideoAttachTextureRequest = decode(op, &payload)?;
+                    self.video_attach_texture(request.session, request.texture)
+                        .await?;
+                    empty()
+                }
+                Op::VideoClose => {
+                    let request: VideoSessionRef = decode(op, &payload)?;
+                    encode(&self.video_close(request.session).await?)
+                }
+                Op::VideoHitTest => {
+                    let request: VideoHitTestRequest = decode(op, &payload)?;
+                    encode(&self.video_hit_test(request).await?)
+                }
+                Op::VideoRevert => {
+                    let request: VideoSessionRef = decode(op, &payload)?;
+                    encode(&self.video_revert(request.session).await?)
+                }
+                Op::VideoPlay => {
+                    let request: VideoPlayRequest = decode(op, &payload)?;
+                    encode(&self.video_play(request.session, request.rate).await?)
+                }
+                Op::VideoPause => {
+                    let request: VideoSessionRef = decode(op, &payload)?;
+                    encode(&self.video_pause(request.session).await?)
+                }
+                Op::VideoSeek => {
+                    let request: VideoSeekRequest = decode(op, &payload)?;
+                    encode(&self.video_seek(request).await?)
+                }
+                Op::VideoStep => {
+                    let request: VideoStepRequest = decode(op, &payload)?;
+                    encode(&self.video_step(request).await?)
+                }
+                Op::VideoWaveform => {
+                    let request: VideoWaveformRequest = decode(op, &payload)?;
+                    encode(&self.video_waveform(request).await?)
+                }
+                Op::VideoFilmstrip => {
+                    let request: VideoFilmstripRequest = decode(op, &payload)?;
+                    encode(&self.video_filmstrip(request).await?)
+                }
+                Op::ExportPresets => encode(&self.export_presets().await?),
+                Op::ExportPresetSave => {
+                    let preset: ExportPreset = decode(op, &payload)?;
+                    encode(&self.export_preset_save(preset).await?)
+                }
+                Op::ExportPresetDelete => {
+                    let request: PresetId = decode(op, &payload)?;
+                    self.export_preset_delete(request.id).await?;
+                    empty()
+                }
+                Op::ExportEnqueue => {
+                    let request: ExportEnqueueRequest = decode(op, &payload)?;
+                    encode(&self.export_enqueue(request).await?)
+                }
+                Op::ExportJobs => encode(&self.export_jobs().await?),
+                Op::ExportCancel => {
+                    let request: JobRef = decode(op, &payload)?;
+                    encode(&self.export_cancel(request.job).await?)
+                }
+                Op::ExportRetry => {
+                    let request: JobRef = decode(op, &payload)?;
+                    encode(&self.export_retry(request.job).await?)
+                }
+                Op::ExportRemove => {
+                    let request: JobRef = decode(op, &payload)?;
+                    self.export_remove(request.job).await?;
+                    empty()
+                }
             }
         })
     }

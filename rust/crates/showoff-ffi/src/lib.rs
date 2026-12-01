@@ -342,6 +342,7 @@ pub unsafe extern "C" fn so_core_init(config_json: *const u8, len: usize) -> i32
         let global = match global_or_start(CoreConfig {
             data_dir: requested.clone(),
             trash: None,
+            silent: false,
         }) {
             Ok(global) => global,
             Err(message) => return fail(status::INTERNAL, message),

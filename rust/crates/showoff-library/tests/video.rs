@@ -11,8 +11,8 @@ use common::*;
 use showoff_dest::AlphaMode;
 use showoff_library::{
     DeleteMode, INDEX_FILE_NAME, INPUT_FILE, Kind, Library, LibraryError, LibraryOptions,
-    MANIFEST_FILE, NewVideo, POSTER_FILE, Query, Source, SourceKind, THUMB_FILE, Tracks,
-    VIDEO_FILE, VideoMeta, VideoState,
+    MANIFEST_FILE, NewVideo, POSTER_FILE, PROJECT_FILE, Query, Source, SourceKind, THUMB_FILE,
+    Tracks, VIDEO_FILE, VideoMeta, VideoState,
 };
 
 const T0: i64 = 1_796_052_907_000;
@@ -374,6 +374,9 @@ fn an_m1_index_is_migrated_in_place() {
             "track_mic",
             "track_input",
             "markers",
+            "edited_unix_ms",
+            "exported_path",
+            "exported_unix_ms",
         ] {
             conn.execute_batch(&format!("ALTER TABLE captures DROP COLUMN {column}"))
                 .unwrap();
@@ -392,7 +395,7 @@ fn an_m1_index_is_migrated_in_place() {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 3);
+    assert_eq!(version, 4);
 
     // An index of an unknown schema is rebuilt from the bundles instead.
     conn.execute("UPDATE captures SET title = 'stale'", [])
@@ -401,4 +404,76 @@ fn an_m1_index_is_migrated_in_place() {
     drop(conn);
     let library = open(dir.path());
     assert_eq!(library.get(&id).unwrap().title, "Notes: list");
+}
+
+/// The video editor's bundle fields (M3): the project, its edit time, the
+/// edited poster and the latest export, kept through a rebuild.
+#[test]
+fn a_video_project_poster_and_export_are_stored() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = open(dir.path());
+    let id = finished(&library, "Mail", "Inbox", T0);
+    assert_eq!(library.project(&id).unwrap(), None);
+    let item = library
+        .save_project(&id, r#"{"version":1}"#, true, T0 + 100)
+        .unwrap();
+    assert!(item.edited);
+    assert_eq!(item.edited_unix_ms, Some(T0 + 100));
+    assert_eq!(item.media_path, item.bundle_path.join(VIDEO_FILE));
+    assert_eq!(
+        library.project(&id).unwrap().as_deref(),
+        Some(r#"{"version":1}"#)
+    );
+    assert!(item.bundle_path.join(PROJECT_FILE).is_file());
+
+    let pixels = image(64, 36, AlphaMode::Opaque);
+    let png = png(64, 36);
+    let item = library
+        .set_video_poster(&id, &png, pixels.as_ref())
+        .unwrap();
+    assert!(item.thumb_ready);
+    assert_eq!(fs::read(item.bundle_path.join(POSTER_FILE)).unwrap(), png);
+
+    let out = dir.path().join("out.mp4");
+    let item = library.set_exported(&id, &out, T0 + 200).unwrap();
+    assert_eq!(item.exported, Some((out.clone(), T0 + 200)));
+
+    // Not for stills.
+    let still_id = library.add_still(still("Notes", "list", T0)).unwrap().id;
+    assert!(library.save_project(&still_id, "{}", true, T0).is_err());
+
+    // A rebuild from the manifests keeps it all.
+    drop(library);
+    fs::remove_file(dir.path().join(INDEX_FILE_NAME)).unwrap();
+    let library = open(dir.path());
+    let item = library.get(&id).unwrap();
+    assert!(item.edited);
+    assert_eq!(item.edited_unix_ms, Some(T0 + 100));
+    assert_eq!(item.exported, Some((out, T0 + 200)));
+}
+
+/// An M2 index (schema 3) gains the M3 columns in place.
+#[test]
+fn an_m2_index_is_migrated_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = {
+        let library = open(dir.path());
+        finished(&library, "Mail", "Inbox", T0)
+    };
+    let index = dir.path().join(INDEX_FILE_NAME);
+    {
+        let conn = rusqlite::Connection::open(&index).unwrap();
+        for column in ["edited_unix_ms", "exported_path", "exported_unix_ms"] {
+            conn.execute_batch(&format!("ALTER TABLE captures DROP COLUMN {column}"))
+                .unwrap();
+        }
+        conn.execute("UPDATE captures SET title = 'kept from the index'", [])
+            .unwrap();
+        conn.pragma_update(None, "user_version", 3).unwrap();
+    }
+    let library = open(dir.path());
+    let item = library.get(&id).unwrap();
+    assert_eq!(item.title, "kept from the index");
+    assert_eq!(item.edited_unix_ms, None);
+    assert_eq!(item.exported, None);
 }

@@ -278,6 +278,11 @@ impl Engine {
         self.worker.lock().is_some()
     }
 
+    /// The presenter slot, shared with the video sessions.
+    pub fn presenter_slot(&self) -> Arc<RwLock<Option<SurfacePresenter>>> {
+        self.presenter.clone()
+    }
+
     pub fn set_presenter(&self, presenter: Option<SurfacePresenter>) {
         *self.presenter.write() = presenter;
     }

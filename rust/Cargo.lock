@@ -876,7 +876,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -1194,6 +1194,29 @@ dependencies = [
  "rayon",
  "serde",
  "thiserror",
+]
+
+[[package]]
+name = "filmcraft-platform"
+version = "0.21.0"
+source = "git+https://github.com/storytold/filmcraft?rev=431d5df1b1d0d2f4732e7b3d9140787ea96df575#431d5df1b1d0d2f4732e7b3d9140787ea96df575"
+dependencies = [
+ "craft-video",
+ "filmcraft-bitstream",
+ "filmcraft-codecs",
+ "filmcraft-color",
+ "filmcraft-export",
+ "filmcraft-frame",
+ "filmcraft-isobmff",
+ "filmcraft-time",
+ "libc",
+ "libloading",
+ "log",
+ "objc2-core-foundation",
+ "objc2-core-media",
+ "objc2-core-video",
+ "objc2-video-toolbox",
+ "windows",
 ]
 
 [[package]]
@@ -2067,6 +2090,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "05ec576860167a15dd9fce7fbee7512beb4e31f532159d3482d1f9c6caedf31d"
 dependencies = [
  "bitflags 2.13.2",
+ "block2",
  "dispatch2",
  "objc2",
  "objc2-core-audio",
@@ -2082,10 +2106,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d425caf1df73233f29fd8a5c3e5edbc30d2d4307870f802d18f00d83dc5141a6"
 dependencies = [
  "bitflags 2.13.2",
+ "block2",
  "objc2",
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-io-surface",
+ "objc2-metal",
 ]
 
 [[package]]
@@ -2166,6 +2192,23 @@ dependencies = [
  "objc2",
  "objc2-core-foundation",
  "objc2-core-graphics",
+ "objc2-foundation",
+ "objc2-metal",
+]
+
+[[package]]
+name = "objc2-video-toolbox"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "05bf9a3c14831a7d9641b0d81d87dd913ee238a012b2fde27db5a84b56f5df3e"
+dependencies = [
+ "bitflags 2.13.2",
+ "block2",
+ "objc2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-media",
+ "objc2-core-video",
  "objc2-foundation",
  "objc2-metal",
 ]
@@ -2636,7 +2679,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -2804,16 +2847,19 @@ dependencies = [
  "log",
  "parking_lot",
  "png",
+ "serde",
  "serde_json",
  "showoff-annot",
  "showoff-audio",
  "showoff-capture",
  "showoff-craft",
  "showoff-dest",
+ "showoff-fx",
  "showoff-hotkey",
  "showoff-input",
  "showoff-library",
  "showoff-record",
+ "showoff-timeline",
  "showoff-types",
  "tempfile",
  "tokio",
@@ -2823,20 +2869,29 @@ dependencies = [
 name = "showoff-craft"
 version = "0.0.1"
 dependencies = [
+ "color_quant",
  "filmcraft-engine",
+ "filmcraft-export",
  "filmcraft-frame",
  "filmcraft-geom",
  "filmcraft-gpu",
+ "filmcraft-media",
+ "filmcraft-platform",
  "filmcraft-project",
  "filmcraft-render",
  "filmcraft-time",
+ "gif",
+ "image-webp",
  "objc2-core-foundation",
  "objc2-io-surface",
  "objc2-metal",
  "png",
  "pollster",
+ "rayon",
  "serde_json",
  "showoff-annot",
+ "showoff-audio",
+ "showoff-timeline",
  "tempfile",
  "thiserror",
  "wgpu",
@@ -2883,6 +2938,13 @@ dependencies = [
 [[package]]
 name = "showoff-fx"
 version = "0.0.1"
+dependencies = [
+ "png",
+ "proptest",
+ "serde",
+ "serde_json",
+ "showoff-input",
+]
 
 [[package]]
 name = "showoff-hotkey"
@@ -2944,9 +3006,21 @@ dependencies = [
  "screencapturekit",
  "showoff-audio",
  "showoff-capture",
+ "showoff-input",
  "tempfile",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "showoff-timeline"
+version = "0.0.1"
+dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
+ "showoff-annot",
+ "thiserror",
 ]
 
 [[package]]
@@ -3435,7 +3509,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
