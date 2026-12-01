@@ -72,6 +72,7 @@ enum Msg {
         showoff_annot::Document,
         Option<Sender<Result<(), CraftError>>>,
     ),
+    Blank(Sender<Result<PresenterState, CraftError>>),
     Pause(Sender<Result<PresenterState, CraftError>>),
     Resume(Sender<Result<PresenterState, CraftError>>),
     State(Sender<PresenterState>),
@@ -161,6 +162,14 @@ impl Presenter {
         })?
     }
 
+    /// Show no slide: the background colour alone, silent (a show's stage
+    /// while a live scene is on, wave 20261201054417 decision 8). Live
+    /// annotations are dropped; the next [`Presenter::show`] brings a
+    /// slide back. Answers once the blank frame is on screen.
+    pub fn blank(&self) -> Result<PresenterState, CraftError> {
+        self.ask(Msg::Blank)?
+    }
+
     /// The live annotations changed. Returns at once; the change is drawn
     /// on the next frame (changes closer together than a frame are
     /// coalesced, the newest wins).
@@ -238,6 +247,11 @@ impl Worker {
         frame_doc.kind = DocKind::Storyboard;
         frame_doc.primary = None;
         frame_doc.annotations.objects.clear();
+        // A show's live sources are not imported (they are being recorded,
+        // or do not exist yet); only slides and clips are shown here.
+        frame_doc.media.retain(|m| m.angle.is_none());
+        frame_doc.angles.clear();
+        frame_doc.scenes.clear();
         frame_doc.markers.clear();
         frame_doc.camera.keys.clear();
         frame_doc.camera.base = showoff_annot::Rect::new(
@@ -331,6 +345,14 @@ impl Worker {
                     }
                     let _ = reply.send(self.show(media, source_us, live));
                 }
+                Some(Msg::Blank(reply)) => {
+                    if let Some((_, waiters)) = pending.take() {
+                        for w in waiters {
+                            let _ = w.send(Ok(()));
+                        }
+                    }
+                    let _ = reply.send(self.blank());
+                }
                 Some(Msg::Attach(present, reply)) => {
                     let _ = reply.send(self.preview.attach(present));
                 }
@@ -401,6 +423,24 @@ impl Worker {
         shared.set_quiet(false);
         shown?;
         self.play_if_video()?;
+        Ok(self.state())
+    }
+
+    fn blank(&mut self) -> Result<PresenterState, CraftError> {
+        self.slide = None;
+        self.live.objects.clear();
+        self.preview.pause()?;
+        let shared = self.project.shared();
+        shared.set_quiet(true);
+        let synced = self.sync();
+        if synced.is_err() {
+            shared.set_quiet(false);
+        }
+        synced?;
+        self.last_live = Some(Instant::now());
+        let shown = self.preview.seek(0, false);
+        shared.set_quiet(false);
+        shown?;
         Ok(self.state())
     }
 

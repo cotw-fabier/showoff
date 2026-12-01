@@ -108,11 +108,14 @@ fn hold_split(
 /// The scene of `doc`, with media paths resolved against `bundle`.
 ///
 /// `facts` holds what the engine knows of each media id (size, rate); the
-/// document's own sizes are used when the engine has none.
+/// document's own sizes are used when the engine has none. `fx` is the
+/// primary recording's; `media_fx` holds the fx of other media (the live
+/// angles of a show), each in that media's pixels and source time.
 pub(crate) fn scene_for(
     doc: &VideoDocument,
     bundle: &Path,
     fx: &FxLayers,
+    media_fx: &[(String, FxLayers)],
     facts: &dyn Fn(&str) -> Option<Facts>,
 ) -> Scene {
     let primary: Option<String> = compat::primary(doc).map(str::to_owned);
@@ -249,9 +252,11 @@ pub(crate) fn scene_for(
             return vec![whole];
         };
         if compat::hold(c) {
-            // A hold clip: the last frame for its whole length.
+            // A hold clip: the frame at its source in point (a clip scene
+            // whose out point is before the file's end), at most the last
+            // frame, for its whole length.
             return vec![MediaClip {
-                hold_us: Some(last),
+                hold_us: Some(c.source_in_us.clamp(0, last)),
                 ..whole
             }];
         }
@@ -376,12 +381,59 @@ pub(crate) fn scene_for(
         };
         if let Some(cursor) = &fx.cursor {
             under.extend(
-                cursor_units(cursor, place.offset)
+                cursor_units(cursor, place)
                     .into_iter()
                     .map(|u| lane(vec![u])),
             );
         }
-        under.extend(ring_lanes(&fx.clicks, place.offset).into_iter().map(lane));
+        under.extend(ring_lanes(&fx.clicks, place).into_iter().map(lane));
+    }
+    // The cursor and clicks of every other media with an input track (a
+    // show's live angles), over that media's runs, placed as it is.
+    let mut media_over: Vec<Lane> = Vec::new();
+    for (media_id, mfx) in media_fx {
+        if Some(media_id) == primary.as_ref() {
+            continue;
+        }
+        let mut all_segments: Vec<Segment> = Vec::new();
+        for place in places_of(media_id) {
+            let segments = segments_of(media_id, place);
+            if segments.is_empty() {
+                continue;
+            }
+            let lane = |units: Vec<Unit>| Lane {
+                units,
+                segments: segments.clone(),
+            };
+            if let Some(cursor) = &mfx.cursor {
+                under.extend(
+                    cursor_units(cursor, place)
+                        .into_iter()
+                        .map(|u| lane(vec![u])),
+                );
+            }
+            under.extend(ring_lanes(&mfx.clicks, place).into_iter().map(lane));
+            for s in segments {
+                let overlaps = all_segments.iter().any(|o| {
+                    s.start_us < o.start_us + o.len_us && o.start_us < s.start_us + s.len_us
+                });
+                if !overlaps {
+                    all_segments.push(s);
+                }
+            }
+        }
+        all_segments.sort_by_key(|s| s.start_us);
+        if all_segments.is_empty() {
+            continue;
+        }
+        media_over.extend(
+            keystroke_lanes(&mfx.keystrokes, frame)
+                .into_iter()
+                .map(|units| Lane {
+                    units,
+                    segments: all_segments.clone(),
+                }),
+        );
     }
 
     // Annotations, media by media: blur and pixelate, then spotlights, then
@@ -469,18 +521,25 @@ pub(crate) fn scene_for(
         }
     };
 
-    let over = keystroke_lanes(&fx.keystrokes, frame)
-        .into_iter()
-        .map(|units| Lane {
-            units,
-            segments: primary_segments.clone(),
-        })
-        .collect();
+    let mut over: Vec<Lane> = if primary_place.is_some() {
+        keystroke_lanes(&fx.keystrokes, frame)
+            .into_iter()
+            .map(|units| Lane {
+                units,
+                segments: primary_segments.clone(),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    over.extend(media_over);
 
     Scene {
         frame,
         fps,
-        background: storyboard.then(|| (compat::background(doc), duration)),
+        // An empty storyboard (a presenter showing no slide) still shows
+        // its background.
+        background: storyboard.then(|| (compat::background(doc), duration.max(1_000_000))),
         media,
         video,
         audio,
@@ -905,13 +964,14 @@ fn png_size(png: &[u8]) -> Option<(u32, u32)> {
 
 /// One unit per cursor image: all share the path, opacity holds switch
 /// which one shows.
-fn cursor_units(cursor: &super::fx::CursorTrack, offset: (f64, f64)) -> Vec<Unit> {
+fn cursor_units(cursor: &super::fx::CursorTrack, place: Place) -> Vec<Unit> {
+    let (offset, k) = (place.offset, place.scale);
     let position: Vec<EKey> = cursor
         .position
         .iter()
         .map(|&(t, x, y)| EKey {
             t_us: t,
-            value: Val::V(x + offset.0, y + offset.1),
+            value: Val::V(offset.0 + k * x, offset.1 + k * y),
             hold: false,
         })
         .collect();
@@ -921,7 +981,7 @@ fn cursor_units(cursor: &super::fx::CursorTrack, offset: (f64, f64)) -> Vec<Unit
         .iter()
         .filter_map(|img| {
             let (pw, _) = png_size(&img.png)?;
-            let scale = img.size_px.0 / f64::from(pw.max(1)) * f64::from(cursor.scale) * 100.0;
+            let scale = img.size_px.0 / f64::from(pw.max(1)) * f64::from(cursor.scale) * 100.0 * k;
             let mut opacity = vec![EKey {
                 t_us: first.min(0) - 1,
                 value: Val::F(0.0),
@@ -1010,7 +1070,8 @@ pub(crate) fn ring_png() -> Arc<Vec<u8>> {
 
 /// Click rings in a few lanes: each lane is one picture moved to each of
 /// its clicks, growing and fading.
-fn ring_lanes(clicks: &[super::fx::ClickMark], offset: (f64, f64)) -> Vec<Vec<Unit>> {
+fn ring_lanes(clicks: &[super::fx::ClickMark], place: Place) -> Vec<Vec<Unit>> {
+    let (offset, k) = (place.offset, place.scale);
     if clicks.is_empty() {
         return Vec::new();
     }
@@ -1050,13 +1111,13 @@ fn ring_lanes(clicks: &[super::fx::ClickMark], offset: (f64, f64)) -> Vec<Vec<Un
                     .map_or(c.t_us + RING_US, |n| (c.t_us + RING_US).min(n.t_us - 1));
                 position.push(EKey {
                     t_us: c.t_us,
-                    value: Val::V(c.x + offset.0, c.y + offset.1),
+                    value: Val::V(offset.0 + k * c.x, offset.1 + k * c.y),
                     hold: true,
                 });
                 let grow = sample_keys(&[(c.t_us, Motion::Curve), (end, Motion::Hold)], |t| {
                     let u = ((t - c.t_us) as f64 / RING_US as f64).clamp(0.0, 1.0);
                     let e = 1.0 - (1.0 - u).powi(3);
-                    Val::F(RING_START_SCALE + (100.0 - RING_START_SCALE) * e)
+                    Val::F((RING_START_SCALE + (100.0 - RING_START_SCALE) * e) * k)
                 });
                 scale.extend(grow);
                 opacity.push(EKey {

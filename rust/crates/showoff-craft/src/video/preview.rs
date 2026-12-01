@@ -142,6 +142,17 @@ impl VideoPreview {
     /// Start the render loop for `project` and draw the first frame.
     /// Blocks until it is drawn (about the cost of one seek).
     pub fn open(project: &VideoProject, options: PreviewOptions) -> Result<Self, CraftError> {
+        Self::open_with(project, options, false)
+    }
+
+    /// [`VideoPreview::open`]; with `parallel`, each video track is planned
+    /// (decoded) on its own thread, for scenes of several independent
+    /// pictures (the angle grid).
+    pub(crate) fn open_with(
+        project: &VideoProject,
+        options: PreviewOptions,
+        parallel: bool,
+    ) -> Result<Self, CraftError> {
         let gpu = match options.gpu {
             Some(g) => g,
             None => Gpu::shared()?,
@@ -168,6 +179,7 @@ impl VideoPreview {
                                 return;
                             }
                         };
+                    lp.parallel = parallel;
                     let first = lp.draw(0);
                     let _ = ready_tx.send(first.map(|_| ()));
                     lp.run(rx, tx2);
@@ -332,6 +344,12 @@ struct Loop {
     /// last emptied.
     raster_bytes: u64,
     plan_whole: bool,
+    /// Plan each video track on its own thread (see `open_with`).
+    parallel: bool,
+    /// One copy of the project per video track, for `parallel`.
+    per_track: Option<(u64, Vec<Arc<filmcraft_project::Project>>)>,
+    /// Warms the decoders of clips about to start (see [`Warmer`]).
+    warmer: Warmer,
 }
 
 /// The sequence's video tracks in runs, bottom first, for one revision. A
@@ -429,6 +447,9 @@ impl Loop {
             runs: None,
             raster_bytes: 0,
             plan_whole,
+            parallel: false,
+            per_track: None,
+            warmer: Warmer::default(),
         })
     }
 
@@ -676,6 +697,8 @@ impl Loop {
     fn start(&mut self, rate: f64) {
         self.stop();
         self.rate = rate;
+        // Clips passed before are warmed again when reached again.
+        self.warmer.done.clear();
         // At the end, play from the start (as players do).
         if rate > 0.0 && self.playhead_us >= self.last_frame_us() {
             self.playhead_us = 0;
@@ -754,6 +777,9 @@ impl Loop {
             let at = self.frame_time(index).min(end);
             if self.draw(at).is_ok() {
                 self.stats.played += 1;
+                if self.rate > 0.0 {
+                    self.warm_ahead(at);
+                }
                 // Late: the clock passed the next frame's start while drawing.
                 let after = self.clock_us();
                 let next_frame = if self.rate >= 0.0 {
@@ -842,6 +868,11 @@ impl Loop {
         };
         if self.plan_whole {
             return whole();
+        }
+        if self.parallel {
+            return self
+                .plan_parallel(snap, provider, at_us)
+                .unwrap_or_else(whole);
         }
         if self.runs.as_ref().map(|r| r.revision) != Some(snap.revision) {
             self.runs = Some(make_runs(snap));
@@ -957,6 +988,112 @@ impl Loop {
         }
     }
 
+    /// While playing forward: start decoding, on the warmer's thread, the
+    /// first frame of every media clip that starts within [`WARM_AHEAD`]
+    /// of `at_us` and whose file is not on screen now (a cut to another
+    /// angle), so the cut does not wait for a seek of that file's decoder.
+    fn warm_ahead(&mut self, at_us: i64) {
+        let snap = self.shared.snapshot();
+        let Some(seq) = snap.project.sequence(snap.seq) else {
+            return;
+        };
+        let t = tick(at_us);
+        let horizon = tick(at_us + (WARM_AHEAD.as_micros() as f64 * self.rate) as i64);
+        let showing: Vec<filmcraft_project::ItemId> = seq
+            .video_tracks
+            .iter()
+            .filter_map(|tr| tr.item_at(t))
+            .map(|i| i.item)
+            .collect();
+        for tr in seq.video_tracks.iter().filter(|tr| tr.enabled) {
+            for item in &tr.items {
+                if item.start <= t || item.start > horizon || !item.enabled {
+                    continue;
+                }
+                if showing.contains(&item.item) || self.warmer.done.contains(&item.id) {
+                    continue;
+                }
+                let is_video = snap
+                    .project
+                    .item(item.item)
+                    .and_then(|i| i.as_media())
+                    .is_some_and(|m| m.info.video.is_some());
+                if !is_video {
+                    continue;
+                }
+                self.warmer.done.insert(item.id);
+                let time = item
+                    .frame_hold
+                    .unwrap_or_else(|| item.source_time_at(item.start));
+                let provider = self.shared.provider(&snap.project);
+                if let Some(src) = filmcraft_render::SourceProvider::source(&provider, item.item) {
+                    self.warmer.warm(src, time);
+                }
+            }
+        }
+        if self.warmer.done.len() > 4096 {
+            self.warmer.done.clear();
+        }
+    }
+
+    /// Plan every video track at `at_us` on its own thread and stack the
+    /// layers bottom first. `None` when a track does not plan as plain
+    /// layers (the caller plans the whole sequence instead).
+    fn plan_parallel(
+        &mut self,
+        snap: &super::project::Snapshot,
+        provider: &filmcraft_engine::media_pool::PoolProvider,
+        at_us: i64,
+    ) -> Option<FramePlan> {
+        if self.per_track.as_ref().map(|p| p.0) != Some(snap.revision) {
+            let seq = snap.project.sequence(snap.seq)?;
+            let n = seq.video_tracks.len();
+            let copies = (0..n)
+                .filter(|&i| !seq.video_tracks[i].items.is_empty())
+                .map(|i| {
+                    let mut p: filmcraft_project::Project = (*snap.project).clone();
+                    if let Some(q) = p.sequence_mut(snap.seq) {
+                        for (j, t) in q.video_tracks.iter_mut().enumerate() {
+                            t.enabled = t.enabled && j == i;
+                        }
+                    }
+                    Arc::new(p)
+                })
+                .collect();
+            self.per_track = Some((snap.revision, copies));
+        }
+        let projects = &self.per_track.as_ref()?.1;
+        let caps = self.compositor.caps();
+        let t = tick(at_us);
+        let seq_id = snap.seq;
+        let plans: Vec<FramePlan> = std::thread::scope(|scope| {
+            let handles: Vec<_> = projects
+                .iter()
+                .map(|p| {
+                    scope.spawn(move || {
+                        plan_frame(p, seq_id, t, RenderOptions::default(), caps, provider)
+                    })
+                })
+                .collect();
+            handles.into_iter().filter_map(|h| h.join().ok()).collect()
+        });
+        if plans.len() != projects.len() {
+            return None;
+        }
+        let mut layers = Vec::new();
+        for plan in plans {
+            match plan {
+                FramePlan::Layers { layers: l, .. } => layers.extend(l),
+                _ => return None,
+            }
+        }
+        Some(FramePlan::Layers {
+            width: snap.frame.0 as usize,
+            height: snap.frame.1 as usize,
+            layers,
+        })
+    }
+
     /// The plan with one-pixel fillers on top, so that the compositor's
     /// upload cache holds only this frame's layers.
     fn padded(&self, plan: FramePlan) -> FramePlan {
@@ -1000,6 +1137,51 @@ impl Loop {
                 }
             }
             image => image,
+        }
+    }
+}
+
+/// How far ahead of the playhead [`Loop::warm_ahead`] looks.
+const WARM_AHEAD: Duration = Duration::from_millis(500);
+
+/// Decodes frames ahead of need on its own thread, so a file's decoder is
+/// already at a clip's first frame when the clip starts.
+#[derive(Default)]
+struct Warmer {
+    tx: Option<Sender<(filmcraft_media::SharedSource, filmcraft_time::Tick)>>,
+    thread: Option<JoinHandle<()>>,
+    /// Clips already warmed.
+    done: std::collections::HashSet<filmcraft_project::ClipId>,
+}
+
+impl Warmer {
+    fn warm(&mut self, src: filmcraft_media::SharedSource, time: filmcraft_time::Tick) {
+        if self.tx.is_none() {
+            let (tx, rx) = mpsc::channel::<(filmcraft_media::SharedSource, filmcraft_time::Tick)>();
+            self.thread = std::thread::Builder::new()
+                .name("showoff-decode-ahead".into())
+                .spawn(move || {
+                    while let Ok((src, time)) = rx.recv() {
+                        let _ = src.video_frame_unturned(filmcraft_media::FrameRequest {
+                            time,
+                            scale: 1.0,
+                        });
+                    }
+                })
+                .ok();
+            self.tx = Some(tx);
+        }
+        if let Some(tx) = &self.tx {
+            let _ = tx.send((src, time));
+        }
+    }
+}
+
+impl Drop for Warmer {
+    fn drop(&mut self) {
+        self.tx = None;
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
         }
     }
 }

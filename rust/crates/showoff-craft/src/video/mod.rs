@@ -2,6 +2,7 @@
 //! sequence, its live preview with sound, and the waveform and filmstrip
 //! the timeline shows.
 
+pub(crate) mod angles;
 pub(crate) mod audio;
 pub(crate) mod fx;
 pub(crate) mod lower;

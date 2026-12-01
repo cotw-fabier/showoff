@@ -209,12 +209,18 @@ impl VideoProject {
                         s = snapped;
                         t = ts;
                     }
-                    // A hold (or any time past a video's end) shows the
-                    // last frame; an image's source time is free.
+                    // A hold shows the frame at its in point (clamped to the
+                    // file, as the preview does); any time past a video's
+                    // end shows the last frame; an image's source time is
+                    // free.
                     if let Some(m) = doc.media(&clip.media) {
                         if m.kind == showoff_timeline::MediaKind::Video && m.duration_us > 0 {
                             let last = (m.duration_us - 20_000).max(0);
-                            s = if clip.hold { last } else { s.min(last) };
+                            s = if clip.hold {
+                                clip.source_in_us.clamp(0, last)
+                            } else {
+                                s.min(last)
+                            };
                         } else if m.kind == showoff_timeline::MediaKind::Image {
                             s = 0;
                         }

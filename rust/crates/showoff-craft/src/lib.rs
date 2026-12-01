@@ -59,6 +59,10 @@ pub use platform::register as register_platform;
 pub use preview::{Backdrop, StillPreview, UpdateStats};
 pub use surface::Surface;
 pub use text::{EngineText, hit_test, measured_bounds};
+pub use video::angles::{
+    ANGLE_GRID_WIDTH, AngleCell, AngleGrid, AngleGridOptions, AngleGridStats, AngleLayout,
+    show_time_at,
+};
 pub use video::fx::{ClickMark, CursorImage, CursorTrack, FxLayers, KeyCaption};
 pub use video::presenter::{Presenter, PresenterOptions, PresenterState};
 pub use video::preview::{

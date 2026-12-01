@@ -166,6 +166,11 @@ impl Shared {
     }
 }
 
+/// What the engine knows of a media id.
+pub(crate) type FactsOf<'a> = dyn Fn(&str) -> Option<Facts> + 'a;
+/// Works out a scene made in this crate from what the engine knows.
+pub(crate) type MakeScene<'a> = dyn Fn(&FactsOf<'_>) -> Scene + 'a;
+
 /// Where the time of the last [`VideoProject::sync`] went.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct SyncStats {
@@ -217,6 +222,8 @@ pub struct VideoProject {
     pub(crate) envelopes: Vec<super::strip::Envelope>,
     /// Time spent decoding envelopes so far.
     pub(crate) envelope_ms: f64,
+    /// The fx of media other than the primary (a show's live angles).
+    media_fx: Vec<(String, FxLayers)>,
 }
 
 impl Drop for VideoProject {
@@ -241,12 +248,40 @@ impl VideoProject {
     /// Blocks for the import and the build: tens of milliseconds, plus the
     /// first open of each media file.
     pub fn open(doc: &VideoDocument, bundle: &Path, fx: &FxLayers) -> Result<Self, CraftError> {
-        crate::platform::register();
-        let session = Session::default();
+        Self::open_with_media_fx(doc, bundle, fx, Vec::new())
+    }
+
+    /// [`VideoProject::open`] with the fx of other media than the primary
+    /// as well (see [`VideoProject::set_media_fx`]).
+    pub fn open_with_media_fx(
+        doc: &VideoDocument,
+        bundle: &Path,
+        fx: &FxLayers,
+        media_fx: Vec<(String, FxLayers)>,
+    ) -> Result<Self, CraftError> {
         let first = doc
             .primary_media()
             .and_then(|m| Some((m.width_px?, m.height_px?)))
             .unwrap_or((1920, 1080));
+        let mut p = Self::open_empty(bundle, first)?;
+        p.media_fx = media_fx;
+        p.sync(doc, fx)?;
+        Ok(p)
+    }
+
+    /// The fx (cursor, click rings, keystrokes) of media other than the
+    /// primary, by media id: a show's live angles, each from its own input
+    /// track, in that media's pixels and source time. Kept for every later
+    /// [`VideoProject::sync`] (which draws them) until set again; an empty
+    /// list draws none. Media that are not in the document are ignored.
+    pub fn set_media_fx(&mut self, media_fx: Vec<(String, FxLayers)>) {
+        self.media_fx = media_fx;
+    }
+
+    /// A project with an empty sequence of `frame`, for scenes made here.
+    fn open_empty(bundle: &Path, first: (u32, u32)) -> Result<Self, CraftError> {
+        crate::platform::register();
+        let session = Session::default();
         let shared = Arc::new(Shared {
             snapshot: Mutex::new(Snapshot {
                 project: Arc::clone(&session.project),
@@ -283,14 +318,59 @@ impl VideoProject {
             stats: SyncStats::default(),
             envelopes: Vec::new(),
             envelope_ms: 0.0,
+            media_fx: Vec::new(),
         };
         let r = p.exec(
             "file.newSequence",
             json!({"name": "video", "width": first.0, "height": first.1, "fps": 60.0, "sampleRate": audio::SAMPLE_RATE, "video": 1, "audio": 1}),
         )?;
         p.seq = ItemId(u64_field(&r, "file.newSequence", "sequence")?);
-        p.sync(doc, fx)?;
         Ok(p)
+    }
+
+    /// A project of a scene made in this crate (the angle grid): `media`
+    /// (id, absolute path) are imported, then `make` works out the scene
+    /// from what the engine knows of them.
+    pub(crate) fn open_scene(
+        media: &[(String, PathBuf)],
+        frame: (u32, u32),
+        make: &MakeScene<'_>,
+    ) -> Result<Self, CraftError> {
+        let dir = std::env::temp_dir();
+        let mut p = Self::open_empty(&dir, frame)?;
+        p.sync_made_scene(media, make)?;
+        Ok(p)
+    }
+
+    /// Bring the project in line with a scene made in this crate (see
+    /// [`VideoProject::open_scene`]); new media are imported first.
+    pub(crate) fn sync_made_scene(
+        &mut self,
+        media: &[(String, PathBuf)],
+        make: &MakeScene<'_>,
+    ) -> Result<SyncStats, CraftError> {
+        let start = Instant::now();
+        for (id, path) in media {
+            if !self.media.iter().any(|(m, _)| m == id) {
+                let entry = self.import_media(path)?;
+                self.media.push((id.clone(), entry));
+            }
+        }
+        let scene = {
+            let facts = |id: &str| -> Option<Facts> {
+                self.media
+                    .iter()
+                    .find(|(m, _)| m == id)
+                    .map(|(_, e)| Facts {
+                        size: e.size,
+                        fps: e.fps,
+                    })
+            };
+            make(&facts)
+        };
+        let mut stats = self.sync_scene(scene)?;
+        stats.total_ms = ms(start);
+        Ok(stats)
     }
 
     /// Bring the engine project in line with `doc` and `fx`. Only tracks
@@ -319,7 +399,7 @@ impl VideoProject {
                     fps: e.fps,
                 })
         };
-        let scene = scene_for(doc, &self.bundle, fx, &facts);
+        let scene = scene_for(doc, &self.bundle, fx, &self.media_fx, &facts);
         let scene_ms = ms(start);
         let mut stats = self.sync_scene(scene)?;
         stats.scene_ms = scene_ms;
