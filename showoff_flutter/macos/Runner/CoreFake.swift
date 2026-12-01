@@ -60,6 +60,20 @@ import IOSurface
 // Nothing is read beyond the image header; the files are not copied.
 // `storyboard.create` makes a storyboard item with the given ids as slides.
 //
+// The live show (wave 20261201054417): show.create (slide scenes from the
+// ids), show.get, show.start (countdown from show_countdown_s, default 3),
+// show.switch / next / prev, pause, resume, marker, stop (a show item, then
+// `library.changed show_recorded`) and cancel. `show.state` on every change
+// and once a second; live scenes set `stage:"hidden"` and a window scene's
+// `activate_pid`. The plan, availability and recording are made up; nothing
+// is captured. Script entries: `show` makes a show of four scenes (slide,
+// the main display, the frontmost other app's window, slide) and starts it
+// as Dart's Go live would (no stage window unless Dart registered one);
+// `showkey:<n>` switches to the scene with key n, `shownext`, `showprev`;
+// `showhotkeys` marks two global shortcuts as taken; `showlost` marks a
+// source as failed.
+//   SHOWOFF_SWIFT_FAKE_SCRIPT="1=show,6=showkey:2,9=showkey:3,12=shownext,14=hot:capture.overlay,14.3=hot:showhud.key.1,18=hot:showhud.key.s,22=quit"
+//
 // Files go under SHOWOFF_DATA_DIR (or the temp directory) in `swift-fake/`.
 // Nothing touches the pasteboard, Finder or the real library.
 // ============================================================================
@@ -108,6 +122,20 @@ final class CoreFake {
   private var jobTicker: Timer?
   /// `export.run` replies waiting for a job: job id to request id.
   private var runWaiting: [Int: UInt64] = [:]
+  // The fake show.
+  private var plans: [String: [String: Any]] = [:]
+  private var showRun: [String: Any]?
+  private var showNumber: UInt64 = 0
+  private var showPhase = ""
+  private var showSceneIndex = 0
+  private var showElapsedBefore: Double = 0
+  private var showSegmentStart: Date?
+  private var showSceneStart = Date()
+  private var showCountdownEnd: Date?
+  private var showTicker: Timer?
+  private var showSwitches: [[String: Any]] = []
+  private var showHotkeysFailed: [String] = []
+  private var showLost = false
 
   init(client: CoreClient, scenario: String) {
     self.client = client
@@ -178,6 +206,20 @@ final class CoreFake {
             _ = enqueue(
               itemId: video["id"] as? String ?? "", presetId: "mp4-source",
               destination: what == "exportclip" ? "clipboard" : "file", fails: what == "exportfail")
+          } else if what == "show" {
+            fakeShowFromScript()
+          } else if what.hasPrefix("showkey:") {
+            guard let key = Int(what.dropFirst(8)), let id = showScenes().first(where: { $0["key"] as? Int == key })?["id"] as? String
+            else { return log("\(what): no such scene") }
+            showSwitchTo(scene: id)
+          } else if what == "shownext" || what == "showprev" {
+            showStep(by: what == "shownext" ? 1 : -1)
+          } else if what == "showhotkeys" {
+            showHotkeysFailed = ["ctrl+alt+Digit3", "ctrl+alt+ArrowRight"]
+            showEmit()
+          } else if what == "showlost" {
+            showLost = true
+            showEmit()
           } else if what.hasPrefix("hot:") {
             event("hotkey.pressed", ["id": String(what.dropFirst(4)), "at_unix_us": Int(Date().timeIntervalSince1970 * 1e6)])
           }
@@ -373,9 +415,248 @@ final class CoreFake {
       items.insert(item, at: 0)
       ok(id, item)
       event("library.changed", ["reason": "added", "id": itemId])
+    case .showCreate, .showGet, .showStart, .showSwitch, .showNext, .showPrev, .showPause, .showResume, .showMarker,
+      .showStop, .showCancel:
+      answerShow(op, id: id, request: request)
     default:
       fail(id, "unsupported", "the Swift fake does not implement \(op)")
     }
+  }
+
+  // MARK: The fake show (wave 20261201054417)
+
+  private func answerShow(_ op: CoreOp, id: UInt64, request: [String: Any]) {
+    switch op {
+    case .showCreate:
+      let ids = request["ids"] as? [String] ?? []
+      let scenes: [[String: Any]] = ids.compactMap { slide in items.first { $0["id"] as? String == slide } }
+        .enumerated().map { index, item in
+          var scene: [String: Any] = [
+            "id": "scene-\(index + 1)", "label": item["title"] as? String ?? "Slide \(index + 1)", "fill": false,
+            "source": ["kind": item["kind"] as? String == "video" ? "clip" : "slide", "media": ["id": item["id"] ?? ""]],
+          ]
+          if index < 9 { scene["key"] = index + 1 }
+          return scene
+        }
+      let item = makeShowItem(title: request["title"] as? String ?? "Fake show", scenes: scenes)
+      ok(id, item)
+      event("library.changed", ["reason": "added", "id": item["id"] ?? ""])
+    case .showGet:
+      guard let itemId = request["id"] as? String, let plan = plans[itemId] else {
+        return fail(id, "not_found", "no such show")
+      }
+      let scenes = plan["scenes"] as? [[String: Any]] ?? []
+      ok(id, [
+        "id": itemId, "plan": plan, "recorded": false,
+        "scenes": scenes.map { ["scene": $0["id"] ?? "", "available": true] },
+      ])
+    case .showStart:
+      guard showRun == nil, rec == nil else { return fail(id, "busy", "a recording or show is running") }
+      guard let itemId = request["id"] as? String, plans[itemId] != nil else { return fail(id, "not_found", "no such show") }
+      startShow(itemId: itemId, countdown: request["countdown_s"] as? Int ?? settings["show_countdown_s"] as? Int ?? 3)
+      ok(id, showState())
+      showEmit()
+    case .showSwitch:
+      guard showRun != nil else { return fail(id, "invalid_state", "no show is running") }
+      guard let scene = request["scene"] as? String, showScenes().contains(where: { $0["id"] as? String == scene }) else {
+        return fail(id, "not_found", "no such scene")
+      }
+      showSwitchTo(scene: scene)
+      ok(id, showState())
+    case .showNext, .showPrev:
+      guard showRun != nil else { return fail(id, "invalid_state", "no show is running") }
+      showStep(by: op == .showNext ? 1 : -1)
+      ok(id, showState())
+    case .showPause, .showResume:
+      guard showRun != nil else { return fail(id, "invalid_state", "no show is running") }
+      if op == .showPause, showPhase == "live" {
+        showElapsedBefore = showElapsed()
+        showSegmentStart = nil
+        showPhase = "paused"
+      } else if op == .showResume, showPhase == "paused" {
+        showSegmentStart = Date()
+        showPhase = "live"
+      }
+      ok(id, showState())
+      showEmit()
+    case .showMarker:
+      guard showRun != nil else { return fail(id, "invalid_state", "no show is running") }
+      ok(id, showState())
+    case .showStop:
+      guard let run = showRun else { return fail(id, "invalid_state", "no show is running") }
+      showPhase = "stopping"
+      showEmit()
+      let duration = Int(showElapsed() * 1_000_000)
+      let itemId = run["id"] as? String ?? ""
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [self] in
+        MainActor.assumeIsolated {
+          endShow()
+          if let index = items.firstIndex(where: { $0["id"] as? String == itemId }) {
+            items[index]["edited"] = true
+            items[index]["duration_ms"] = duration / 1000
+          }
+          let item = items.first { $0["id"] as? String == itemId } ?? [:]
+          ok(id, ["item": item, "duration_us": duration, "sources": 1])
+          event("show.state", ["state": NSNull()])
+          event("library.changed", ["reason": "show_recorded", "id": itemId])
+        }
+      }
+    case .showCancel:
+      guard showRun != nil else { return fail(id, "invalid_state", "no show is running") }
+      endShow()
+      ok(id, [:])
+      event("show.state", ["state": NSNull()])
+    default:
+      fail(id, "unsupported", "the Swift fake does not implement \(op)")
+    }
+  }
+
+  private func makeShowItem(title: String, scenes: [[String: Any]]) -> [String: Any] {
+    counter += 1
+    let itemId = "fake-show-\(counter)"
+    let bundle = directory.appendingPathComponent("\(itemId).showoff")
+    try? FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+    let thumb = bundle.appendingPathComponent("thumb.png")
+    writePNG(width: 480, height: 270, label: "show of \(scenes.count)", to: thumb)
+    plans[itemId] = [
+      "version": 1, "title": title, "output": ["width": 1920, "height": 1080],
+      "background": ["r": 0, "g": 0, "b": 0, "a": 1], "scenes": scenes,
+    ]
+    let item: [String: Any] = [
+      "id": itemId, "kind": "show", "created_unix_ms": Int(Date().timeIntervalSince1970 * 1000), "width_px": 1920,
+      "height_px": 1080, "scale": 1, "title": title, "source": ["kind": "import"], "bundle_path": bundle.path,
+      "media_path": thumb.path, "thumb_path": thumb.path, "edited": false, "bytes": 0, "scenes": scenes.count,
+    ]
+    items.insert(item, at: 0)
+    return item
+  }
+
+  /// The `show` script entry: four scenes, two of them live, started at once.
+  private func fakeShowFromScript() {
+    let mainDisplay = NSScreen.screens.first?.displayID ?? 0
+    let front = windows().first
+    var scenes: [[String: Any]] = [
+      ["id": "scene-1", "label": "Title slide", "key": 1, "fill": false, "notes": "Say hello.",
+       "source": ["kind": "slide", "media": ["id": "fake"]]],
+      ["id": "scene-2", "label": "Main display", "key": 2, "fill": false,
+       "source": ["kind": "display", "display": mainDisplay]],
+    ]
+    if let front {
+      scenes.append([
+        "id": "scene-3", "label": front["app"] as? String ?? "Window", "key": 3, "fill": false,
+        "source": ["kind": "window", "window": front["id"] ?? 0, "app_name": front["app"] ?? ""],
+      ])
+    }
+    scenes.append([
+      "id": "scene-4", "label": "Thanks", "key": 4, "fill": true, "source": ["kind": "slide", "media": ["id": "fake"]],
+    ])
+    let item = makeShowItem(title: "Fake show", scenes: scenes)
+    event("library.changed", ["reason": "added", "id": item["id"] ?? ""])
+    startShow(itemId: item["id"] as? String ?? "", countdown: settings["show_countdown_s"] as? Int ?? 3)
+    showEmit()
+  }
+
+  private func startShow(itemId: String, countdown: Int) {
+    showNumber += 1
+    showRun = ["id": itemId]
+    showSceneIndex = 0
+    showElapsedBefore = 0
+    showSwitches = []
+    showHotkeysFailed = []
+    showLost = false
+    if countdown > 0 {
+      showPhase = "countdown"
+      showCountdownEnd = Date().addingTimeInterval(TimeInterval(countdown))
+      showSegmentStart = nil
+    } else {
+      showPhase = "live"
+      showSegmentStart = Date()
+    }
+    showSceneStart = Date()
+    showTicker?.invalidate()
+    var ticks = 0
+    showTicker = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+      MainActor.assumeIsolated {
+        guard let self, self.showRun != nil else { return }
+        ticks += 1
+        if self.showPhase == "countdown", let end = self.showCountdownEnd, end.timeIntervalSinceNow <= 0 {
+          self.showPhase = "live"
+          self.showSegmentStart = Date()
+          self.showSceneStart = Date()
+          self.showCountdownEnd = nil
+          self.showEmit()
+        } else if ticks % 4 == 0 {
+          self.showEmit()
+        }
+      }
+    }
+  }
+
+  private func endShow() {
+    showTicker?.invalidate()
+    showTicker = nil
+    showRun = nil
+    showPhase = ""
+  }
+
+  private func showScenes() -> [[String: Any]] {
+    guard let itemId = showRun?["id"] as? String else { return [] }
+    return plans[itemId]?["scenes"] as? [[String: Any]] ?? []
+  }
+
+  private func showSwitchTo(scene: String) {
+    guard let index = showScenes().firstIndex(where: { $0["id"] as? String == scene }) else { return }
+    showSceneIndex = index
+    showSceneStart = Date()
+    showSwitches.append(["at_us": Int(showElapsed() * 1_000_000), "scene": scene])
+    showEmit()
+  }
+
+  private func showStep(by delta: Int) {
+    let scenes = showScenes()
+    guard !scenes.isEmpty else { return }
+    let index = min(max(showSceneIndex + delta, 0), scenes.count - 1)
+    if let id = scenes[index]["id"] as? String { showSwitchTo(scene: id) }
+  }
+
+  private func showElapsed() -> Double {
+    showElapsedBefore + (showSegmentStart.map { Date().timeIntervalSince($0) } ?? 0)
+  }
+
+  private func showState() -> [String: Any] {
+    guard let run = showRun else { return [:] }
+    let scenes = showScenes()
+    let scene = scenes.indices.contains(showSceneIndex) ? scenes[showSceneIndex] : [:]
+    let source = scene["source"] as? [String: Any] ?? [:]
+    let kind = source["kind"] as? String ?? "slide"
+    let live = ["display", "window", "region"].contains(kind)
+    var state: [String: Any] = [
+      "show": showNumber, "id": run["id"] ?? "", "state": showPhase, "scene": scene["id"] ?? "",
+      "scene_index": showSceneIndex, "scenes": scenes.count, "scene_kind": kind,
+      "stage": live ? "hidden" : "shown", "elapsed_ms": Int(showElapsed() * 1000),
+      "scene_elapsed_ms": showPhase == "live" ? Int(Date().timeIntervalSince(showSceneStart) * 1000) : 0,
+      "sources": [
+        ["angle": "angle-1", "label": "Main display", "fps": 60, "dropped": showLost ? 3 : 0, "ok": true],
+        ["angle": "angle-2", "label": "Window", "fps": showLost ? 0 : 60, "dropped": 0, "ok": !showLost],
+      ],
+      "annotations": 0, "level_dbfs": -24 + 10 * sin(Date().timeIntervalSince1970), "hotkeys_failed": showHotkeysFailed,
+    ]
+    if kind == "window", let window = source["window"] as? Int,
+      let pid = windows().first(where: { $0["id"] as? Int == window })?["pid"]
+    {
+      state["activate_pid"] = pid
+    }
+    if let notes = scene["notes"] { state["notes"] = notes }
+    if scenes.indices.contains(showSceneIndex + 1) { state["next_scene"] = scenes[showSceneIndex + 1]["id"] }
+    if showPhase == "countdown", let end = showCountdownEnd {
+      state["countdown_ms"] = max(Int(end.timeIntervalSinceNow * 1000), 0)
+    }
+    return state
+  }
+
+  private func showEmit() {
+    guard showRun != nil else { return }
+    event("show.state", ["state": showState()])
   }
 
   private func fakeImport(_ id: UInt64, paths: [String]) {

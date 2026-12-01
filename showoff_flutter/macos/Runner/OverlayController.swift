@@ -42,6 +42,10 @@ final class OverlayController {
   private var contentProblem: String?
   private var hovered: CoreWindow?
   private var session = 0
+  /// Pick mode (wave 20261201054417): the selection is returned for a show
+  /// scene instead of captured. Called once, with nil when cancelled.
+  private var pick: ((CaptureTarget?, CoreWindow?) -> Void)?
+  var isPicking: Bool { pick != nil }
 
   /// A confirmed selection. The panels are already ordered out and flushed.
   var onCapture: ((CaptureTarget) -> Void)?
@@ -143,9 +147,23 @@ final class OverlayController {
     if isOpen { close() } else { open(mode: .region) }
   }
 
+  /// Pick mode: the overlay opens in `mode` and `completion` gets the
+  /// confirmed target (with the window's details for a window), or nil on
+  /// Esc. Nothing is captured. An overlay already open is closed first (a
+  /// pick in progress gets nil).
+  func openPick(mode requested: OverlayMode, completion: @escaping (CaptureTarget?, CoreWindow?) -> Void) {
+    guard !slots.isEmpty else { return completion(nil, nil) }
+    if isOpen { close() }
+    pick = completion
+    open(mode: requested)
+  }
+
   /// `video` opens straight in video mode (the status menu's Record item).
   func open(mode requested: OverlayMode, video startInVideo: Bool = false) {
     guard !slots.isEmpty else { return }
+    if isOpen {
+      if pick != nil { close() }  // A capture request ends a pick (nil).
+    }
     if isOpen {
       setMode(requested)
       if startInVideo, !video { toggleVideo() }
@@ -154,7 +172,7 @@ final class OverlayController {
     isOpen = true
     session += 1
     mode = requested
-    video = startInVideo
+    video = startInVideo && pick == nil
     if video { onVideoChosen?() }
     drag = nil
     content = nil
@@ -186,9 +204,21 @@ final class OverlayController {
     }
     CATransaction.flush()
     keys.deactivate()
+    if let pending = pick {
+      pick = nil
+      pending(nil, nil)
+    }
   }
 
   private func confirm(_ target: CaptureTarget) {
+    if let pending = pick {
+      var window: CoreWindow?
+      if case .window(let id) = target { window = content?.windows.first { $0.id == id } }
+      pick = nil
+      close()
+      pending(target, window)
+      return
+    }
     if ProcessInfo.processInfo.environment["SHOWOFF_DEBUG_KEEP_OVERLAY"] != nil {
       // DEBUG: capture with the overlay still on screen, to prove the core's
       // content filter leaves ShowOff's windows out.
@@ -204,6 +234,7 @@ final class OverlayController {
   }
 
   private func toggleVideo() {
+    guard pick == nil else { return }  // A scene is picked, not recorded.
     video.toggle()
     if video { onVideoChosen?() }
     render()
@@ -379,7 +410,10 @@ final class OverlayController {
   /// The frontmost window under a point, by the z-order `capture.content` gave.
   private func window(atGlobal point: CGPoint) -> CoreWindow? {
     let cg = ScreenSpace.cg(fromAppKit: point)
-    return content?.windows.first { $0.frame.cgRect.contains(cg) }
+    // A show scene is never one of ShowOff's own windows (the planner): the
+    // window behind it is offered instead.
+    let own = ProcessInfo.processInfo.processIdentifier
+    return content?.windows.first { $0.frame.cgRect.contains(cg) && !(pick != nil && $0.pid == own) }
   }
 
   private func render() {
@@ -392,13 +426,15 @@ final class OverlayController {
       let frame = slot.screen.frame
       let local = CGPoint(x: mouse.x - frame.minX, y: mouse.y - frame.minY)
       let inside = NSMouseInRect(mouse, frame, false)
-      var state = OverlayViewState(mode: mode, video: video)
+      var state = OverlayViewState(mode: mode, video: video, pick: pick != nil)
       var magnifierAt: CGPoint?
 
       switch mode {
       case .region:
         state.hint =
-          video
+          pick != nil
+          ? "Drag the area for this scene. Hold Space to move, Shift to lock an axis."
+          : video
           ? "Drag the area to record. Hold Space to move, Shift to lock an axis."
           : "Drag to select. Hold Space to move, Shift to lock an axis."
         if let d = drag {
@@ -414,7 +450,11 @@ final class OverlayController {
           magnifierAt = local
         }
       case .window:
-        state.hint = contentProblem ?? (video ? "Click the window to record, or press Return." : "Click a window, or press Return.")
+        state.hint =
+          contentProblem
+          ?? (pick != nil
+            ? "Click the window for this scene, or press Return."
+            : video ? "Click the window to record, or press Return." : "Click a window, or press Return.")
         if let window = hovered {
           let rect = ScreenSpace.appKit(fromCG: window.frame.cgRect)
             .offsetBy(dx: -frame.minX, dy: -frame.minY)
@@ -427,7 +467,10 @@ final class OverlayController {
           }
         }
       case .display:
-        state.hint = video ? "Click the display to record, or press Return." : "Click a display, or press Return."
+        state.hint =
+          pick != nil
+          ? "Click the display for this scene, or press Return."
+          : video ? "Click the display to record, or press Return." : "Click a display, or press Return."
         if inside {
           state.hole = slot.view.bounds.insetBy(dx: 2, dy: 2)
           state.tag = "\(slot.screen.localizedName)   \(Self.pixels(frame.size, scale: slot.view.scale))"

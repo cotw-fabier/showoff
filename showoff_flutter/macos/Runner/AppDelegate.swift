@@ -19,6 +19,7 @@ class AppDelegate: FlutterAppDelegate {
   private var native: NativeApp?
   private var textureChannel: TextureChannel?
   private var filesChannel: FilesChannel?
+  private var pickChannel: PickChannel?
   private var textureSelfTest: TextureSelfTest?
 
   override func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -54,6 +55,12 @@ class AppDelegate: FlutterAppDelegate {
     let registrar = engine.registrar(forPlugin: "ShowOffApp")
     MainActor.assumeIsolated {
       appChannel = AppChannel(messenger: registrar.messenger)
+      appChannel?.show = native?.show
+      appChannel?.permission = native?.permission
+      // Pick mode for show scenes (wave 20261201054417).
+      let pick = PickChannel(messenger: registrar.messenger)
+      pick.native = native
+      pickChannel = pick
       textureChannel = TextureChannel(messenger: registrar.messenger, registry: registrar.textures)
       // Drops on Flutter windows and the import panel (wave 20261201002821).
       let files = FilesChannel(messenger: registrar.messenger)
@@ -69,6 +76,10 @@ class AppDelegate: FlutterAppDelegate {
           MainActor.assumeIsolated { self?.native?.sendDebugOpen(spec) }
         }
       }
+    }
+    if let seconds = ProcessInfo.processInfo.environment["SHOWOFF_DEBUG_PRESENT"].flatMap(Double.init) {
+      // DEBUG SELF-TEST: see AppChannel.runPresentSelfTest. Quits when done.
+      MainActor.assumeIsolated { appChannel?.runPresentSelfTest(after: seconds) }
     }
     if let mode = ProcessInfo.processInfo.environment["SHOWOFF_DEBUG_TEXTURE"], !mode.isEmpty {
       // DEBUG SELF-TEST: see TextureSelfTest.swift. Quits the app when done.

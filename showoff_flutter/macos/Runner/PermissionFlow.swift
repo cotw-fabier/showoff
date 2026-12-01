@@ -26,9 +26,54 @@ final class PermissionFlow {
   private var cache: [Kind: String] = [:]
   private var running = false
   private var askedInputMonitoring = false
+  private var accessibilityObserver: NSObjectProtocol?
+
+  /// Accessibility (wave 20261201054417, optional): lets a window scene raise
+  /// its exact window. Swift's own permission (the AX calls are made here,
+  /// not in the core). Read with `AXIsProcessTrusted()`, which never
+  /// prompts; re-read whenever ShowOff becomes active (the user may have
+  /// just come back from System Settings).
+  private(set) var accessibilityGranted = AXIsProcessTrusted()
 
   init(client: CoreClient) {
     self.client = client
+    accessibilityObserver = NotificationCenter.default.addObserver(
+      forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated { self?.accessibilityGranted = AXIsProcessTrusted() }
+    }
+  }
+
+  /// "granted" | "not_granted", read now.
+  func accessibilityStatus() -> String {
+    accessibilityGranted = AXIsProcessTrusted()
+    return accessibilityGranted ? "granted" : "not_granted"
+  }
+
+  /// Only on a user action (the planner's or settings' row): a plain
+  /// explanation, then `AXIsProcessTrustedWithOptions` with the prompt
+  /// option, which shows macOS's dialog leading to System Settings. Never
+  /// called at launch, during a show, or by tests. Returns the status after
+  /// asking ("not_granted" until the user turns ShowOff on in Settings).
+  func requestAccessibility() -> String {
+    if accessibilityStatus() == "granted" { return "granted" }
+    guard !running else { return "not_granted" }
+    running = true
+    defer { running = false }
+    NSApp.activate(ignoringOtherApps: true)
+    let explain = NSAlert()
+    explain.messageText = "Raise the exact window in a show"
+    explain.informativeText =
+      "When a show switches to a window scene, ShowOff brings that app to the front. With Accessibility "
+      + "allowed, it also raises the exact window of the scene, even when the app has several open. ShowOff "
+      + "uses it for nothing else.\n\nmacOS will ask next; turn on ShowOff under Privacy & Security, "
+      + "Accessibility. This is optional: shows work without it."
+    explain.addButton(withTitle: "Continue")
+    explain.addButton(withTitle: "Not Now")
+    guard explain.runModal() == .alertFirstButtonReturn else { return accessibilityStatus() }
+    let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+    accessibilityGranted = AXIsProcessTrustedWithOptions(options)
+    return accessibilityGranted ? "granted" : "not_granted"
   }
 
   /// Screen Recording's last answer.

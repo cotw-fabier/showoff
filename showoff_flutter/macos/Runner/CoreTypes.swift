@@ -79,6 +79,26 @@ enum CoreOp: UInt32 {
   // Storyboards (wave 20261201002821). Swift sends only `storyboard.create`
   // (status menu); the editor and the presenter are Dart's.
   case storyboardCreate = 140
+  // The live show (wave 20261201054417). Swift sends `show.create` (status
+  // menu), `show.get` (the HUD's scene list) and the HUD's controls; the
+  // planner and the stage are Dart's.
+  case videoAnglesAttach = 125
+  case videoAnglesDetach = 126
+  case showCreate = 160
+  case showGet = 161
+  case showEdit = 162
+  case showStart = 163
+  case showSwitch = 164
+  case showNext = 165
+  case showPrev = 166
+  case showAnnot = 167
+  case showClear = 168
+  case showPause = 169
+  case showResume = 170
+  case showMarker = 171
+  case showStop = 172
+  case showCancel = 173
+  case showHitTest = 174
 }
 
 /// An error from the core, or from the transport (`code == "transport"`).
@@ -237,9 +257,13 @@ struct CaptureItem: Codable {
   // Wave 20261201002821.
   /// A storyboard's number of slides.
   var slides: UInt32? = nil
+  // Wave 20261201054417.
+  /// A show's number of scenes.
+  var scenes: UInt32? = nil
 
   var isVideo: Bool { kind == "video" }
   var isStoryboard: Bool { kind == "storyboard" }
+  var isShow: Bool { kind == "show" }
 }
 
 struct LastRegion: Codable {
@@ -261,6 +285,9 @@ struct CoreSettings: Codable {
   var shortcutRecordStop: String?
   var shortcutRecordPause: String?
   var shortcutRecordMarker: String?
+  // The live show (wave 20261201054417).
+  var showStageDisplay: UInt32?
+  var showHotkeyMods: String?
 
   /// What Swift assumes until the core has answered `settings.get`.
   static let fallback = CoreSettings(primaryShortcut: "cmd+shift+2", showThumbnail: true)
@@ -319,6 +346,8 @@ struct UiArgs: Codable {
   /// `import.pick` (wave 20261201002821): the video session the picked
   /// files go to, when Dart asked from an editor. Passed back to Dart as is.
   var openIn: UInt64? = nil
+  /// `show.stage` (wave 20261201054417): the show the stage is for.
+  var show: UInt64? = nil
 }
 
 struct UiRequest: Encodable {
@@ -478,6 +507,102 @@ struct StoryboardCreateRequest: Encodable {
   var title: String? = nil
 }
 
+// MARK: The live show (wave 20261201054417)
+
+struct ShowCreateRequest: Encodable {
+  let ids: [String]
+  var title: String? = nil
+}
+
+/// `{show}`: pause, resume, stop, cancel, marker.
+struct ShowRef: Encodable {
+  let show: UInt64
+}
+
+struct ShowSwitchRequest: Encodable {
+  let show: UInt64
+  let scene: String
+  /// Host time (mach absolute time in ns) of the key or click that asked.
+  var hostNs: UInt64?
+}
+
+/// `show.next` / `show.prev`.
+struct ShowStepRequest: Encodable {
+  let show: UInt64
+  var hostNs: UInt64?
+}
+
+struct ShowSourceStatus: Codable, Equatable {
+  let angle: String
+  var label: String? = nil
+  var fps: Float? = nil
+  var dropped: UInt64? = nil
+  var ok: Bool? = nil
+}
+
+/// The core's show state. Only `show`, `id` and `state` are required here,
+/// so a field the core leaves out degrades the HUD instead of dropping events.
+struct ShowState: Codable, Equatable {
+  let show: UInt64
+  let id: String
+  /// "countdown" | "live" | "paused" | "stopping"
+  let state: String
+  var scene: String? = nil
+  var sceneIndex: UInt32? = nil
+  var scenes: UInt32? = nil
+  /// "slide" | "clip" | "display" | "window" | "region"
+  var sceneKind: String? = nil
+  /// "shown" | "hidden"
+  var stage: String? = nil
+  var activatePid: Int32? = nil
+  var elapsedMs: UInt64? = nil
+  var sceneElapsedMs: UInt64? = nil
+  var countdownMs: UInt64? = nil
+  var sources: [ShowSourceStatus]? = nil
+  var annotations: UInt32? = nil
+  var levelDbfs: Float? = nil
+  var notes: String? = nil
+  var nextScene: String? = nil
+  var hotkeysFailed: [String]? = nil
+
+  var stageHidden: Bool { stage == "hidden" }
+}
+
+/// The parts of a plan scene's source Swift reads (HUD placement).
+struct ShowSceneSource: Codable, Equatable {
+  let kind: String
+  var display: UInt32? = nil
+  var window: UInt32? = nil
+  var rect: CoreRect? = nil
+  /// A window scene's title when picked (to find the AX window again).
+  var title: String? = nil
+}
+
+struct ShowScene: Codable, Equatable {
+  let id: String
+  var label: String? = nil
+  var key: UInt8? = nil
+  var notes: String? = nil
+  let source: ShowSceneSource
+}
+
+struct ShowPlanView: Codable, Equatable {
+  var title: String? = nil
+  var stageDisplay: UInt32? = nil
+  let scenes: [ShowScene]
+}
+
+struct ShowInfo: Codable {
+  let id: String
+  let plan: ShowPlanView
+}
+
+struct ShowResult: Codable {
+  let item: CaptureItem
+  var durationUs: Int64? = nil
+  var sources: UInt32? = nil
+}
+
 /// An event from the core, decoded.
 enum CoreEvent {
   case hotkeyPressed(id: String, atUnixUs: UInt64)
@@ -494,4 +619,6 @@ enum CoreEvent {
   case audioDevices([AudioDevice])
   // Wave 20261130221546.
   case exportProgress(ExportJob)
+  // Wave 20261201054417.
+  case showState(ShowState?)
 }

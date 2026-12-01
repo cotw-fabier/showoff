@@ -29,12 +29,19 @@ final class StatusItemController: NSObject, NSMenuDelegate {
   var onStopRecording: (() -> Void)?
   var onTogglePause: (() -> Void)?
   var onMarker: (() -> Void)?
+  // The live show (wave 20261201054417).
+  var onStopShow: (() -> Void)?
+  var onToggleShowPause: (() -> Void)?
   /// A short message in the corner (the thumbnail's notice).
   var onNotice: ((String) -> Void)?
 
   /// The recording shown in the menu bar, nil when idle.
   private var recording: RecordingState?
   private var recordingElapsedMs: UInt64 = 0
+  /// The live show shown in the menu bar ("countdown" | "live" | "paused" |
+  /// "stopping"), nil when none runs.
+  private var showPhase: String?
+  private var showElapsedMs: UInt64 = 0
   private(set) var shownTitle = ""
   /// What the button's image shows now; the image is replaced only when this
   /// changes.
@@ -77,6 +84,13 @@ final class StatusItemController: NSObject, NSMenuDelegate {
   func setRecording(_ state: RecordingState?, elapsedMs: UInt64) {
     recording = state
     recordingElapsedMs = elapsedMs
+    updateButton()
+  }
+
+  /// Called about four times a second during a show, and with nil after.
+  func setShow(_ state: ShowState?, elapsedMs: UInt64) {
+    showPhase = state?.state
+    showElapsedMs = elapsedMs
     updateButton()
   }
 
@@ -130,6 +144,17 @@ final class StatusItemController: NSObject, NSMenuDelegate {
       case "countdown": setTitle(" Starting")
       case "stopping": setTitle(" Saving")
       default: setTitle(" " + RecordingController.format(ms: recordingElapsedMs))
+      }
+    } else if let phase = showPhase {
+      let paused = phase == "paused"
+      setLook(
+        paused ? "show-paused" : "show", symbol: paused ? "pause.circle.fill" : "dot.radiowaves.left.and.right",
+        color: paused ? .systemOrange : .systemRed, label: paused ? "Show paused" : "Live show",
+        toolTip: paused ? "ShowOff: show paused" : "ShowOff: live show")
+      switch phase {
+      case "countdown": setTitle(" Starting")
+      case "stopping": setTitle(" Saving")
+      default: setTitle(" " + RecordingController.format(ms: showElapsedMs))
       }
     } else if let active = activeExport {
       let job = active.job, waiting = active.waiting
@@ -220,6 +245,12 @@ final class StatusItemController: NSObject, NSMenuDelegate {
       let marker = add(menu, "Add Marker", #selector(addMarker))
       marker.isEnabled = pause.isEnabled
       menu.addItem(.separator())
+    } else if let phase = showPhase {
+      add(menu, phase == "countdown" ? "Cancel Show" : "Stop Show", #selector(stopShow)).isEnabled =
+        phase != "stopping"
+      add(menu, phase == "paused" ? "Resume Show" : "Pause Show", #selector(toggleShowPause)).isEnabled =
+        phase == "live" || phase == "paused"
+      menu.addItem(.separator())
     }
     addExportItems(menu)
     let region = add(menu, "Capture Region", #selector(captureRegion))
@@ -228,7 +259,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     add(menu, "Capture Display", #selector(captureDisplay))
     add(menu, "Capture Last Region", #selector(captureLastRegion))
     let record = add(menu, "Record Video\u{2026}", #selector(recordVideo))
-    record.isEnabled = recording == nil
+    record.isEnabled = recording == nil && showPhase == nil
     menu.addItem(.separator())
 
     let header = NSMenuItem(title: "Recent Captures", action: nil, keyEquivalent: "")
@@ -248,9 +279,9 @@ final class StatusItemController: NSObject, NSMenuDelegate {
       // decision 12); the default player stays one item below.
       var entries: [(String, Selector)] = [("Edit", #selector(editRecent(_:)))]
       if capture.isVideo { entries.append(("Open in Default Player", #selector(openRecent(_:)))) }
-      // A storyboard has no single file to copy or save; it is exported
-      // from the editor.
-      if !capture.isStoryboard {
+      // A storyboard or a show has no single file to copy or save; it is
+      // exported from the editor.
+      if !capture.isStoryboard && !capture.isShow {
         entries += [("Copy", #selector(copyRecent(_:))), ("Save", #selector(saveRecent(_:)))]
       }
       entries += [("Reveal in Finder", #selector(revealRecent(_:))), ("Delete", #selector(deleteRecent(_:)))]
@@ -273,6 +304,12 @@ final class StatusItemController: NSObject, NSMenuDelegate {
       storyboardSources.isEmpty
       ? "Opens the library: select captures there, then New Storyboard."
       : "A storyboard of the \(storyboardSources.count) recent captures, oldest first."
+    let show = add(menu, "New Show\u{2026}", #selector(newShow))
+    show.isEnabled = recording == nil && showPhase == nil
+    show.toolTip =
+      storyboardSources.isEmpty
+      ? "An empty show, opened in the planner."
+      : "A show with the \(storyboardSources.count) recent captures as scenes, opened in the planner."
     add(menu, "Settings\u{2026}", #selector(openSettings))
     menu.addItem(.separator())
     let quit = add(menu, "Quit ShowOff", #selector(quit))
@@ -334,10 +371,15 @@ final class StatusItemController: NSObject, NSMenuDelegate {
 
   private static func title(_ capture: CaptureItem) -> String {
     let name = [capture.title, capture.source?.app, capture.source?.kind.capitalized]
-      .compactMap { $0 }.first { !$0.isEmpty } ?? (capture.isStoryboard ? "Storyboard" : "Capture")
+      .compactMap { $0 }.first { !$0.isEmpty }
+      ?? (capture.isStoryboard ? "Storyboard" : capture.isShow ? "Show" : "Capture")
     if capture.isStoryboard {
       let slides = capture.slides ?? 0
       return "\(name)   \(slides) slide\(slides == 1 ? "" : "s")"
+    }
+    if capture.isShow {
+      let scenes = capture.scenes ?? 0
+      return "\(name)   \(scenes) scene\(scenes == 1 ? "" : "s")"
     }
     if capture.isVideo {
       let duration = RecordingController.format(ms: capture.durationMs ?? 0)
@@ -401,7 +443,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
   /// (not other storyboards), oldest first so the slides follow the order
   /// they were captured in.
   private var storyboardSources: [CaptureItem] {
-    recents.filter { !$0.isStoryboard }.reversed()
+    recents.filter { !$0.isStoryboard && !$0.isShow }.reversed()
   }
 
   /// "New Storyboard…": a storyboard of the recent captures, opened in the
@@ -421,6 +463,29 @@ final class StatusItemController: NSObject, NSMenuDelegate {
           problem?.isUnsupported == true
             ? "Storyboards are not available in this build yet."
             : "The storyboard could not be made: \(problem?.message ?? String(describing: error))")
+      }
+    }
+  }
+
+  @objc private func stopShow() { onStopShow?() }
+  @objc private func toggleShowPause() { onToggleShowPause?() }
+
+  /// "New Show…" (wave 20261201054417): a show of the recent captures
+  /// (slide and clip scenes, oldest first), or an empty one, opened in
+  /// Dart's planner (`ui.request show.open`).
+  @objc private func newShow() {
+    let ids = storyboardSources.map(\.id)
+    Task {
+      do {
+        let created: CaptureItem = try await client.call(.showCreate, ShowCreateRequest(ids: ids))
+        try await client.send(.uiRequest, UiRequest(action: "show.open", args: UiArgs(id: created.id)))
+      } catch {
+        NSLog("showoff: show.create failed: %@", String(describing: error))
+        let problem = error as? CoreError
+        onNotice?(
+          problem?.isUnsupported == true
+            ? "Shows are not available in this build yet."
+            : "The show could not be made: \(problem?.message ?? String(describing: error))")
       }
     }
   }

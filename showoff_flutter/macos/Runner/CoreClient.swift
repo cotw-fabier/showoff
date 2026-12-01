@@ -205,6 +205,10 @@ final class CoreClient {
     let state: RecordingState?
   }
 
+  private struct ShowStateEvent: Decodable {
+    let state: ShowState?
+  }
+
   private struct ExportProgress: Decodable {
     let job: ExportJob
   }
@@ -265,6 +269,8 @@ final class CoreClient {
       return body(AudioDevicesReply.self).map { .audioDevices($0.inputs) }
     case "export.progress":
       return body(ExportProgress.self).map { .exportProgress($0.job) }
+    case "show.state":
+      return body(ShowStateEvent.self).map { .showState($0.state) }
     default:
       // Includes video.changed, video.playhead and video.closed: the video
       // editor is Dart's, and Swift has nothing to do with them.

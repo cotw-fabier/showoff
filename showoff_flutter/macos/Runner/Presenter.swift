@@ -107,20 +107,34 @@ final class PresenterController {
     if let session = sessions[ObjectIdentifier(window)] {
       session.display = display
     } else {
-      var swapped: AnyClass?
-      if let original = object_getClass(window), original == NSWindow.self {
+      let saved = Saved(
+        styleMask: window.styleMask, frame: window.frame, level: window.level,
+        collectionBehavior: window.collectionBehavior, hasShadow: window.hasShadow,
+        swappedClass: object_getClass(window) == NSWindow.self ? NSWindow.self : nil)
+      // ORDER MATTERS (wave 20261201054417, two crashes in the app):
+      // 1. The style changes while the window is still a plain NSWindow,
+      //    and only then is the class swapped. Removing `.titled` takes the
+      //    NSTitlebarView out, which unregisters its KVO observers; KVO
+      //    looks key paths up per class, so with the class already swapped
+      //    that threw NSRangeException ("observer <NSTitlebarView> ... is
+      //    not registered"). `exit` does the reverse.
+      // 2. While `setStyleMask` adds or removes the title bar, `title` is
+      //    nil, and if the content view changes size inside that call the
+      //    Flutter view resizes synchronously, Dart runs (one thread with
+      //    the platform) and reads the title: strdup(NULL) in
+      //    InternalFlutter_Window_GetTitle. So the content is first made
+      //    full size (a resize with the title intact), and the titled to
+      //    borderless change then leaves the content's size alone.
+      Self.setStyle(window, window.styleMask.union(.fullSizeContentView))
+      Self.setStyle(window, .borderless)
+      if saved.swappedClass != nil {
         object_setClass(window, PresenterWindow.self)
-        swapped = original
       } else {
         NSLog(
           "showoff: presenter: window class %@ is not NSWindow; left as is (keys may not reach it)",
           String(describing: object_getClass(window)))
       }
-      let saved = Saved(
-        styleMask: window.styleMask, frame: window.frame, level: window.level,
-        collectionBehavior: window.collectionBehavior, hasShadow: window.hasShadow, swappedClass: swapped)
       sessions[ObjectIdentifier(window)] = Session(window: window, saved: saved, display: display)
-      window.styleMask = .borderless
       window.hasShadow = false
       // Above the menu bar (24) and the Dock (20); the same level as the
       // HUD and the thumbnail, which never sit on a presenting display.
@@ -146,19 +160,29 @@ final class PresenterController {
   func exit(_ window: NSWindow) {
     guard let session = sessions.removeValue(forKey: ObjectIdentifier(window)) else { return }
     let saved = session.saved
+    // The class back first, then the style (see `enter`): the title bar view
+    // that comes back registers its observers against NSWindow.
     if saved.swappedClass != nil, object_getClass(window) == PresenterWindow.self {
       object_setClass(window, NSWindow.self)
     }
     window.level = saved.level
     window.collectionBehavior = saved.collectionBehavior
-    window.styleMask = saved.styleMask
-    window.hasShadow = saved.hasShadow
+    // The title bar back over full-size content (no resize, see `enter`),
+    // then the content as it was (AppKit keeps the content's size and grows
+    // the frame), then the frame, which resizes with the title intact.
+    Self.setStyle(window, saved.styleMask.union(.fullSizeContentView))
+    Self.setStyle(window, saved.styleMask)
     window.setFrame(saved.frame, display: true)
+    window.hasShadow = saved.hasShadow
     NSCursor.setHiddenUntilMouseMoves(false)
     if sessions.isEmpty {
       timer?.invalidate()
       timer = nil
     }
+  }
+
+  private static func setStyle(_ window: NSWindow, _ mask: NSWindow.StyleMask) {
+    if window.styleMask != mask { window.styleMask = mask }
   }
 
   /// The displays changed: each presenter fills its display again, or the

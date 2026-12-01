@@ -200,7 +200,7 @@ struct HUDView: View {
   }
 }
 
-private struct HUDButton: View {
+struct HUDButton: View {
   let symbol: String
   let help: String
   var badge: String?
@@ -235,7 +235,7 @@ private struct HUDButton: View {
   }
 }
 
-private struct LevelMeter: View {
+struct LevelMeter: View {
   let level: Double
   let enabled: Bool
 

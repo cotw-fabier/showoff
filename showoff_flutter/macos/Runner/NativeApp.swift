@@ -24,6 +24,8 @@ final class NativeApp {
   let permission: PermissionFlow
   let recording: RecordingController
   let recovered: RecoveredNotice
+  /// The live show's stage, HUD and key mode (wave 20261201054417).
+  let show: ShowController
   private var settings = CoreSettings.fallback
   private var registeredShortcut: String?
   private var capturesInFlight = 0
@@ -49,6 +51,8 @@ final class NativeApp {
     permission = PermissionFlow(client: client)
     recording = RecordingController(client: client, permission: permission)
     recovered = RecoveredNotice(client: client)
+    show = ShowController(client: client)
+    show.accessibilityGranted = { [weak permission] in permission?.accessibilityGranted ?? false }
 
     if environment["SHOWOFF_BENCH"] != nil {
       // MEASUREMENT ONLY: see OverlayBench.swift.
@@ -65,6 +69,10 @@ final class NativeApp {
     statusItem.onTogglePause = { [weak self] in self?.recording.togglePause() }
     statusItem.onMarker = { [weak self] in self?.recording.marker() }
     statusItem.onNotice = { [weak self] text in self?.thumbnail.showMessage(text) }
+    statusItem.onStopShow = { [weak self] in self?.show.stop() }
+    statusItem.onToggleShowPause = { [weak self] in self?.show.togglePause() }
+    show.onStatus = { [weak self] state, elapsed in self?.statusItem.setShow(state, elapsedMs: elapsed) }
+    show.onNotice = { [weak self] text in self?.thumbnail.showMessage(text) }
     recording.onStatus = { [weak self] state, elapsed in self?.statusItem.setRecording(state, elapsedMs: elapsed) }
     recording.onNotice = { [weak self] text in self?.thumbnail.showMessage(text) }
     recording.onLateFailure = { [weak self] id, message in
@@ -103,6 +111,7 @@ final class NativeApp {
     overlay.close()
     thumbnail.dismiss()
     recording.leaveKeyMode()
+    show.leaveKeyMode()
     client.stop()
   }
 
@@ -114,6 +123,7 @@ final class NativeApp {
         guard let self else { return }
         let parts = [
           self.recording.hudWindowNumber.map { "hud=\($0)" }, self.recovered.windowNumber.map { "notice=\($0)" },
+          self.show.hudWindowNumber.map { "showhud=\($0)" }, self.show.stageWindowNumber.map { "stage=\($0)" },
           self.thumbnail.isVisible ? "thumbnail=\(self.thumbnail.windowNumber)" : nil,
           self.statusItem.shownTitle.isEmpty ? nil : "status=\"\(self.statusItem.shownTitle)\"",
           self.statusItem.shownTitle.isEmpty
@@ -134,9 +144,11 @@ final class NativeApp {
   /// sends its `ui.request`s once at launch, for scripted runs that cannot
   /// open a window by posted clicks. Comma-separated entries:
   /// `<action>:<id>` sends `{action, args:{id}}` (`editor.open:01J…`,
-  /// `narrate.open:01J…`, `library.open:01J…`); `<action>` with a dot sends it
-  /// with no args; a bare name is `<name>.open` (`library`, `settings`, as
-  /// Dart's M3 hook read it). Called once Dart answers on `showoff/files`.
+  /// `narrate.open:01J…`, `library.open:01J…`, and from wave 20261201054417
+  /// `show.open:01J…`, the show planner); `<action>` with a dot sends it
+  /// with no args; a bare name is `<name>.open` (`library`, `settings`,
+  /// `show`, as Dart's M3 hook read it). Called once Dart answers on
+  /// `showoff/files`.
   func sendDebugOpen(_ spec: String) {
     for entry in spec.split(separator: ",").map({ $0.trimmingCharacters(in: .whitespaces) }) where !entry.isEmpty {
       var request: UiRequest
@@ -172,6 +184,7 @@ final class NativeApp {
   private func applySettings() async {
     statusItem.shortcut = settings.primaryShortcut
     recording.settings = settings
+    show.settings = settings
     let wanted = settings.primaryShortcut
     guard wanted != registeredShortcut else { return }
     if registeredShortcut != nil {
@@ -193,18 +206,23 @@ final class NativeApp {
 
   private func handle(_ event: CoreEvent) {
     switch event {
-    case .hotkeyPressed(let id, _):
+    case .hotkeyPressed(let id, let at):
       if id == Self.overlayHotkeyId {
         // While recording the primary shortcut is the HUD's key mode
-        // (wave 20261130195709, decision 7), not a second capture.
+        // (wave 20261130195709, decision 7), not a second capture; the same
+        // during a show (wave 20261201054417, decision 9).
         if overlay.isOpen {
           overlay.close()
+        } else if show.isActive {
+          show.toggleKeyMode()
         } else if recording.isActive {
           recording.toggleKeyMode()
         } else {
           requestOverlay(.region)
         }
-      } else if !overlay.handleHotkey(id: id), !recording.handleHotkey(id: id) {
+      } else if !overlay.handleHotkey(id: id), !show.handleHotkey(id: id, atUnixUs: at),
+        !recording.handleHotkey(id: id)
+      {
         _ = thumbnail.handleHotkey(id: id)
       }
     case .captureFinished(let finished):
@@ -231,7 +249,9 @@ final class NativeApp {
         // Dart's ⌘I and the status menu's Import… both come here; Swift
         // owns the panel and hands the paths to Dart (`FilesChannel`).
         onImportPick?(args?.openIn)
-      } else if ["library.open", "settings.open", "editor.open", "export.queue", "narrate.open"].contains(action) {
+      } else if ["library.open", "settings.open", "editor.open", "export.queue", "narrate.open", "show.open"].contains(
+        action)
+      {
         // Dart opens or re-shows the window; a window that already exists
         // makes no channel call, so the activation is done from here too.
         AppChannel.bringForward(whenAWindowIsOpen: true)
@@ -254,6 +274,16 @@ final class NativeApp {
     case .exportProgress(let job):
       statusItem.updateJob(job)
       if job.state == "done" { showExportDone(job) }
+    case .showState(let state):
+      // Straight from the core, not through Dart (decision 8): the stage
+      // window is ordered in or out here.
+      if state != nil, !show.isActive {
+        // A show starting: a pick or capture overlay left up goes.
+        overlay.close()
+        thumbnail.dismiss()
+        recording.leaveKeyMode()
+      }
+      show.apply(state)
     }
   }
 
@@ -263,6 +293,7 @@ final class NativeApp {
   /// thumbnails are turned off; the status item says it either way.
   private func showExportDone(_ job: ExportJob) {
     guard exportsShown.insert(job.id).inserted, settings.showThumbnail, !overlay.isOpen, !recording.isActive,
+      !show.isActive,
       !thumbnail.isVisible || thumbnail.isShowingExport
     else { return }
     Task {
@@ -290,7 +321,38 @@ final class NativeApp {
     thumbnail.dismiss()
     // The overlay's keys and the HUD's key mode overlap; one at a time.
     recording.leaveKeyMode()
+    show.leaveKeyMode()
     overlay.open(mode: mode, video: video)
+  }
+
+  // MARK: Pick mode (wave 20261201054417)
+
+  /// `showoff/pick pickTarget`: the overlay in pick mode; the chosen target
+  /// as `SceneSource` JSON, nil when cancelled.
+  func pickTarget(_ mode: OverlayMode, completion: @escaping (Result<[String: Any]?, CoreError>) -> Void) {
+    if recording.isActive || show.isActive {
+      return completion(.failure(CoreError(code: "busy", message: "a recording or a show is running")))
+    }
+    let open = { [weak self] in
+      guard let self else { return completion(.success(nil)) }
+      self.thumbnail.dismiss()
+      self.recording.leaveKeyMode()
+      self.overlay.openPick(mode: mode) { [weak self] target, window in
+        guard let target else { return completion(.success(nil)) }
+        completion(.success(ShowLogic.sceneSource(target, window: window, lastRegion: self?.settings.lastRegion)))
+      }
+    }
+    if permission.blocksCapture {
+      Task {
+        if await permission.run() {
+          open()
+        } else {
+          completion(.failure(CoreError(code: "permission_denied", message: "Screen Recording is not allowed")))
+        }
+      }
+    } else {
+      open()
+    }
   }
 
   // MARK: Recording

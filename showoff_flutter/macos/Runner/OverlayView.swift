@@ -12,6 +12,8 @@ struct OverlayViewState: Equatable {
   var mode: OverlayMode = .region
   /// Video mode (`V`): the selection starts a recording.
   var video = false
+  /// Pick mode (wave 20261201054417): the selection becomes a show scene.
+  var pick = false
   /// The undimmed area: the selection, the hovered window or the display.
   var hole: CGRect?
   var crosshair: CGPoint?
@@ -260,10 +262,12 @@ final class OverlayView: NSView {
       }
       dim.path = path
     }
-    if old?.video != new.video || old == nil {
-      // Video mode: a red selection border, and the legend says so.
-      border.strokeColor = new.video ? NSColor.systemRed.cgColor : NSColor.white.cgColor
-      border.lineWidth = new.video ? 2 : 1
+    if old?.video != new.video || old?.pick != new.pick || old == nil {
+      // Video mode: a red selection border, and the legend says so. Pick
+      // mode: a teal one.
+      border.strokeColor =
+        new.pick ? NSColor.systemTeal.cgColor : new.video ? NSColor.systemRed.cgColor : NSColor.white.cgColor
+      border.lineWidth = new.video || new.pick ? 2 : 1
     }
 
     if let point = new.crosshair {
@@ -297,8 +301,8 @@ final class OverlayView: NSView {
       tagLabel.isHidden = true
     }
 
-    if old?.mode != new.mode || old?.hint != new.hint || old?.video != new.video || old == nil {
-      legend.set(Self.legendText(mode: new.mode, video: new.video, hint: new.hint))
+    if old?.mode != new.mode || old?.hint != new.hint || old?.video != new.video || old?.pick != new.pick || old == nil {
+      legend.set(Self.legendText(mode: new.mode, video: new.video, pick: new.pick, hint: new.hint))
       legend.isHidden = false
       legend.position = CGPoint(x: bounds.midX, y: bounds.minY + 64 + legend.bounds.height / 2)
     }
@@ -321,15 +325,17 @@ final class OverlayView: NSView {
   /// The key map, as decided for wave 20261130153507, with `V` (still /
   /// video) from wave 20261130195709. The first thing on the line says which
   /// of the two a selection will make.
-  private static func legendText(mode: OverlayMode, video: Bool, hint: String) -> NSAttributedString {
+  private static func legendText(mode: OverlayMode, video: Bool, pick: Bool, hint: String) -> NSAttributedString {
     let keyFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .bold)
     let labelFont = NSFont.systemFont(ofSize: 12, weight: .regular)
     let out = NSMutableAttributedString()
     let badgeFont = NSFont.systemFont(ofSize: 12, weight: .heavy)
     out.append(
       NSAttributedString(
-        string: video ? "\u{25CF} RECORD VIDEO" : "\u{25A2} SCREENSHOT",
-        attributes: [.font: badgeFont, .foregroundColor: video ? NSColor.systemRed : NSColor.white]))
+        string: pick ? "\u{25CE} CHOOSE SCENE" : video ? "\u{25CF} RECORD VIDEO" : "\u{25A2} SCREENSHOT",
+        attributes: [
+          .font: badgeFont, .foregroundColor: pick ? NSColor.systemTeal : video ? NSColor.systemRed : NSColor.white,
+        ]))
     func add(_ key: String, _ label: String, active: Bool = false, enabled: Bool = true) {
       let colour: NSColor = !enabled ? NSColor(white: 1, alpha: 0.35) : active ? .systemYellow : .white
       if out.length > 0 { out.append(NSAttributedString(string: "    ", attributes: [.font: labelFont])) }
@@ -344,8 +350,8 @@ final class OverlayView: NSView {
     add("D", "Display", active: mode == .display)
     add("L", "Last region")
     add("Space", "Region / Window")
-    add("\u{21A9}", video ? "Record" : "Capture")
-    add("V", video ? "Screenshot" : "Video")
+    add("\u{21A9}", pick ? "Choose" : video ? "Record" : "Capture")
+    if !pick { add("V", video ? "Screenshot" : "Video") }
     add("Esc", "Cancel")
     if !hint.isEmpty {
       out.append(

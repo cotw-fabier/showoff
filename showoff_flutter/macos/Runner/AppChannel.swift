@@ -23,10 +23,25 @@ import FlutterMacOS
 ///   done by itself when the window closes.
 /// - `windowDisplay` `{window | view}` -> `int?`: the display holding most of
 ///   the window (for "the display the library is on").
+///
+/// The show's stage window (wave 20261201054417; `ShowController.swift`):
+/// - `registerStage` `{window | view, display?: int}` -> as `presenterEnter`:
+///   the window becomes the presenter on the stage display, and Swift orders
+///   it in and out on `show.state` from then on (Dart must not).
+/// - `unregisterStage` `{window | view}` -> null: as `presenterExit`, and
+///   Swift lets go of it. Closing the window does the same.
+/// - `accessibilityStatus` -> "granted" | "not_granted" (never prompts).
+/// - `requestAccessibility` -> "granted" | "not_granted": an explanation,
+///   then macOS's prompt leading to System Settings. Only on a user action
+///   (the planner's or settings' "Raise the exact window" row).
 @MainActor
 final class AppChannel: NSObject, NSDraggingSource {
   private let channel: FlutterMethodChannel
   private let presenter = PresenterController()
+  /// The live show's controller, for the stage window.
+  weak var show: ShowController?
+  /// For the optional Accessibility permission (exact-window raise).
+  weak var permission: PermissionFlow?
 
   init(messenger: FlutterBinaryMessenger) {
     channel = FlutterMethodChannel(name: "showoff/app", binaryMessenger: messenger)
@@ -83,6 +98,13 @@ final class AppChannel: NSObject, NSDraggingSource {
     case "startFileDrag":
       startFileDrag(paths: arguments["paths"] as? [String] ?? [])
       result(nil)
+    case "accessibilityStatus":
+      result(permission?.accessibilityStatus() ?? "not_granted")
+    case "requestAccessibility":
+      // Replied after the explanation (a modal alert) and macOS's prompt.
+      DispatchQueue.main.async { [weak self] in
+        MainActor.assumeIsolated { result(self?.permission?.requestAccessibility() ?? "not_granted") }
+      }
     case "revealPath":
       // The render queue's Reveal (wave 20261130221546): the file selected in
       // Finder. NSWorkspace needs no permission.
@@ -92,7 +114,7 @@ final class AppChannel: NSObject, NSDraggingSource {
       }
       NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
       result(nil)
-    case "presenterEnter", "presenterExit", "windowDisplay":
+    case "presenterEnter", "presenterExit", "windowDisplay", "registerStage", "unregisterStage":
       guard let window = PresenterController.window(from: arguments) else {
         result(FlutterError(code: "not_found", message: "\(call.method): no such window", details: nil))
         return
@@ -104,12 +126,70 @@ final class AppChannel: NSObject, NSDraggingSource {
       case "presenterExit":
         presenter.exit(window)
         result(nil)
+      case "registerStage":
+        let display = (arguments["display"] as? NSNumber).map { CGDirectDisplayID(truncatingIfNeeded: $0.int64Value) }
+        let reply = presenter.enter(window, display: display)
+        show?.registerStage(window)
+        result(reply)
+      case "unregisterStage":
+        show?.unregisterStage(window)
+        presenter.exit(window)
+        result(nil)
       default:
         result(PresenterController.display(of: window).map { NSNumber(value: $0) })
       }
     default:
       result(FlutterMethodNotImplemented)
     }
+  }
+
+  /// DEBUG HOOK (wave 20261201054417): `SHOWOFF_DEBUG_PRESENT=<seconds>`
+  /// takes the first visible Flutter window that long after launch (open
+  /// one with `SHOWOFF_DEBUG_OPEN=library`), runs `registerStage` /
+  /// `presenterEnter` on it twice over (enter, move, exit), logs what it
+  /// sees, and quits. Checks the presenter on a window upstream created,
+  /// without posting input.
+  func runPresentSelfTest(after seconds: Double) {
+    func log(_ text: String) { FileHandle.standardError.write(Data("showoff[swift] present-test: \(text)\n".utf8)) }
+    DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
+      MainActor.assumeIsolated {
+        guard let self else { return }
+        guard
+          let window = NSApp.windows.first(where: {
+            $0.isVisible && $0.contentViewController is FlutterViewController
+          })
+        else {
+          log("no Flutter window")
+          NSApp.terminate(nil)
+          return
+        }
+        let before = window.frame
+        for round in 1...2 {
+          let reply = round == 1 ? self.presenter.enter(window, display: nil) : self.registerStageForTest(window)
+          let screen = window.screen?.frame ?? .zero
+          log(
+            "round \(round) enter: class \(String(describing: object_getClass(window)!)) borderless \(window.styleMask == .borderless) canBecomeKey \(window.canBecomeKey) frame==screen \(window.frame == screen) level \(window.level.rawValue) reply \(reply)"
+          )
+          if let other = NSScreen.screens.first(where: { $0.frame != screen }) {
+            _ = self.presenter.enter(window, display: other.displayID)
+            log("round \(round) moved: frame==other \(window.frame == other.frame)")
+          }
+          if round == 2 { self.show?.unregisterStage(window) }
+          self.presenter.exit(window)
+          log(
+            "round \(round) exit: class \(String(describing: object_getClass(window)!)) titled \(window.styleMask.contains(.titled)) frame==before \(window.frame == before)"
+          )
+        }
+        log("done")
+        NSApp.terminate(nil)
+      }
+    }
+  }
+
+  private func registerStageForTest(_ window: NSWindow) -> [String: Any] {
+    let reply = presenter.enter(window, display: nil)
+    show?.registerStage(window)
+    return reply
   }
 
   private func present(_ panel: NSSavePanel, directory: String?, _ result: @escaping FlutterResult) {
