@@ -129,6 +129,7 @@ impl RecorderService for FakeRecorder {
                         app: None,
                         window_title: None,
                         display: Some(1),
+                        original_name: None,
                     },
                 },
                 fail: self.fail_start.load(Ordering::SeqCst),
@@ -869,6 +870,7 @@ async fn unfinished_recordings_are_recovered_once_the_library_opens() {
             app: None,
             window_title: None,
             display: Some(1),
+            original_name: None,
         },
         created_unix_ms: 1,
     });

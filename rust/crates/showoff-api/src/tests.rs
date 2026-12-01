@@ -38,7 +38,7 @@ async fn ping_and_info_round_trip_through_the_dispatcher() {
     assert_eq!(reply.abi, ABI_VERSION);
     let info: CoreInfo =
         serde_json::from_value(call(&f.session, Op::CoreInfo, Value::Null).await.unwrap()).unwrap();
-    assert_eq!(info.abi, 5);
+    assert_eq!(info.abi, 6);
     assert_eq!(std::path::Path::new(&info.data_dir), f.dir.path());
 }
 
@@ -331,6 +331,49 @@ async fn every_op_decodes_its_payload_and_reaches_the_core() {
         (Op::ExportCancel, json!({"job": 1}), job_not_found, true),
         (Op::ExportRetry, json!({"job": 1}), job_not_found, true),
         (Op::ExportRemove, json!({"job": 1}), job_not_found, true),
+        // M4: an import reports each file in `failed`; the session ops name
+        // a session, and there is none.
+        (Op::LibraryImport, json!({"paths": ["/a.png"]}), None, true),
+        (
+            Op::StoryboardCreate,
+            json!({"ids": ["a"]}),
+            unsupported,
+            true,
+        ),
+        (
+            Op::VideoAddMedia,
+            json!({"session": 1, "ids": ["a"]}),
+            not_found,
+            true,
+        ),
+        (Op::VoiceStart, json!({"session": 1}), not_found, true),
+        (Op::VoiceStop, json!({"session": 1}), not_found, true),
+        (Op::VoiceCancel, json!({"session": 1}), not_found, true),
+        (
+            Op::NarrateStart,
+            json!({"session": 1, "texture": 3}),
+            not_found,
+            true,
+        ),
+        (Op::NarrateNext, json!({"session": 1}), not_found, true),
+        (Op::NarratePrev, json!({"session": 1}), not_found, true),
+        (
+            Op::NarrateAnnot,
+            json!({"session": 1, "command": {"kind": "clear"}}),
+            not_found,
+            true,
+        ),
+        (Op::NarrateClear, json!({"session": 1}), not_found, true),
+        (Op::NarratePause, json!({"session": 1}), not_found, true),
+        (Op::NarrateResume, json!({"session": 1}), not_found, true),
+        (Op::NarrateStop, json!({"session": 1}), not_found, true),
+        (Op::NarrateCancel, json!({"session": 1}), not_found, true),
+        (
+            Op::NarrateHitTest,
+            json!({"session": 1, "point": {"x": 1, "y": 2}, "tolerance": 4}),
+            not_found,
+            true,
+        ),
     ];
     // `hotkey.unregister` needs a main run loop to answer; its decoding is
     // covered below with the malformed payload.

@@ -9,17 +9,19 @@ use serde::{Deserialize, Serialize};
 
 mod dto;
 mod edit;
+mod narrate;
 mod record;
 mod video;
 
 pub use dto::*;
 pub use edit::*;
+pub use narrate::*;
 pub use record::*;
 pub use video::*;
 
 /// Version of the C ABI, the op table and the DTO shapes. Bump on any change
 /// an older front-end cannot read.
-pub const ABI_VERSION: u32 = 5;
+pub const ABI_VERSION: u32 = 6;
 
 macro_rules! ops {
     ($( $(#[$doc:meta])* $variant:ident = $code:literal, $name:literal; )+) => {
@@ -27,7 +29,8 @@ macro_rules! ops {
         ///
         /// Codes are stable. Never reuse a retired code. 70 to 79 belong to
         /// the edit session (79 is free); 90 to 99 to recording; 110 to 129 to
-        /// the video editor; 130 to 139 to the export queue.
+        /// the video editor; 130 to 139 to the export queue; 140 to 144 to
+        /// storyboards; 145 to 149 to voiceover; 150 to 169 to narration.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         #[repr(u32)]
         pub enum Op {
@@ -90,6 +93,10 @@ ops! {
     /// The user has seen a recovered recording. Payload: [`ItemId`].
     /// Replies with the [`CaptureItem`], `recovered` now false.
     LibraryAckRecovered = 55, "library.ack_recovered";
+    /// Import image and video files. Payload: [`LibraryImportRequest`].
+    /// Replies with [`ImportResult`] once all are copied; progress comes as
+    /// [`Event::LibraryImportProgress`].
+    LibraryImport = 56, "library.import";
     /// Export a capture. Payload: [`ExportRequest`]. Replies with
     /// [`ExportReply`].
     ExportRun = 60, "export.run";
@@ -216,6 +223,52 @@ ops! {
     ExportRetry = 136, "export.retry";
     /// Forget a queued or finished job. Payload: [`JobRef`]. Replies `{}`.
     ExportRemove = 137, "export.remove";
+    /// Make a storyboard of library items. Payload:
+    /// [`StoryboardCreateRequest`]. Replies with its [`CaptureItem`] (kind
+    /// `storyboard`); `video.open` opens it.
+    StoryboardCreate = 140, "storyboard.create";
+    /// Add library items to a video session's timeline. Payload:
+    /// [`VideoAddMediaRequest`]. Replies with a full [`VideoState`].
+    VideoAddMedia = 141, "video.add_media";
+    /// Start a voiceover take. Payload: [`VoiceStartRequest`]. Replies with
+    /// the [`VoiceState`].
+    VoiceStart = 145, "voice.start";
+    /// Stop and place the take (one undo step). Payload:
+    /// [`VideoSessionRef`]. Replies with a full [`VideoState`].
+    VoiceStop = 146, "voice.stop";
+    /// Stop and place nothing. Payload: [`VideoSessionRef`]. Replies with a
+    /// full [`VideoState`].
+    VoiceCancel = 147, "voice.cancel";
+    /// Start a narration pass over a storyboard. Payload:
+    /// [`NarrateStartRequest`]. Replies with the [`NarrateState`].
+    NarrateStart = 150, "narrate.start";
+    /// Next slide (at the last one, ends the pass as `narrate.stop`).
+    /// Payload: [`VideoSessionRef`]. Replies with the [`NarrateState`].
+    NarrateNext = 151, "narrate.next";
+    /// Previous slide. Payload: [`VideoSessionRef`]. Replies with the
+    /// [`NarrateState`].
+    NarratePrev = 152, "narrate.prev";
+    /// Draw on the current slide. Payload: [`NarrateAnnotRequest`]. Replies
+    /// with [`NarrateAnnotReply`].
+    NarrateAnnot = 153, "narrate.annot";
+    /// Every live annotation leaves now. Payload: [`VideoSessionRef`].
+    /// Replies with the [`NarrateState`].
+    NarrateClear = 154, "narrate.clear";
+    /// Pause the mic and the clock. Payload: [`VideoSessionRef`]. Replies
+    /// with the [`NarrateState`].
+    NarratePause = 155, "narrate.pause";
+    /// Resume. Payload: [`VideoSessionRef`]. Replies with the
+    /// [`NarrateState`].
+    NarrateResume = 156, "narrate.resume";
+    /// End the pass: the timeline is replaced (one undo step). Payload:
+    /// [`VideoSessionRef`]. Replies with a full [`VideoState`].
+    NarrateStop = 157, "narrate.stop";
+    /// End the pass and change nothing. Payload: [`VideoSessionRef`].
+    /// Replies with a full [`VideoState`].
+    NarrateCancel = 158, "narrate.cancel";
+    /// The live annotations under a point on the current slide. Payload:
+    /// [`NarrateHitTestRequest`]. Replies with [`EditHitTestReply`].
+    NarrateHitTest = 159, "narrate.hit_test";
 }
 
 impl Op {
@@ -275,6 +328,12 @@ pub enum ErrorCode {
     StreamFailed,
     /// The export job named does not exist.
     JobNotFound,
+    /// The file is not an image or video ShowOff can import.
+    UnsupportedFormat,
+    /// The file is over 20 GB, or an image over 16384 px a side.
+    TooLarge,
+    /// There is no microphone to record from.
+    NoMicrophone,
 }
 
 /// An error returned to a front-end.
@@ -475,6 +534,33 @@ pub enum Event {
     ExportProgress {
         /// The job now.
         job: ExportJob,
+    },
+    /// An import made progress: after every file, and about 4 a second
+    /// while a large file is copied.
+    #[serde(rename = "library.import_progress")]
+    LibraryImportProgress {
+        /// Files finished.
+        done: u32,
+        /// Files in the import.
+        total: u32,
+        /// The file being copied (or just finished).
+        path: String,
+        /// Bytes of that file copied.
+        bytes_done: u64,
+        /// That file's size.
+        bytes_total: u64,
+    },
+    /// A voiceover take changed state; 4 a second while recording.
+    #[serde(rename = "voice.state")]
+    VoiceState {
+        /// The take now, or `null` when it has ended.
+        state: Option<VoiceState>,
+    },
+    /// A narration pass changed state; once a second while live.
+    #[serde(rename = "narrate.state")]
+    NarrateState {
+        /// The pass now, or `null` when it has ended.
+        state: Option<NarrateState>,
     },
     /// A front-end asked for a UI action through `ui.request`.
     #[serde(rename = "ui.requested")]

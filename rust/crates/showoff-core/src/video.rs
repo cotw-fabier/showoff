@@ -31,8 +31,13 @@ pub(crate) fn fresh_document(item: &CaptureItem, settings: &Settings) -> VideoDo
     let duration_us = i64::try_from(item.duration_ms.unwrap_or(0))
         .unwrap_or(i64::MAX / 1000)
         .saturating_mul(1000);
+    // An imported video keeps its own extension (`recording.mov`).
+    let file = std::path::Path::new(&item.source_path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(showoff_library::VIDEO_FILE);
     let media = Media::recording(
-        showoff_library::VIDEO_FILE,
+        file,
         duration_us,
         item.width_px,
         item.height_px,
@@ -95,7 +100,7 @@ impl Core {
     async fn video_item(&self, op: &str, id: String) -> Result<CaptureItem, CoreError> {
         self.library_ready().await;
         let item = self.services.library.get(id).await?;
-        if item.kind != CaptureKind::Video {
+        if item.kind == CaptureKind::Still {
             return Err(invalid(format!("{op}: {} is not a recording", item.id)));
         }
         if item.duration_ms.is_none() {
@@ -110,7 +115,19 @@ impl Core {
     pub async fn video_open(&self, id: String) -> Result<VideoState, CoreError> {
         let item = self.video_item("video.open", id).await?;
         let stored = self.services.library.project(item.id.clone()).await?;
-        let fresh = fresh_document(&item, &self.settings.get());
+        let fresh = if item.kind == CaptureKind::Storyboard {
+            // A storyboard has no "as recorded": revert goes back to the
+            // document it was opened with.
+            let text = stored.as_deref().unwrap_or_default();
+            VideoDocument::from_json(text).map_err(|e| {
+                CoreError::new(
+                    ErrorCode::Io,
+                    format!("video.open: the storyboard {} is unusable: {e}", item.id),
+                )
+            })?
+        } else {
+            fresh_document(&item, &self.settings.get())
+        };
         let fallback = display_fallback(self.services.capture.as_ref(), &item).await;
         self.video
             .open(OpenArgs {
@@ -268,9 +285,23 @@ impl Core {
     /// rendered into the bundle; then `library.changed {updated}` and
     /// `video.closed`. The session is gone whatever happens after.
     pub async fn video_close(&self, session: u64) -> Result<CaptureItem, CoreError> {
+        // A take or pass still running ends with nothing placed.
+        self.end_live(session).await;
+        let document = self.video.document("video.close", session).await.ok();
         let closed = self.video.close(session).await?;
         let id = closed.id.clone();
         let stored = self.store_closed_video(closed).await;
+        // Takes no longer in the saved document (undone, cancelled) go now.
+        if let Some((_, bundle, _)) = document
+            && let Ok(Some(json)) = self.services.library.project(id.clone()).await
+            && let Ok(saved) = VideoDocument::from_json(&json)
+        {
+            let _ = crate::real::blocking(move || {
+                crate::voice::remove_unused_takes(&bundle, &saved);
+                Ok(())
+            })
+            .await;
+        }
         self.emit(Event::VideoClosed { session, id });
         stored
     }
@@ -387,6 +418,10 @@ impl Core {
     /// Whether a recording has edits: an open session's document differs
     /// from the fresh one, or the bundle says so.
     pub(crate) async fn video_is_edited(&self, item: &CaptureItem) -> bool {
+        // A storyboard has no file of its own to copy: always rendered.
+        if item.kind == CaptureKind::Storyboard {
+            return true;
+        }
         match self.video.edited(&item.id).await {
             Some(edited) => edited,
             None => item.edited,

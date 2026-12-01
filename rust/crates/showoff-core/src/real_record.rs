@@ -556,24 +556,32 @@ pub(crate) struct ProbedVideo {
 /// Decode an MP4 file through and take its poster (for
 /// [`crate::Core::import_video`]). Blocks.
 pub(crate) fn probe_video(mp4: &Path) -> Result<ProbedVideo, CoreError> {
-    let verified = showoff_record::verify(mp4).map_err(|e| {
+    // Headers and index only (no frame decoded), so a long file imports
+    // at disk speed.
+    let probe = showoff_craft::probe_media(mp4).map_err(|e| {
         CoreError::new(
             ErrorCode::InvalidArgument,
             format!("{}: {e}", mp4.display()),
         )
     })?;
-    if verified.frames == 0 || verified.width_px == 0 {
+    let (Some(width_px), Some(height_px)) = (probe.width_px, probe.height_px) else {
+        return Err(CoreError::new(
+            ErrorCode::InvalidArgument,
+            format!("{}: no video frames", mp4.display()),
+        ));
+    };
+    if probe.kind != showoff_craft::ProbeKind::Video || width_px == 0 || probe.duration_us <= 0 {
         return Err(CoreError::new(
             ErrorCode::InvalidArgument,
             format!("{}: no video frames", mp4.display()),
         ));
     }
-    let duration = verified.video_end;
+    let duration = std::time::Duration::from_micros(u64::try_from(probe.duration_us).unwrap_or(0));
     Ok(ProbedVideo {
         duration_ms: u64::try_from(duration.as_millis()).unwrap_or(u64::MAX),
-        width_px: verified.width_px,
-        height_px: verified.height_px,
-        audio_tracks: verified.audio_ends.len(),
+        width_px,
+        height_px,
+        audio_tracks: probe.audio_channels.len(),
         poster: poster_image(mp4, duration),
     })
 }

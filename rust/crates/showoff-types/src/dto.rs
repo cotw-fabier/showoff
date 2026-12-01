@@ -91,8 +91,10 @@ pub enum Target {
 pub enum CaptureKind {
     /// A screenshot.
     Still,
-    /// A recording.
+    /// A recording, or an imported video.
     Video,
+    /// A storyboard: slides in a video document (M4).
+    Storyboard,
 }
 
 /// What kind of thing a capture was taken of.
@@ -105,6 +107,8 @@ pub enum SourceKind {
     Region,
     /// One window.
     Window,
+    /// A file imported from disk (`original_name` names it).
+    Import,
 }
 
 /// Where a capture came from.
@@ -121,6 +125,9 @@ pub struct CaptureSource {
     /// The display, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<u32>,
+    /// The imported file's name (no directory), for an import.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_name: Option<String>,
 }
 
 /// One capture in the library.
@@ -184,6 +191,9 @@ pub struct CaptureItem {
     /// When that export finished, milliseconds since the Unix epoch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exported_unix_ms: Option<u64>,
+    /// A storyboard's number of slides. Absent for other kinds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slides: Option<u32>,
 }
 
 /// An image format for stills.
@@ -264,6 +274,16 @@ pub struct Settings {
     /// The export preset used when none is named (an [`crate::ExportPreset`]
     /// id).
     pub export_preset: String,
+    /// How long an image slide lasts when added to a storyboard, in ms.
+    pub slide_image_ms: u32,
+    /// Voiceover pre-roll: how much of the program plays before the take
+    /// starts, in ms.
+    pub voice_preroll_ms: u32,
+    /// Mute the voice track while recording a voiceover take.
+    pub voice_mute_track: bool,
+    /// The display the presenter fills; `null` is the display the library
+    /// is on.
+    pub narrate_display: Option<u32>,
     /// The last region captured, for "last region again".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_region: Option<DisplayRegion>,
@@ -300,6 +320,10 @@ impl Settings {
             editor_click_rings: true,
             editor_hide_idle_cursor: false,
             export_preset: crate::ExportPreset::DEFAULT_ID.to_owned(),
+            slide_image_ms: 5000,
+            voice_preroll_ms: 2000,
+            voice_mute_track: true,
+            narrate_display: None,
             last_region: None,
         }
     }
@@ -308,7 +332,8 @@ impl Settings {
     ///
     /// `patch` is a JSON object, or `null` for no change. A key given as
     /// `null` clears an optional setting (`retention_days`, `last_region`,
-    /// `record_mic_device`, the `shortcut_record_…` keys).
+    /// `record_mic_device`, `narrate_display`, the `shortcut_record_…`
+    /// keys).
     /// Unknown keys are an error when `strict`, and ignored otherwise (for
     /// reading a settings file written by a newer version).
     pub fn patched(&self, patch: &Value, strict: bool) -> Result<Settings, CoreError> {
@@ -369,6 +394,10 @@ impl Settings {
         "editor_click_rings",
         "editor_hide_idle_cursor",
         "export_preset",
+        "slide_image_ms",
+        "voice_preroll_ms",
+        "voice_mute_track",
+        "narrate_display",
         "last_region",
     ];
 
@@ -420,6 +449,12 @@ impl Settings {
         }
         if self.export_preset.trim().is_empty() {
             return invalid("settings: export_preset is empty");
+        }
+        if !(100..=600_000).contains(&self.slide_image_ms) {
+            return invalid("settings: slide_image_ms must be 100 to 600000");
+        }
+        if self.voice_preroll_ms > 10_000 {
+            return invalid("settings: voice_preroll_ms must be 0 to 10000");
         }
         for (key, shortcut) in self.record_shortcuts() {
             if shortcut.is_some_and(|s| s.trim().is_empty()) {
@@ -603,7 +638,7 @@ pub struct ExportReply {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UiRequest {
     /// For example `overlay.open`, `library.open`, `settings.open`,
-    /// `editor.open`, `export.queue`.
+    /// `editor.open`, `export.queue`, `narrate.open`, `import.pick`.
     pub action: String,
     /// The action's arguments, an object.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -626,6 +661,8 @@ pub enum LibraryChange {
     Recovered,
     /// An edited video was exported (`exported_path` changed).
     Exported,
+    /// A file was imported from disk (`library.import`).
+    Imported,
 }
 
 /// The reply to an op that has nothing to say: `{}`.

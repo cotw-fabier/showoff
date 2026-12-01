@@ -90,6 +90,7 @@ fn item() -> CaptureItem {
             app: Some("Safari".into()),
             window_title: Some("Start Page".into()),
             display: Some(1),
+            original_name: None,
         },
         bundle_path: "/d/Library/01J.showoff".into(),
         media_path: "/d/Library/01J.showoff/capture.png".into(),
@@ -104,6 +105,7 @@ fn item() -> CaptureItem {
         edited_unix_ms: None,
         exported_path: None,
         exported_unix_ms: None,
+        slides: None,
     }
 }
 
@@ -131,7 +133,9 @@ const SETTINGS: &str = concat!(
     r#""record_clicks":true,"record_keys":false,"shortcut_record_stop":null,"#,
     r#""shortcut_record_pause":null,"shortcut_record_marker":null,"#,
     r#""editor_cursor_size":1.0,"editor_cursor_smoothing":0.5,"editor_click_rings":true,"#,
-    r#""editor_hide_idle_cursor":false,"export_preset":"mp4-source"}"#
+    r#""editor_hide_idle_cursor":false,"export_preset":"mp4-source","#,
+    r#""slide_image_ms":5000,"voice_preroll_ms":2000,"voice_mute_track":true,"#,
+    r#""narrate_display":null}"#
 );
 
 #[test]
@@ -157,6 +161,7 @@ fn the_op_table_is_the_contract() {
             (53, "library.reveal"),
             (54, "library.open"),
             (55, "library.ack_recovered"),
+            (56, "library.import"),
             (60, "export.run"),
             (70, "edit.open"),
             (71, "edit.apply"),
@@ -202,9 +207,24 @@ fn the_op_table_is_the_contract() {
             (135, "export.cancel"),
             (136, "export.retry"),
             (137, "export.remove"),
+            (140, "storyboard.create"),
+            (141, "video.add_media"),
+            (145, "voice.start"),
+            (146, "voice.stop"),
+            (147, "voice.cancel"),
+            (150, "narrate.start"),
+            (151, "narrate.next"),
+            (152, "narrate.prev"),
+            (153, "narrate.annot"),
+            (154, "narrate.clear"),
+            (155, "narrate.pause"),
+            (156, "narrate.resume"),
+            (157, "narrate.stop"),
+            (158, "narrate.cancel"),
+            (159, "narrate.hit_test"),
         ]
     );
-    assert_eq!(ABI_VERSION, 5);
+    assert_eq!(ABI_VERSION, 6);
     for op in Op::ALL {
         assert_eq!(Op::from_name(op.name()), Some(*op));
     }
@@ -232,6 +252,9 @@ fn error_codes_are_snake_case() {
         (ErrorCode::DiskLow, "disk_low"),
         (ErrorCode::StreamFailed, "stream_failed"),
         (ErrorCode::JobNotFound, "job_not_found"),
+        (ErrorCode::UnsupportedFormat, "unsupported_format"),
+        (ErrorCode::TooLarge, "too_large"),
+        (ErrorCode::NoMicrophone, "no_microphone"),
     ];
     for (code, name) in codes {
         pin(&code, &format!("\"{name}\""));
@@ -301,6 +324,7 @@ fn capture_item_shape() {
         app: None,
         window_title: None,
         display: None,
+        original_name: None,
     };
     let json = serde_json::to_string(&bare).unwrap();
     assert!(
@@ -324,7 +348,7 @@ fn settings_shape_and_defaults() {
     let json = serde_json::to_string(&full).unwrap();
     assert!(
         json.ends_with(&format!(
-            r#""export_preset":"mp4-source","last_region":{{"display":1,"rect":{RECT}}}}}"#
+            r#""narrate_display":null,"last_region":{{"display":1,"rect":{RECT}}}}}"#
         )),
         "{json}"
     );
@@ -1119,4 +1143,5 @@ fn an_m1_settings_file_takes_the_recording_defaults() {
 }
 
 #[cfg(test)]
+mod narrate_tests;
 mod video_tests;

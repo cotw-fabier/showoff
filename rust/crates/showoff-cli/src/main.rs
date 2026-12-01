@@ -10,6 +10,7 @@
 //! prints one envelope per step. See [`edit`].
 
 mod edit;
+mod narrate;
 mod record;
 mod video;
 
@@ -38,6 +39,10 @@ struct Cli {
     /// Print how long the op took to stderr; for `take`, by stage.
     #[arg(long, global = true)]
     time: bool,
+    /// Record a generated tone instead of the microphone (voiceover and
+    /// narration tests: nothing is recorded or heard).
+    #[arg(long, global = true)]
+    tone_mic: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -95,14 +100,36 @@ enum Command {
         #[arg(long)]
         no_copy: bool,
     },
-    /// Add a PNG file to the library as a still, as if just captured.
-    /// For scripting and tests where there is no screen to capture.
+    /// Import image and video files into the library (`library.import`).
+    ///
+    /// With `--scale`, one PNG file is added directly as a still, as if just
+    /// captured at that scale (the M1 test path, not an op).
     Import {
-        /// The PNG file.
-        file: PathBuf,
-        /// Pixels per point to record for it.
-        #[arg(long, default_value_t = 1.0)]
-        scale: f64,
+        /// The files.
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        /// Add the imported items to this video session (only useful with
+        /// `call`-style scripting, as sessions end with the process).
+        #[arg(long, conflicts_with = "scale")]
+        open_in: Option<u64>,
+        /// Add one PNG as a still captured at this many pixels per point.
+        #[arg(long)]
+        scale: Option<f64>,
+    },
+    /// Storyboards.
+    Storyboard {
+        #[command(subcommand)]
+        command: narrate::StoryboardCommand,
+    },
+    /// Voiceover takes from the microphone.
+    Voice {
+        #[command(subcommand)]
+        command: narrate::VoiceCommand,
+    },
+    /// Narration passes over storyboards.
+    Narrate {
+        #[command(subcommand)]
+        command: narrate::NarrateCommand,
     },
     /// Edit a capture: annotate, crop, revert. Headless.
     Edit {
@@ -533,9 +560,14 @@ fn settings_patch(changes: &[String]) -> Result<Value, String> {
 /// The op and payload a command stands for.
 fn request(command: Command) -> Result<(Op, Value), String> {
     Ok(match command {
-        Command::Ops | Command::Bench { .. } | Command::Import { .. } | Command::Edit { .. } => {
-            handled_earlier()
-        }
+        Command::Ops
+        | Command::Bench { .. }
+        | Command::Edit { .. }
+        | Command::Voice { .. }
+        | Command::Narrate { .. } => handled_earlier(),
+        Command::Import { scale: Some(_), .. } => handled_earlier(),
+        Command::Import { files, open_in, .. } => narrate::import_request(&files, open_in)?,
+        Command::Storyboard { command } => narrate::storyboard_request(&command),
         Command::Ping => (Op::CorePing, Value::Null),
         Command::Info => (Op::CoreInfo, Value::Null),
         Command::Call { op, payload } => {
@@ -878,6 +910,7 @@ async fn main() -> ExitCode {
         trash: None,
         // Headless: the video preview never makes a sound.
         silent: true,
+        tone_mic: cli.tone_mic,
     }) {
         Ok(core) => Arc::new(core),
         Err(err) => {
@@ -887,7 +920,19 @@ async fn main() -> ExitCode {
     };
     let session = Session::over(core.clone());
     let (own, command) = match cli.command {
-        Command::Import { file, scale } => (Some(edit::import(&core, &file, scale).await), None),
+        Command::Import {
+            files,
+            scale: Some(scale),
+            ..
+        } => {
+            let outcome = match files.as_slice() {
+                [file] => edit::import(&core, file, scale).await,
+                _ => Err("--scale takes one PNG file".to_owned()),
+            };
+            (Some(outcome), None)
+        }
+        Command::Voice { command } => (Some(narrate::voice(&session, command).await), None),
+        Command::Narrate { command } => (Some(narrate::narrate(&session, command).await), None),
         Command::Edit { command } => (
             Some(edit::run(&core, &session, command, cli.events).await),
             None,
@@ -1303,8 +1348,31 @@ mod tests {
         let cli = Cli::try_parse_from(["showoff", "import", "/tmp/a.png", "--scale", "2"]).unwrap();
         assert!(matches!(
             cli.command,
-            Command::Import { ref file, scale } if file == Path::new("/tmp/a.png") && scale == 2.0
+            Command::Import { ref files, scale: Some(scale), .. }
+                if files == &[Path::new("/tmp/a.png")] && scale == 2.0
         ));
+        assert_eq!(
+            parse(&["import", "/tmp/a.png", "/tmp/b.mov"]),
+            (
+                Op::LibraryImport,
+                json!({"paths": ["/tmp/a.png", "/tmp/b.mov"]})
+            )
+        );
+        assert_eq!(
+            parse(&["storyboard", "create", "a", "b"]),
+            (Op::StoryboardCreate, json!({"ids": ["a", "b"]}))
+        );
+        for line in [
+            &[
+                "showoff", "voice", "record", "01J", "--secs", "1", "--out-ms", "500",
+            ][..],
+            &["showoff", "narrate", "script", "01J", "s.json"],
+        ] {
+            assert!(
+                Cli::try_parse_from(line.iter().copied()).is_ok(),
+                "{line:?}"
+            );
+        }
         let cli = Cli::try_parse_from([
             "showoff",
             "edit",

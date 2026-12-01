@@ -16,7 +16,8 @@
 //!   "end_gesture", "undo", "redo", "revert", "pause",
 //!   {"seek": 1500000}, {"play": 1.0}, {"wait_ms": 500},
 //!   {"waveform": {"track": 2, "buckets": 100}},
-//!   {"filmstrip": {"count": 8, "height_px": 48}}
+//!   {"filmstrip": {"count": 8, "height_px": 48}},
+//!   {"add_media": {"ids": ["01J…"], "at_index": 1}}
 //! ]
 //! ```
 
@@ -139,7 +140,7 @@ pub fn request(command: &VideoCommand) -> Option<(Op, Value)> {
     })
 }
 
-async fn step(session: &Session, op: Op, payload: Value) -> Option<Value> {
+pub(crate) async fn step(session: &Session, op: Op, payload: Value) -> Option<Value> {
     let reply = session
         .call(1, op as u32, payload.to_string().into_bytes())
         .await;
@@ -154,7 +155,7 @@ async fn step(session: &Session, op: Op, payload: Value) -> Option<Value> {
     }
 }
 
-async fn quiet(session: &Session, op: Op, payload: Value) -> Result<Value, String> {
+pub(crate) async fn quiet(session: &Session, op: Op, payload: Value) -> Result<Value, String> {
     match session
         .call(1, op as u32, payload.to_string().into_bytes())
         .await
@@ -169,7 +170,7 @@ async fn quiet(session: &Session, op: Op, payload: Value) -> Result<Value, Strin
     }
 }
 
-fn session_of(state: &Value) -> Result<u64, String> {
+pub(crate) fn session_of(state: &Value) -> Result<u64, String> {
     state["session"]
         .as_u64()
         .ok_or_else(|| "video.open: no session in the reply".to_owned())
@@ -326,6 +327,11 @@ async fn script(session: &Session, id: &str, steps: Vec<Value>) -> Result<bool, 
                 let mut payload = map["filmstrip"].clone();
                 payload["session"] = json!(s);
                 step(session, Op::VideoFilmstrip, payload).await.is_some()
+            }
+            Value::Object(map) if map.contains_key("add_media") => {
+                let mut payload = map["add_media"].clone();
+                payload["session"] = json!(s);
+                step(session, Op::VideoAddMedia, payload).await.is_some()
             }
             Value::Object(map) if map.contains_key("wait_ms") => {
                 let ms = map["wait_ms"].as_u64().unwrap_or(0);

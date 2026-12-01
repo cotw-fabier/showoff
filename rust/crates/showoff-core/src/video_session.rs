@@ -124,6 +124,8 @@ pub(crate) enum Transport {
 
 struct Save {
     id: String,
+    /// A storyboard's length (ms), slide count and output size.
+    storyboard: Option<(u64, u32, (u32, u32))>,
     json: String,
     edited: bool,
     changed_unix_ms: u64,
@@ -146,6 +148,12 @@ async fn saver(
             .map(|_| ());
         if let Err(err) = &result {
             log::warn!("video: saving the project of {} failed: {err}", save.id);
+        } else if let Some((duration_ms, slides, size)) = save.storyboard
+            && let Err(err) = library
+                .set_storyboard_info(save.id.clone(), duration_ms, slides, size)
+                .await
+        {
+            log::warn!("video: storyboard info of {}: {err}", save.id);
         }
         if let Some(done) = save.done {
             let _ = done.send(result);
@@ -419,6 +427,62 @@ impl VideoHub {
         .await
     }
 
+    /// Show `document` in the session's preview instead of the history's
+    /// (a voiceover mutes the voice track this way, outside undo); `None`
+    /// goes back to the history's document.
+    pub async fn preview_override(
+        &self,
+        op: &'static str,
+        session: u64,
+        document: Option<VideoDocument>,
+    ) -> Result<(), CoreError> {
+        self.in_session(op, session, move |w, reply| {
+            let result = w.with_preview(op, session, |s, preview| match document {
+                Some(document) => {
+                    s.fx.refresh(&document);
+                    preview.sync(&document, &s.fx.layers)
+                }
+                None => {
+                    s.sync_due = true;
+                    Ok(())
+                }
+            });
+            let _ = reply.send(result);
+        })
+        .await
+    }
+
+    /// When the preview's sound for timeline `t_us` is heard (host ns), if
+    /// it can tell.
+    pub async fn heard_at(&self, session: u64, t_us: i64) -> Option<u64> {
+        self.in_session("voice", session, move |w, reply| {
+            let at = w
+                .session("voice", session)
+                .ok()
+                .and_then(|s| s.preview.as_ref())
+                .and_then(|p| p.heard_at_host_ns(t_us));
+            let _ = reply.send(Ok(at));
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
+    /// A session's capture id, bundle and document as they are now.
+    pub async fn document(
+        &self,
+        op: &'static str,
+        session: u64,
+    ) -> Result<(String, PathBuf, VideoDocument), CoreError> {
+        self.in_session(op, session, move |w, reply| {
+            let result = w
+                .session(op, session)
+                .map(|s| (s.id.clone(), s.bundle.clone(), s.history.document().clone()));
+            let _ = reply.send(result);
+        })
+        .await
+    }
+
     /// The document of `id` as an open session has it (save queued first).
     pub async fn snapshot(&self, id: &str) -> Result<Option<Snapshot>, CoreError> {
         let id = id.to_owned();
@@ -536,16 +600,15 @@ impl VSession {
     /// there (their keyframed motion applied), in source pixels.
     fn bounds(&self, t_us: i64) -> std::collections::BTreeMap<u64, Rect> {
         let document = self.history.document();
-        let Some(source_us) = document.timeline_to_source(t_us) else {
-            return Default::default();
-        };
         let visible = document.visible_annotations(t_us);
         showoff_craft::measured_bounds(&document.annotations)
             .into_iter()
             .filter(|(id, _)| visible.contains(id))
             .map(|(id, rect)| {
-                let rect = document
-                    .annotation_transform(id, source_us)
+                // Each annotation in its own media's source time (a
+                // storyboard has no primary recording).
+                let rect = annotation_source_us(document, id, t_us)
+                    .and_then(|source_us| document.annotation_transform(id, source_us))
                     .map_or(rect, |t| t.apply_rect(rect));
                 (id.0, rect)
             })
@@ -558,9 +621,6 @@ impl VSession {
             Some(preview) => preview.position().0,
             None => self.playhead_us,
         };
-        let Some(source_us) = document.timeline_to_source(t_us) else {
-            return Vec::new();
-        };
         let rest: HashMap<ObjectId, Rect> = showoff_craft::measured_bounds(&document.annotations)
             .into_iter()
             .collect();
@@ -569,7 +629,9 @@ impl VSession {
             let Some(bounds) = rest.get(&id) else {
                 continue;
             };
-            let local = match document.annotation_transform(id, source_us) {
+            let transform = annotation_source_us(document, id, t_us)
+                .and_then(|source_us| document.annotation_transform(id, source_us));
+            let local = match transform {
                 Some(t) => t.inverse_point(point, bounds.center()),
                 None => point,
             };
@@ -666,6 +728,13 @@ impl VSession {
         };
         let save = Save {
             id: self.id.clone(),
+            storyboard: document.is_storyboard().then(|| {
+                (
+                    u64::try_from(document.duration_us() / 1000).unwrap_or(0),
+                    u32::try_from(document.slides().len()).unwrap_or(u32::MAX),
+                    (document.output.width_px, document.output.height_px),
+                )
+            }),
             json: document.to_json(),
             edited: !same_content(document, &self.fresh),
             changed_unix_ms: self.last_change_unix_ms,
@@ -964,4 +1033,12 @@ impl Worker {
             poster,
         })
     }
+}
+
+/// The source time of an annotation's own media at timeline `t_us` (the
+/// primary recording when it names none).
+fn annotation_source_us(document: &VideoDocument, id: ObjectId, t_us: i64) -> Option<i64> {
+    let object = document.annotations.object(id)?;
+    let media = object.media.as_deref().or(document.primary.as_deref())?;
+    document.timeline_to_source_in(media, t_us)
 }

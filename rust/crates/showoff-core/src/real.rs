@@ -25,8 +25,8 @@ use tokio::sync::broadcast;
 
 use crate::paths::DataPaths;
 use crate::services::{
-    BoxFuture, CaptureService, ExportService, LibraryService, NewVideo, Services, Snapshot, Still,
-    StillTarget, VideoMeta,
+    BoxFuture, CaptureService, CopyProgress, ExportService, ImportedVideo, LibraryService,
+    NewVideo, Services, Snapshot, Still, StillTarget, StoryboardFill, VideoMeta,
 };
 use crate::surface::RetainedSurface;
 
@@ -62,6 +62,7 @@ pub fn services(
         export: Arc::new(RealExport),
         recorder: Arc::new(crate::real_record::RealRecorder),
         video: Arc::new(crate::real_video::RealVideo::default()),
+        mic: Arc::new(crate::mic::RealMic),
     }
 }
 
@@ -131,6 +132,7 @@ pub(crate) fn capture_source(source: showoff_capture::Source) -> CaptureSource {
         app: source.app,
         window_title: source.window_title,
         display: source.display,
+        original_name: None,
     }
 }
 
@@ -281,6 +283,7 @@ fn capture_item(item: Item) -> CaptureItem {
         kind: match item.kind {
             showoff_library::Kind::Still => CaptureKind::Still,
             showoff_library::Kind::Video => CaptureKind::Video,
+            showoff_library::Kind::Storyboard => CaptureKind::Storyboard,
         },
         created_unix_ms: u64::try_from(item.created_unix_ms).unwrap_or(0),
         width_px: item.width_px,
@@ -292,10 +295,12 @@ fn capture_item(item: Item) -> CaptureItem {
                 showoff_library::SourceKind::Display => SourceKind::Display,
                 showoff_library::SourceKind::Region => SourceKind::Region,
                 showoff_library::SourceKind::Window => SourceKind::Window,
+                showoff_library::SourceKind::Import => SourceKind::Import,
             },
             app: item.source.app,
             window_title: item.source.window_title,
             display: item.source.display,
+            original_name: item.source.original_name,
         },
         bundle_path: path_string(&item.bundle_path),
         media_path: path_string(&item.media_path),
@@ -319,6 +324,7 @@ fn capture_item(item: Item) -> CaptureItem {
             .exported
             .as_ref()
             .and_then(|(_, at)| u64::try_from(*at).ok()),
+        slides: item.slides,
     }
 }
 
@@ -328,10 +334,12 @@ fn library_source(source: CaptureSource) -> showoff_library::Source {
             SourceKind::Display => showoff_library::SourceKind::Display,
             SourceKind::Region => showoff_library::SourceKind::Region,
             SourceKind::Window => showoff_library::SourceKind::Window,
+            SourceKind::Import => showoff_library::SourceKind::Import,
         },
         app: source.app,
         window_title: source.window_title,
         display: source.display,
+        original_name: source.original_name,
     }
 }
 
@@ -477,6 +485,7 @@ impl LibraryService for RealLibrary {
                 kind: request.kind.map(|kind| match kind {
                     CaptureKind::Still => showoff_library::Kind::Still,
                     CaptureKind::Video => showoff_library::Kind::Video,
+                    CaptureKind::Storyboard => showoff_library::Kind::Storyboard,
                 }),
                 limit: request.limit,
                 offset: request.offset,
@@ -632,6 +641,114 @@ impl LibraryService for RealLibrary {
     fn discard(&self, id: String) -> BoxFuture<'_, Result<(), CoreError>> {
         self.with(move |library| library.discard(&id))
     }
+
+    fn import_still(
+        &self,
+        still: Still,
+        png: Arc<[u8]>,
+        original: PathBuf,
+        title: String,
+        created_unix_ms: u64,
+    ) -> BoxFuture<'_, Result<CaptureItem, CoreError>> {
+        self.with(move |library| {
+            let source = library_source(still.source);
+            let new = NewStill::from_pixels(still.image, still.scale, source)
+                .with_png(png)
+                .with_title(title)
+                .with_original(original)
+                .created_at(i64::try_from(created_unix_ms).unwrap_or(i64::MAX));
+            let item = library.add_still(new)?;
+            let waited = Instant::now();
+            while !item.thumb_path.exists() && waited.elapsed() < THUMBNAIL_WAIT {
+                std::thread::sleep(Duration::from_micros(250));
+            }
+            Ok(capture_item(item))
+        })
+    }
+
+    fn import_video(
+        &self,
+        file: PathBuf,
+        video: ImportedVideo,
+        mut progress: CopyProgress,
+    ) -> BoxFuture<'_, Result<CaptureItem, CoreError>> {
+        self.with(move |library| {
+            let import = showoff_library::ImportVideo {
+                width_px: video.width_px,
+                height_px: video.height_px,
+                duration_ms: video.duration_ms,
+                tracks: showoff_library::Tracks {
+                    system_audio: video.audio,
+                    mic: false,
+                    input: false,
+                },
+                poster: video.poster,
+                title: Some(video.title),
+                source: library_source(video.source),
+                created_unix_ms: Some(i64::try_from(video.created_unix_ms).unwrap_or(i64::MAX)),
+            };
+            let item = library.import_video(&file, import, &mut *progress)?;
+            wait_for_thumbnail(&item);
+            Ok(capture_item(item))
+        })
+    }
+
+    fn create_storyboard(
+        &self,
+        title: Option<String>,
+        created_unix_ms: u64,
+        fill: StoryboardFill,
+    ) -> BoxFuture<'_, Result<CaptureItem, CoreError>> {
+        let inner = self.inner.clone();
+        Box::pin(blocking(move || {
+            let library = inner.library()?;
+            // The fill's own error, with its code, wins over the library's.
+            let mut failure: Option<CoreError> = None;
+            let made = library.create_storyboard(
+                showoff_library::NewStoryboard {
+                    title,
+                    created_unix_ms: Some(i64::try_from(created_unix_ms).unwrap_or(i64::MAX)),
+                },
+                |bundle| match fill(bundle) {
+                    Ok(filled) => Ok(showoff_library::StoryboardContent {
+                        project_json: filled.project_json,
+                        width_px: filled.size_px.0,
+                        height_px: filled.size_px.1,
+                        duration_ms: filled.duration_ms,
+                        slides: filled.slides,
+                        poster: filled.poster,
+                    }),
+                    Err(err) => {
+                        let message = err.message.clone();
+                        failure = Some(err);
+                        Err(LibraryError::Invalid(message))
+                    }
+                },
+            );
+            match (made, failure) {
+                (Ok(item), _) => {
+                    wait_for_thumbnail(&item);
+                    Ok(capture_item(item))
+                }
+                (Err(_), Some(err)) => Err(err),
+                (Err(e), None) => Err(library_error(e)),
+            }
+        }))
+    }
+
+    fn set_storyboard_info(
+        &self,
+        id: String,
+        duration_ms: u64,
+        slides: u32,
+        size_px: (u32, u32),
+    ) -> BoxFuture<'_, Result<CaptureItem, CoreError>> {
+        self.with(move |library| {
+            library
+                .set_storyboard_info(&id, duration_ms, slides, size_px)
+                .map(capture_item)
+        })
+    }
 }
 
 /// How long `finish_video` waits for a recording's thumbnail (made from the
@@ -657,6 +774,8 @@ pub(crate) fn dest_error(error: DestError) -> CoreError {
         DestError::Io { .. } => ErrorCode::Io,
         DestError::Unsupported(_) | DestError::UnknownDestination(_) => ErrorCode::Unsupported,
         DestError::Encode(_) | DestError::Pasteboard(_) => ErrorCode::Platform,
+        DestError::UnsupportedFormat(_) => ErrorCode::UnsupportedFormat,
+        DestError::TooLarge(_) => ErrorCode::TooLarge,
     };
     CoreError::new(code, error.to_string())
 }

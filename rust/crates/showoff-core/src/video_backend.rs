@@ -65,6 +65,37 @@ pub trait VideoPreview: Send {
     fn take_stats(&mut self) -> Option<String> {
         None
     }
+    /// The host time (mach ns) at which the sound of timeline `t_us` is
+    /// heard, while playing at rate 1 through a device; `None` when not
+    /// known (voiceover alignment then estimates).
+    fn heard_at_host_ns(&self, _t_us: i64) -> Option<u64> {
+        None
+    }
+}
+
+/// The narration pass's presenter (decision 6): the current slide and the
+/// live annotations, rendered at the output size into an attached texture.
+pub trait LivePresenter: Send {
+    /// Show it in `texture` through `presenter`.
+    fn attach(
+        &mut self,
+        texture: i64,
+        presenter: Option<SurfacePresenter>,
+    ) -> Result<(), CoreError>;
+    /// Switch to the slide of media `media` from source time `source_us`;
+    /// returns once it is on screen.
+    fn show(
+        &mut self,
+        media: &str,
+        source_us: i64,
+        live: &showoff_annot::Document,
+    ) -> Result<(), CoreError>;
+    /// The live annotations changed (drawn on the next frame).
+    fn set_live(&mut self, live: &showoff_annot::Document);
+    /// A clip slide stops (narration pause).
+    fn pause(&mut self) -> Result<(), CoreError>;
+    /// And goes on.
+    fn resume(&mut self) -> Result<(), CoreError>;
 }
 
 /// What the sessions and the export queue need from the engine.
@@ -103,6 +134,15 @@ pub trait VideoBackend: Send + Sync + 'static {
         progress: ExportProgressFn<'_>,
         cancel: &AtomicBool,
     ) -> Result<PathBuf, CoreError>;
+
+    /// Open the presenter of a narration pass over storyboard `document`.
+    fn presenter(
+        &self,
+        _bundle: &Path,
+        _document: &VideoDocument,
+    ) -> Result<Box<dyn LivePresenter>, CoreError> {
+        unsupported("the presenter")
+    }
 }
 
 /// Stands in where there is no engine: every call is `unsupported`.

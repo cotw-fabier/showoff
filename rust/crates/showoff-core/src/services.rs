@@ -113,6 +113,50 @@ pub struct VideoMeta {
     pub size_px: Option<(u32, u32)>,
 }
 
+/// An imported video, probed, for its bundle (M4).
+#[derive(Debug, Clone)]
+pub struct ImportedVideo {
+    /// Video width in pixels.
+    pub width_px: u32,
+    /// Video height in pixels.
+    pub height_px: u32,
+    /// Length in ms.
+    pub duration_ms: u64,
+    /// Whether it has sound.
+    pub audio: bool,
+    /// The poster frame.
+    pub poster: Option<Image>,
+    /// Its title (the file's name).
+    pub title: String,
+    /// Kind `import` with `original_name`.
+    pub source: CaptureSource,
+    /// Import time.
+    pub created_unix_ms: u64,
+}
+
+/// Told `(bytes_done, bytes_total)` while a file is copied.
+pub type CopyProgress = Box<dyn FnMut(u64, u64) + Send>;
+
+/// What a new storyboard's bundle holds, made by [`StoryboardFill`].
+#[derive(Debug, Clone)]
+pub struct StoryboardFilled {
+    /// `project.json`.
+    pub project_json: String,
+    /// The output size.
+    pub size_px: (u32, u32),
+    /// Its length in ms.
+    pub duration_ms: u64,
+    /// How many slides.
+    pub slides: u32,
+    /// The poster (its first slide).
+    pub poster: Option<Image>,
+}
+
+/// Fills a new storyboard bundle (given its directory): copies the slides'
+/// files in and returns the document. Runs on a blocking thread.
+pub type StoryboardFill =
+    Box<dyn FnOnce(&std::path::Path) -> Result<StoryboardFilled, CoreError> + Send>;
+
 /// What the core needs from `showoff-library`.
 pub trait LibraryService: Send + Sync + 'static {
     /// Open the library now rather than at first use.
@@ -229,6 +273,45 @@ pub trait LibraryService: Send + Sync + 'static {
     ) -> BoxFuture<'_, Result<CaptureItem, CoreError>> {
         unsupported("the library")
     }
+    /// Store an imported image as a still, keeping `original` beside it.
+    fn import_still(
+        &self,
+        _still: Still,
+        _png: Arc<[u8]>,
+        _original: PathBuf,
+        _title: String,
+        _created_unix_ms: u64,
+    ) -> BoxFuture<'_, Result<CaptureItem, CoreError>> {
+        unsupported("the library")
+    }
+    /// Copy an imported video into a new finished video bundle.
+    fn import_video(
+        &self,
+        _file: PathBuf,
+        _video: ImportedVideo,
+        _progress: CopyProgress,
+    ) -> BoxFuture<'_, Result<CaptureItem, CoreError>> {
+        unsupported("the library")
+    }
+    /// Make a storyboard bundle; `fill` copies the slides in.
+    fn create_storyboard(
+        &self,
+        _title: Option<String>,
+        _created_unix_ms: u64,
+        _fill: StoryboardFill,
+    ) -> BoxFuture<'_, Result<CaptureItem, CoreError>> {
+        unsupported("the library")
+    }
+    /// A storyboard's length, slide count and output size changed.
+    fn set_storyboard_info(
+        &self,
+        _id: String,
+        _duration_ms: u64,
+        _slides: u32,
+        _size_px: (u32, u32),
+    ) -> BoxFuture<'_, Result<CaptureItem, CoreError>> {
+        unsupported("the library")
+    }
 }
 
 /// What the core needs from `showoff-dest`. Encoding is not here: it is a
@@ -294,6 +377,8 @@ pub struct Services {
     pub recorder: Arc<dyn RecorderService>,
     /// The video editor's engine side.
     pub video: Arc<dyn crate::video_backend::VideoBackend>,
+    /// The microphone, for voiceover and narration (M4).
+    pub mic: Arc<dyn crate::mic::MicService>,
 }
 
 impl Services {
@@ -305,6 +390,7 @@ impl Services {
             export: Arc::new(Unsupported),
             recorder: Arc::new(crate::recorder::Unsupported),
             video: Arc::new(crate::video_backend::UnsupportedVideo),
+            mic: Arc::new(crate::mic::NoMic),
         }
     }
 }

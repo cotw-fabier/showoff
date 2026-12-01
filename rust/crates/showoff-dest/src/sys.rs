@@ -11,16 +11,24 @@ use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardWriting};
 use objc2_core_foundation::{
-    CFData, CFDictionary, CFMutableData, CFNumber, CFRetained, CFString, CFType,
+    CFBoolean, CFData, CFDictionary, CFMutableData, CFNumber, CFRetained, CFString, CFType, CFURL,
+    CGPoint, CGRect, CGSize,
 };
 use objc2_core_graphics::{
-    CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImage,
-    kCGColorSpaceDisplayP3, kCGColorSpaceSRGB,
+    CGBitmapContextCreate, CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGContext,
+    CGDataProvider, CGImage, CGImageAlphaInfo, kCGColorSpaceDisplayP3, kCGColorSpaceSRGB,
 };
 use objc2_foundation::{NSArray, NSData, NSString};
-use objc2_image_io::{CGImageDestination, kCGImageDestinationLossyCompressionQuality};
+use objc2_image_io::{
+    CGImageDestination, CGImageSource, kCGImageDestinationLossyCompressionQuality,
+    kCGImagePropertyPixelHeight, kCGImagePropertyPixelWidth,
+    kCGImageSourceCreateThumbnailFromImageAlways, kCGImageSourceCreateThumbnailWithTransform,
+    kCGImageSourceShouldCache, kCGImageSourceThumbnailMaxPixelSize,
+};
 
-use crate::image::{AlphaMode, ColorProfile, ImageRef, PixelFormat};
+use crate::decode::Decoded;
+use crate::error::DestError;
+use crate::image::{AlphaMode, ColorProfile, Image, ImageRef, PixelFormat};
 
 /// A calendar time in the user's time zone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,6 +169,119 @@ pub(crate) fn imageio_encode(
         return Err("CGImageDestinationFinalize failed".into());
     }
     Ok(out.to_vec())
+}
+
+/// Decodes an image file through ImageIO into sRGB RGBA pixels, orientation
+/// applied, refusing one with a side over `max_side` before decoding.
+pub(crate) fn imageio_decode(path: &Path, max_side: u32) -> Result<Decoded, DestError> {
+    let unsupported =
+        |why: &str| DestError::UnsupportedFormat(format!("{}: {why}", path.display()));
+    let url = CFURL::from_file_path(path).ok_or_else(|| unsupported("not a file URL"))?;
+    // SAFETY: `url` is a file CFURL; no options dictionary is passed.
+    let source = unsafe { CGImageSource::with_url(&url, None) }
+        .ok_or_else(|| unsupported("ImageIO cannot open it"))?;
+    // SAFETY: `source` is a valid image source.
+    let (count, uti) = unsafe { (source.count(), source.r#type()) };
+    let uti = uti.map(|t| t.to_string()).unwrap_or_default();
+    if count == 0 || uti.is_empty() {
+        return Err(unsupported("not an image"));
+    }
+    // HEIC can hold several; the primary one is what Finder shows. GIF and
+    // animated WebP: the first frame.
+    // SAFETY: `source` is a valid image source with at least one image.
+    let index = unsafe { source.primary_image_index() }.min(count - 1);
+    // SAFETY: `index` is below `count`; no options are passed.
+    let properties = unsafe { source.properties_at_index(index, None) }
+        .ok_or_else(|| unsupported("no image properties"))?;
+    // SAFETY: an image's property dictionary has CFString keys and CF values.
+    let properties: CFRetained<CFDictionary<CFString, CFType>> =
+        unsafe { CFRetained::cast_unchecked(properties) };
+    let side = |key: &CFString| {
+        properties
+            .get(key)
+            .and_then(|value| value.downcast::<CFNumber>().ok())
+            .and_then(|number| number.as_i64())
+            .unwrap_or(0)
+    };
+    // SAFETY: immutable CFString constants exported by ImageIO.
+    let (width_key, height_key) =
+        unsafe { (kCGImagePropertyPixelWidth, kCGImagePropertyPixelHeight) };
+    let (w, h) = (side(width_key), side(height_key));
+    if w <= 0 || h <= 0 {
+        return Err(unsupported("no pixel size"));
+    }
+    if w > i64::from(max_side) || h > i64::from(max_side) {
+        return Err(DestError::TooLarge(format!(
+            "{}: {w}x{h} px, at most {max_side} a side",
+            path.display()
+        )));
+    }
+    // A "thumbnail" as large as the image is the image decoded with its
+    // EXIF orientation applied.
+    let yes: &CFType = CFBoolean::new(true).as_ref();
+    let no: &CFType = CFBoolean::new(false).as_ref();
+    let size = CFNumber::new_i64(w.max(h));
+    // SAFETY: immutable CFString constants exported by ImageIO.
+    let keys = unsafe {
+        [
+            kCGImageSourceCreateThumbnailFromImageAlways,
+            kCGImageSourceCreateThumbnailWithTransform,
+            kCGImageSourceShouldCache,
+            kCGImageSourceThumbnailMaxPixelSize,
+        ]
+    };
+    let values: [&CFType; 4] = [yes, yes, no, size.as_ref()];
+    let options = CFDictionary::<CFString, CFType>::from_slices(&keys, &values);
+    // SAFETY: `index` is below `count`; the options map CFString keys to the
+    // CFBoolean and CFNumber values ImageIO documents for them.
+    let image = unsafe { source.thumbnail_at_index(index, Some(options.as_opaque())) }
+        .ok_or_else(|| unsupported("ImageIO could not decode it"))?;
+    let (width, height) = (CGImage::width(Some(&image)), CGImage::height(Some(&image)));
+    let limit = max_side as usize;
+    if width == 0 || height == 0 || width > limit || height > limit {
+        return Err(DestError::TooLarge(format!(
+            "{}: decoded as {width}x{height} px",
+            path.display()
+        )));
+    }
+    let opaque = matches!(
+        CGImage::alpha_info(Some(&image)),
+        CGImageAlphaInfo::None | CGImageAlphaInfo::NoneSkipFirst | CGImageAlphaInfo::NoneSkipLast
+    );
+    let space = color_space(&ColorProfile::Srgb).ok_or_else(|| unsupported("no sRGB space"))?;
+    let stride = width * 4;
+    let mut data = vec![0u8; stride * height];
+    {
+        // SAFETY: `data` holds `stride * height` bytes, matching the
+        // geometry (8 bits x 4 channels, RGBA premultiplied-last); it
+        // outlives the context, released at the end of this block.
+        let context = unsafe {
+            CGBitmapContextCreate(
+                data.as_mut_ptr().cast(),
+                width,
+                height,
+                8,
+                stride,
+                Some(&space),
+                CGImageAlphaInfo::PremultipliedLast.0,
+            )
+        }
+        .ok_or_else(|| unsupported("CGBitmapContextCreate failed"))?;
+        let rect = CGRect::new(
+            CGPoint::new(0.0, 0.0),
+            CGSize::new(width as f64, height as f64),
+        );
+        CGContext::draw_image(Some(&context), rect, Some(&image));
+    }
+    let alpha = if opaque {
+        AlphaMode::Opaque
+    } else {
+        AlphaMode::Premultiplied
+    };
+    let w = u32::try_from(width).map_err(|_| unsupported("width"))?;
+    let h = u32::try_from(height).map_err(|_| unsupported("height"))?;
+    let image = Image::new(w, h, PixelFormat::Rgba8, alpha, data)?.with_color(ColorProfile::Srgb);
+    Ok(Decoded { image, uti })
 }
 
 /// One pasteboard item: each representation's type and bytes.

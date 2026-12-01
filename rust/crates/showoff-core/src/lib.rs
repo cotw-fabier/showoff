@@ -8,6 +8,9 @@
 mod codec;
 pub mod edit;
 mod export_queue;
+mod import;
+pub mod mic;
+mod narrate;
 pub mod paths;
 pub mod real;
 mod real_record;
@@ -16,11 +19,13 @@ mod record;
 pub mod recorder;
 pub mod services;
 pub mod settings;
+mod storyboard;
 pub mod surface;
 mod video;
 pub mod video_backend;
 pub mod video_fx;
 mod video_session;
+mod voice;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -68,6 +73,9 @@ pub struct CoreConfig {
     /// Play the video editor's preview without sound (benchmarks, tests:
     /// the clock is the host's, nothing reaches a speaker).
     pub silent: bool,
+    /// Record a generated tone instead of the microphone (scripted tests of
+    /// voiceover and narration; nothing is heard or recorded).
+    pub tone_mic: bool,
 }
 
 /// Where the time of the last `capture.take` went, in milliseconds.
@@ -156,6 +164,8 @@ pub struct Core {
     video: Arc<video_session::VideoHub>,
     /// The render queue and the presets.
     queue: Arc<export_queue::ExportQueue>,
+    /// Voiceover takes and narration passes running now.
+    live: Arc<voice::Live>,
 }
 
 impl std::fmt::Debug for Core {
@@ -183,6 +193,9 @@ impl Core {
         );
         if config.silent {
             services.video = Arc::new(real_video::RealVideo { silent: true });
+        }
+        if config.tone_mic {
+            services.mic = Arc::new(mic::ToneMic);
         }
         Ok(Self::build(paths, settings, events, services))
     }
@@ -257,6 +270,7 @@ impl Core {
             saved,
             library_ready: tokio::sync::OnceCell::new(),
             last_take: Mutex::new(None),
+            live: Arc::default(),
         }
     }
 
@@ -777,7 +791,7 @@ impl Core {
         });
         self.library_ready().await;
         let item = self.services.library.get(request.id).await?;
-        if item.kind == CaptureKind::Video {
+        if item.kind != CaptureKind::Still {
             return self.export_video(item, request.destination, path).await;
         }
         let bytes = match self.edits_of(&item).await? {
@@ -1102,6 +1116,7 @@ impl Core {
                 app: None,
                 window_title: None,
                 display: None,
+                original_name: None,
             },
         };
         let item = self
@@ -1147,6 +1162,7 @@ impl Core {
                     app: None,
                     window_title: None,
                     display: None,
+                    original_name: None,
                 },
                 created_unix_ms: now_unix_ms(),
             })

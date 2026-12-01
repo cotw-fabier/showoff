@@ -11,7 +11,9 @@ use showoff_timeline::VideoDocument;
 use showoff_types::{CoreError, ErrorCode, ExportFormat, ExportPreset, RecordCodec};
 
 use crate::edit::{SurfacePresenter, engine_error};
-use crate::video_backend::{ExportProgressFn, PlayheadSink, VideoBackend, VideoPreview};
+use crate::video_backend::{
+    ExportProgressFn, LivePresenter, PlayheadSink, VideoBackend, VideoPreview,
+};
 use crate::video_fx::FxLayers;
 
 /// The engine side of the video editor.
@@ -69,6 +71,12 @@ struct RealPreview {
 }
 
 impl VideoPreview for RealPreview {
+    /// From the audio output's clock, latency included (voiceover takes
+    /// are placed by it).
+    fn heard_at_host_ns(&self, t_us: i64) -> Option<u64> {
+        self.preview.host_ns_at(t_us)
+    }
+
     fn sync(&mut self, document: &VideoDocument, fx: &FxLayers) -> Result<(), CoreError> {
         let stats = self
             .project
@@ -246,6 +254,78 @@ impl VideoBackend for RealVideo {
             .map_err(craft_error("building the project for export"))?;
         showoff_craft::export(&project, &craft_preset(preset), path, progress, cancel)
             .map_err(export_error)
+    }
+
+    fn presenter(
+        &self,
+        bundle: &Path,
+        document: &VideoDocument,
+    ) -> Result<Box<dyn LivePresenter>, CoreError> {
+        let presenter = showoff_craft::Presenter::open(
+            document,
+            bundle,
+            showoff_craft::PresenterOptions {
+                gpu: None,
+                audio: if self.silent {
+                    AudioMode::Null
+                } else {
+                    AudioMode::Device
+                },
+            },
+        )
+        .map_err(craft_error("opening the presenter"))?;
+        Ok(Box::new(RealPresenter(presenter)))
+    }
+}
+
+struct RealPresenter(showoff_craft::Presenter);
+
+impl LivePresenter for RealPresenter {
+    fn attach(
+        &mut self,
+        texture: i64,
+        presenter: Option<SurfacePresenter>,
+    ) -> Result<(), CoreError> {
+        let present: Option<showoff_craft::Present> = presenter.map(|presenter| {
+            let present: showoff_craft::Present =
+                Arc::new(move |surface: showoff_craft::Surface| {
+                    presenter(texture, surface.as_ptr())
+                });
+            present
+        });
+        self.0
+            .attach(present)
+            .map_err(craft_error("attaching the presenter"))
+    }
+
+    fn show(
+        &mut self,
+        media: &str,
+        source_us: i64,
+        live: &showoff_annot::Document,
+    ) -> Result<(), CoreError> {
+        self.0
+            .show(media, source_us, live)
+            .map(|_| ())
+            .map_err(craft_error("showing the slide"))
+    }
+
+    fn set_live(&mut self, live: &showoff_annot::Document) {
+        self.0.set_live(live);
+    }
+
+    fn pause(&mut self) -> Result<(), CoreError> {
+        self.0
+            .pause()
+            .map(|_| ())
+            .map_err(craft_error("pausing the presenter"))
+    }
+
+    fn resume(&mut self) -> Result<(), CoreError> {
+        self.0
+            .resume()
+            .map(|_| ())
+            .map_err(craft_error("resuming the presenter"))
     }
 }
 

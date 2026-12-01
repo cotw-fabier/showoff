@@ -86,6 +86,7 @@ impl CaptureService for FakeCapture {
                     app: None,
                     window_title: None,
                     display: Some(1),
+                    original_name: None,
                 },
             })
         })
@@ -174,6 +175,7 @@ impl LibraryService for FakeLibrary {
                 edited_unix_ms: None,
                 exported_path: None,
                 exported_unix_ms: None,
+                slides: None,
             };
             items.push(item.clone());
             Ok(item)
@@ -331,6 +333,7 @@ impl FakeLibrary {
             edited_unix_ms: None,
             exported_path: None,
             exported_unix_ms: None,
+            slides: None,
         };
         items.push(item.clone());
         self.recording.lock().push(id);
@@ -501,6 +504,7 @@ fn with_fakes() -> Fakes {
         export: export.clone(),
         recorder: recorder.clone(),
         video: Arc::new(crate::video_backend::UnsupportedVideo),
+        mic: Arc::new(crate::mic::NoMic),
     };
     let core = Core::open_at(paths(&dir), services);
     Fakes {
@@ -542,7 +546,7 @@ fn ping_and_info_report_the_version_and_the_locations() {
     let core = open_bare(&dir);
     assert_eq!(core.ping().abi, ABI_VERSION);
     let info = core.info();
-    assert_eq!(info.abi, 5);
+    assert_eq!(info.abi, 6);
     assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
     assert_eq!(Path::new(&info.data_dir), core.data_dir());
     assert_eq!(
@@ -1303,6 +1307,7 @@ fn open_resolves_the_configured_data_dir() {
         data_dir: Some(dir.path().to_path_buf()),
         trash: Some(false),
         silent: false,
+        tone_mic: false,
     })
     .unwrap();
     // `SHOWOFF_DATA_DIR`, if set for the test run, wins over the config.

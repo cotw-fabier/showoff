@@ -296,9 +296,16 @@ struct InitConfig {
     /// Put everything under this directory.
     #[serde(default)]
     data_dir: Option<String>,
+    /// Play the editor's preview without sound (tests).
+    #[serde(default)]
+    silent: bool,
+    /// Record a generated tone instead of the microphone (tests).
+    #[serde(default)]
+    tone_mic: bool,
 }
 
-/// Create the core. `config_json` is `{"data_dir"?: string}` as UTF-8 JSON;
+/// Create the core. `config_json` is `{"data_dir"?: string, "silent"?: bool,
+/// "tone_mic"?: bool}` as UTF-8 JSON (the last two for tests);
 /// null with `len` 0 means `{}`. `SHOWOFF_DATA_DIR` overrides `data_dir`.
 ///
 /// Idempotent. The first caller's configuration wins: a later call succeeds
@@ -342,7 +349,8 @@ pub unsafe extern "C" fn so_core_init(config_json: *const u8, len: usize) -> i32
         let global = match global_or_start(CoreConfig {
             data_dir: requested.clone(),
             trash: None,
-            silent: false,
+            silent: config.silent,
+            tone_mic: config.tone_mic,
         }) {
             Ok(global) => global,
             Err(message) => return fail(status::INTERNAL, message),

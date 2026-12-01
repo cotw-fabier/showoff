@@ -190,8 +190,9 @@ fn a_recording_is_edited_and_exported_from_the_terminal() {
     let opened = ok(&lines[0]);
     assert_eq!(opened["cursor_available"], true, "{opened}");
     let trimmed = ok(&lines[1]);
-    // The encoded file is 3.966 s long (its last frame ends there).
-    assert_eq!(trimmed["duration_us"], 2_966_000, "{trimmed}");
+    // The file is 4 s long as its container says (the header probe; the
+    // last frame starts at 3.967 s and lasts 1/30 s); 1 s trimmed.
+    assert_eq!(trimmed["duration_us"], 3_000_000, "{trimmed}");
     let zoomed = ok(&lines[3]);
     let keys = zoomed["document"]["camera"]["keys"].as_array().unwrap();
     assert!(!keys.is_empty(), "auto zoom made no keys: {zoomed}");
@@ -251,5 +252,5 @@ fn a_recording_is_edited_and_exported_from_the_terminal() {
     // Revert: unedited again, the full length back.
     let (lines, success) = root.run(&["video", "revert", &id]);
     assert!(success);
-    assert_eq!(ok(&lines[1])["duration_us"].as_i64().unwrap() / 100_000, 39);
+    assert_eq!(ok(&lines[1])["duration_us"], 4_000_000);
 }

@@ -101,6 +101,7 @@ fn window(app: &str, title: &str) -> Source {
         app: Some(app.into()),
         window_title: Some(title.into()),
         display: Some(1),
+        original_name: None,
     }
 }
 

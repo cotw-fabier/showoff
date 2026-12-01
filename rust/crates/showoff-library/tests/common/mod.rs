@@ -55,6 +55,7 @@ pub fn window(app: &str, title: &str) -> Source {
         app: Some(app.to_owned()),
         window_title: Some(title.to_owned()),
         display: Some(1),
+        original_name: None,
     }
 }
 

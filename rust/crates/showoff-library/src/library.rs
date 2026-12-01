@@ -1,5 +1,7 @@
 //! The library: bundles on disk, indexed by SQLite.
 
+pub(crate) mod import;
+
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -138,6 +140,9 @@ fn default_title(kind: Kind, source: &Source) -> String {
             (Kind::Video, SourceKind::Display) => "Display recording".to_owned(),
             (Kind::Video, SourceKind::Region) => "Region recording".to_owned(),
             (Kind::Video, SourceKind::Window) => "Window recording".to_owned(),
+            (Kind::Still, SourceKind::Import) => "Imported image".to_owned(),
+            (Kind::Video, SourceKind::Import) => "Imported video".to_owned(),
+            (Kind::Storyboard, _) => "Storyboard".to_owned(),
         },
     }
 }
@@ -247,6 +252,7 @@ impl Library {
             markers: row.markers,
             edited_unix_ms: row.edited_unix_ms,
             exported: row.exported.map(|(path, at)| (PathBuf::from(path), at)),
+            slides: row.slides,
         }
     }
 
@@ -292,6 +298,7 @@ impl Library {
             title,
             source,
             created_unix_ms,
+            original,
         } = still;
         let (width_px, height_px, png) = match (png, &pixels) {
             (Some(png), Some(image)) => {
@@ -348,6 +355,7 @@ impl Library {
             poster: None,
             edited_unix_ms: None,
             exported: None,
+            slides: None,
             extra: serde_json::Map::new(),
         };
 
@@ -358,6 +366,10 @@ impl Library {
         let assembled = fs::create_dir(&temp)
             .and_then(|()| fs::write(temp.join(STILL_FILE), &png[..]))
             .map_err(|e| LibraryError::io(&temp, e))
+            .and_then(|()| match &original {
+                Some(original) => import::copy_original(&temp, original),
+                None => Ok(()),
+            })
             .and_then(|()| manifest.write(&temp))
             .and_then(|()| fs::rename(&temp, &bundle).map_err(|e| LibraryError::io(&bundle, e)));
         if let Err(e) = assembled {
@@ -432,6 +444,7 @@ impl Library {
             poster: None,
             edited_unix_ms: None,
             exported: None,
+            slides: None,
             extra: serde_json::Map::new(),
         };
         fs::create_dir_all(&self.library_dir)
@@ -796,10 +809,14 @@ impl Library {
         changed_unix_ms: i64,
     ) -> Result<Item, LibraryError> {
         self.update_manifest(id, |bundle, manifest| {
-            if manifest.kind != Kind::Video {
+            if manifest.kind == Kind::Still {
                 return Err(LibraryError::Invalid(format!("{id} is not a video")));
             }
             write_in_bundle(bundle, PROJECT_FILE, json.as_bytes())?;
+            if manifest.media.file == PROJECT_FILE {
+                // A storyboard's project is its media.
+                manifest.media.bytes = json.len() as u64;
+            }
             manifest.document = Some(PROJECT_FILE.to_owned());
             manifest.edited = edited;
             manifest.edited_unix_ms = Some(changed_unix_ms);
@@ -819,7 +836,7 @@ impl Library {
         pixels.validate()?;
         self.thumbs.wait_idle();
         let item = self.update_manifest(id, |bundle, manifest| {
-            if manifest.kind != Kind::Video {
+            if manifest.kind == Kind::Still {
                 return Err(LibraryError::Invalid(format!("{id} is not a video")));
             }
             write_in_bundle(bundle, POSTER_FILE, png)?;
@@ -935,6 +952,7 @@ impl Library {
                 Ok(manifest)
                     if !manifest.edited
                         && !manifest.is_recording()
+                        && manifest.kind != Kind::Storyboard
                         && manifest.created_unix_ms < cutoff => {}
                 Ok(_) => continue,
                 Err(e) => {

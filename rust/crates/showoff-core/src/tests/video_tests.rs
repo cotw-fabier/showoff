@@ -232,6 +232,7 @@ async fn recording(core: &Core) -> CaptureItem {
                 app: None,
                 window_title: None,
                 display: Some(1),
+                original_name: None,
             },
             created_unix_ms: 1_796_053_507_000,
         })
@@ -771,4 +772,93 @@ async fn an_edited_recording_exports_through_the_queue_and_reuses_a_current_expo
     assert_eq!(reply.path.as_deref(), Some(out.to_str().unwrap()));
     assert!(out.is_file());
     f.core.video_close(session).await.unwrap();
+}
+
+/// A storyboard has no primary recording: hit test and bounds must use the
+/// slide's own media time (regression found in M4 integration).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_storyboard_annotation_is_hit_and_measured_on_its_slide() {
+    let f = fixture();
+    f.core.library_ready().await;
+    // Two generated 400x300 images.
+    let mut paths = Vec::new();
+    for (i, colour) in [[255u8, 0, 0, 255], [0, 0, 255, 255]]
+        .into_iter()
+        .enumerate()
+    {
+        let data: Vec<u8> = (0..400 * 300).flat_map(|_| colour).collect();
+        let image = Image::new(400, 300, PixelFormat::Rgba8, AlphaMode::Opaque, data)
+            .unwrap()
+            .with_color(ColorProfile::Srgb);
+        let png = showoff_dest::encode(image.as_ref(), showoff_dest::Format::Png, 90).unwrap();
+        let path = f.dir.path().join(format!("slide{i}.png"));
+        std::fs::write(&path, png).unwrap();
+        paths.push(path.to_string_lossy().into_owned());
+    }
+    let imported = f
+        .core
+        .library_import(showoff_types::LibraryImportRequest {
+            paths,
+            open_in: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(imported.items.len(), 2, "{:?}", imported.failed);
+    let board = f
+        .core
+        .storyboard_create(showoff_types::StoryboardCreateRequest {
+            ids: imported.items.iter().map(|i| i.id.clone()).collect(),
+            title: None,
+        })
+        .await
+        .unwrap();
+    let state = f.core.video_open(board.id.clone()).await.unwrap();
+    let session = state.session;
+    let document = state.document.unwrap();
+    let second = document["tracks"][0]["clips"][1].clone();
+    let media = second["media"].as_str().unwrap().to_owned();
+    let start = second["start_us"].as_i64().unwrap();
+    let source_in = second["source_in_us"].as_i64().unwrap();
+    // A rectangle on the second slide, for its whole span.
+    f.core
+        .video_apply(apply(
+            session,
+            json!({"op": "annot", "media": media, "command": {"kind": "add", "shape": {"kind": "rectangle", "rect": {"x": 20, "y": 20, "w": 100, "h": 60}}}, "in_us": source_in}),
+            None,
+        ))
+        .await
+        .unwrap();
+    // On the first slide: nothing to hit.
+    let miss = f
+        .core
+        .video_hit_test(VideoHitTestRequest {
+            session,
+            point: showoff_types::PixelPoint::new(20.0, 40.0),
+            tolerance: 2.0,
+        })
+        .await
+        .unwrap();
+    assert!(miss.ids.is_empty());
+    let seeked = f
+        .core
+        .video_seek(VideoSeekRequest {
+            session,
+            at_us: start + 500_000,
+            scrub: None,
+        })
+        .await
+        .unwrap();
+    assert!(seeked.playhead_us >= start);
+    let hits = f
+        .core
+        .video_hit_test(VideoHitTestRequest {
+            session,
+            point: showoff_types::PixelPoint::new(20.0, 40.0),
+            tolerance: 2.0,
+        })
+        .await
+        .unwrap();
+    assert_eq!(hits.ids.len(), 1);
+    let full = f.core.video_end_gesture(session).await.unwrap();
+    assert_eq!(full.bounds.unwrap().len(), 1);
 }

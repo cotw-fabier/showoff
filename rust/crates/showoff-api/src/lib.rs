@@ -19,6 +19,10 @@ use showoff_types::{
     VideoAttachTextureRequest, VideoFilmstripRequest, VideoHitTestRequest, VideoPlayRequest,
     VideoSeekRequest, VideoSessionRef, VideoStepRequest, VideoWaveformRequest,
 };
+use showoff_types::{
+    LibraryImportRequest, NarrateAnnotRequest, NarrateHitTestRequest, NarrateStartRequest,
+    StoryboardCreateRequest, VideoAddMediaRequest, VoiceStartRequest,
+};
 use tokio::sync::broadcast;
 
 pub use showoff_core::BoxFuture;
@@ -124,6 +128,10 @@ impl CoreBackend for Core {
                 Op::LibraryAckRecovered => {
                     let id: ItemId = decode(op, &payload)?;
                     encode(&self.library_ack_recovered(id.id).await?)
+                }
+                Op::LibraryImport => {
+                    let request: LibraryImportRequest = decode(op, &payload)?;
+                    encode(&self.library_import(request).await?)
                 }
                 Op::ExportRun => {
                     let request: ExportRequest = decode(op, &payload)?;
@@ -288,6 +296,66 @@ impl CoreBackend for Core {
                     let request: JobRef = decode(op, &payload)?;
                     self.export_remove(request.job).await?;
                     empty()
+                }
+                Op::StoryboardCreate => {
+                    let request: StoryboardCreateRequest = decode(op, &payload)?;
+                    encode(&self.storyboard_create(request).await?)
+                }
+                Op::VideoAddMedia => {
+                    let request: VideoAddMediaRequest = decode(op, &payload)?;
+                    encode(&self.video_add_media(request).await?)
+                }
+                Op::VoiceStart => {
+                    let request: VoiceStartRequest = decode(op, &payload)?;
+                    encode(&self.voice_start(request).await?)
+                }
+                Op::VoiceStop => {
+                    let request: VideoSessionRef = decode(op, &payload)?;
+                    encode(&self.voice_stop(request.session).await?)
+                }
+                Op::VoiceCancel => {
+                    let request: VideoSessionRef = decode(op, &payload)?;
+                    encode(&self.voice_cancel(request.session).await?)
+                }
+                Op::NarrateStart => {
+                    let request: NarrateStartRequest = decode(op, &payload)?;
+                    encode(&self.narrate_start(request).await?)
+                }
+                Op::NarrateNext => {
+                    let request: VideoSessionRef = decode(op, &payload)?;
+                    encode(&self.narrate_next(request.session).await?)
+                }
+                Op::NarratePrev => {
+                    let request: VideoSessionRef = decode(op, &payload)?;
+                    encode(&self.narrate_prev(request.session).await?)
+                }
+                Op::NarrateAnnot => {
+                    let request: NarrateAnnotRequest = decode(op, &payload)?;
+                    encode(&self.narrate_annot(request).await?)
+                }
+                Op::NarrateClear => {
+                    let request: VideoSessionRef = decode(op, &payload)?;
+                    encode(&self.narrate_clear(request.session).await?)
+                }
+                Op::NarratePause => {
+                    let request: VideoSessionRef = decode(op, &payload)?;
+                    encode(&self.narrate_pause(request.session).await?)
+                }
+                Op::NarrateResume => {
+                    let request: VideoSessionRef = decode(op, &payload)?;
+                    encode(&self.narrate_resume(request.session).await?)
+                }
+                Op::NarrateStop => {
+                    let request: VideoSessionRef = decode(op, &payload)?;
+                    encode(&self.narrate_stop(request.session).await?)
+                }
+                Op::NarrateCancel => {
+                    let request: VideoSessionRef = decode(op, &payload)?;
+                    encode(&self.narrate_cancel(request.session).await?)
+                }
+                Op::NarrateHitTest => {
+                    let request: NarrateHitTestRequest = decode(op, &payload)?;
+                    encode(&self.narrate_hit_test(request).await?)
                 }
             }
         })

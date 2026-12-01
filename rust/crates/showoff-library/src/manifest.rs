@@ -150,6 +150,9 @@ pub struct Manifest {
     /// Videos: the latest export of the edited video.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exported: Option<ExportedRef>,
+    /// Storyboards: how many slides (M4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slides: Option<u32>,
     /// Unknown keys, preserved.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,

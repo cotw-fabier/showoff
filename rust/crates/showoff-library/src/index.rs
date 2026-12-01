@@ -12,10 +12,10 @@ use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use crate::manifest::{Manifest, MediaRef};
 use crate::types::{Kind, Query, Source, SourceKind, Tracks, VideoState};
 
-/// Bumped when the table layout changes. Versions 2 (M1) and 3 (M2) are
-/// migrated in place; any other mismatch empties the index, which is then refilled
-/// from the bundles.
-pub(crate) const SCHEMA_VERSION: i64 = 4;
+/// Bumped when the table layout changes. Versions 2 (M1), 3 (M2) and 4 (M3)
+/// are migrated in place; any other mismatch empties the index, which is then
+/// refilled from the bundles.
+pub(crate) const SCHEMA_VERSION: i64 = 5;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS captures (
@@ -48,7 +48,9 @@ CREATE TABLE IF NOT EXISTS captures (
     markers          TEXT,
     edited_unix_ms   INTEGER,
     exported_path    TEXT,
-    exported_unix_ms INTEGER
+    exported_unix_ms INTEGER,
+    original_name    TEXT,
+    slides           INTEGER
 );
 CREATE INDEX IF NOT EXISTS captures_newest ON captures (created_unix_ms DESC, id DESC);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -73,11 +75,17 @@ ALTER TABLE captures ADD COLUMN exported_path TEXT;
 ALTER TABLE captures ADD COLUMN exported_unix_ms INTEGER;
 ";
 
+/// Version 4 to 5: imports and storyboards (M4).
+const MIGRATE_4_TO_5: &str = "
+ALTER TABLE captures ADD COLUMN original_name TEXT;
+ALTER TABLE captures ADD COLUMN slides INTEGER;
+";
+
 const COLUMNS: &str = "id, kind, created_unix_ms, width_px, height_px, scale, title, \
      source_kind, app, window_title, display, edited, media_file, bytes, \
      edited_file, edited_width_px, edited_height_px, state, duration_ms, recovered, \
      track_system_audio, track_mic, track_input, markers, edited_unix_ms, exported_path, \
-     exported_unix_ms";
+     exported_unix_ms, original_name, slides";
 
 /// Rows a list shows: everything but recordings in progress.
 const LISTED: &str = "state IS NOT 'recording'";
@@ -107,6 +115,7 @@ pub(crate) struct Row {
     pub edited_unix_ms: Option<i64>,
     /// The latest export: absolute path and when.
     pub exported: Option<(String, i64)>,
+    pub slides: Option<u32>,
 }
 
 impl Row {
@@ -137,6 +146,7 @@ impl Row {
                 .exported
                 .as_ref()
                 .map(|e| (e.path.clone(), e.unix_ms)),
+            slides: manifest.slides,
         }
     }
 
@@ -145,6 +155,7 @@ impl Row {
             self.title.as_str(),
             self.source.app.as_deref().unwrap_or(""),
             self.source.window_title.as_deref().unwrap_or(""),
+            self.source.original_name.as_deref().unwrap_or(""),
         ]
         .join("\n")
         .to_lowercase()
@@ -166,6 +177,7 @@ impl Row {
                 app: row.get(8)?,
                 window_title: row.get(9)?,
                 display: row.get(10)?,
+                original_name: row.get(27)?,
             },
             edited: row.get(11)?,
             media_file: row.get(12)?,
@@ -198,6 +210,7 @@ impl Row {
                 (Some(path), Some(at)) => Some((path, at)),
                 _ => None,
             },
+            slides: row.get(28)?,
         })
     }
 }
@@ -277,11 +290,11 @@ impl Index {
         }
         let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         let mut fresh = !existed;
-        if version == 2 || version == 3 {
-            let steps = if version == 2 {
-                format!("{MIGRATE_2_TO_3}{MIGRATE_3_TO_4}")
-            } else {
-                MIGRATE_3_TO_4.to_owned()
+        if (2..SCHEMA_VERSION).contains(&version) {
+            let steps = match version {
+                2 => format!("{MIGRATE_2_TO_3}{MIGRATE_3_TO_4}{MIGRATE_4_TO_5}"),
+                3 => format!("{MIGRATE_3_TO_4}{MIGRATE_4_TO_5}"),
+                _ => MIGRATE_4_TO_5.to_owned(),
             };
             conn.execute_batch(&format!(
                 "BEGIN; {steps} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
@@ -325,9 +338,10 @@ impl Index {
              scale, title, source_kind, app, window_title, display, edited, media_file, bytes, \
              search, manifest_mtime_ns, manifest_len, edited_file, edited_width_px, \
              edited_height_px, state, duration_ms, recovered, track_system_audio, track_mic, \
-             track_input, markers, edited_unix_ms, exported_path, exported_unix_ms) \
+             track_input, markers, edited_unix_ms, exported_path, exported_unix_ms, \
+             original_name, slides) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
-             ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)",
+             ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32)",
             params![
                 row.id,
                 row.kind.as_str(),
@@ -362,6 +376,8 @@ impl Index {
                 row.edited_unix_ms,
                 row.exported.as_ref().map(|e| e.0.as_str()),
                 row.exported.as_ref().map(|e| e.1),
+                row.source.original_name,
+                row.slides,
             ],
         )?;
         Ok(())
@@ -412,10 +428,11 @@ impl Index {
     }
 
     /// Unedited captures made before `cutoff_unix_ms`, oldest first, never
-    /// a recording in progress.
+    /// a recording in progress or a storyboard.
     pub fn prunable(&self, cutoff_unix_ms: i64) -> rusqlite::Result<Vec<String>> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT id FROM captures WHERE edited = 0 AND created_unix_ms < ?1 AND {LISTED} \
+             AND kind IS NOT 'storyboard' \
              ORDER BY created_unix_ms, id"
         ))?;
         let rows = statement.query_map(params![cutoff_unix_ms], |row| row.get(0))?;

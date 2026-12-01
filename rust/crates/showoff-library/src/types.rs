@@ -13,16 +13,19 @@ use showoff_dest::Image;
 pub enum Kind {
     /// A screenshot.
     Still,
-    /// A recording (M2).
+    /// A recording (M2), or an imported video (M4).
     Video,
+    /// A storyboard (M4): `project.json` and the slides' files in `media/`.
+    Storyboard,
 }
 
 impl Kind {
-    /// The contract's name: `still` or `video`.
+    /// The contract's name: `still`, `video` or `storyboard`.
     pub fn as_str(self) -> &'static str {
         match self {
             Kind::Still => "still",
             Kind::Video => "video",
+            Kind::Storyboard => "storyboard",
         }
     }
 
@@ -31,6 +34,7 @@ impl Kind {
         match name {
             "still" => Some(Kind::Still),
             "video" => Some(Kind::Video),
+            "storyboard" => Some(Kind::Storyboard),
             _ => None,
         }
     }
@@ -91,6 +95,8 @@ pub enum SourceKind {
     Region,
     /// One window.
     Window,
+    /// A file imported from disk (M4), or a storyboard made of items.
+    Import,
 }
 
 impl SourceKind {
@@ -100,6 +106,7 @@ impl SourceKind {
             SourceKind::Display => "display",
             SourceKind::Region => "region",
             SourceKind::Window => "window",
+            SourceKind::Import => "import",
         }
     }
 
@@ -109,6 +116,7 @@ impl SourceKind {
             "display" => Some(SourceKind::Display),
             "region" => Some(SourceKind::Region),
             "window" => Some(SourceKind::Window),
+            "import" => Some(SourceKind::Import),
             _ => None,
         }
     }
@@ -128,6 +136,9 @@ pub struct Source {
     /// The display id, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<u32>,
+    /// The imported file's name, for an import.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_name: Option<String>,
 }
 
 impl Source {
@@ -138,6 +149,7 @@ impl Source {
             app: None,
             window_title: None,
             display: None,
+            original_name: None,
         }
     }
 }
@@ -193,6 +205,8 @@ pub struct Item {
     pub edited_unix_ms: Option<i64>,
     /// Videos: the latest export of the edited video and when it finished.
     pub exported: Option<(PathBuf, i64)>,
+    /// Storyboards: how many slides.
+    pub slides: Option<u32>,
 }
 
 /// A still to add. Give the encoded PNG, the pixels, or both.
@@ -215,6 +229,8 @@ pub struct NewStill {
     pub source: Source,
     /// Capture time; now when absent.
     pub created_unix_ms: Option<i64>,
+    /// An imported file to keep in the bundle as `original.<ext>` (M4).
+    pub original: Option<PathBuf>,
 }
 
 impl NewStill {
@@ -227,6 +243,7 @@ impl NewStill {
             title: None,
             source,
             created_unix_ms: None,
+            original: None,
         }
     }
 
@@ -239,7 +256,14 @@ impl NewStill {
             title: None,
             source,
             created_unix_ms: None,
+            original: None,
         }
+    }
+
+    /// Keeps `file` in the bundle as `original.<ext>` (an import).
+    pub fn with_original(mut self, file: impl Into<PathBuf>) -> Self {
+        self.original = Some(file.into());
+        self
     }
 
     /// Adds the PNG encoding of the pixels already given.

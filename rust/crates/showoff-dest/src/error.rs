@@ -28,6 +28,12 @@ pub enum DestError {
     /// No destination is registered under this id.
     #[error("no destination named {0:?}")]
     UnknownDestination(String),
+    /// The file is not an image ImageIO can read.
+    #[error("not a readable image: {0}")]
+    UnsupportedFormat(String),
+    /// The image is larger than the caller allows.
+    #[error("image too large: {0}")]
+    TooLarge(String),
 }
 
 impl DestError {

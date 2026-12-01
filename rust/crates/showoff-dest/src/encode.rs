@@ -197,6 +197,18 @@ pub fn encode_imageio(
     }
 }
 
+/// Encodes to any type ImageIO can write, named by its type identifier
+/// (`public.tiff`, `public.heic`, `com.compuserve.gif`, …), `quality` 0 to 1
+/// for lossy types. For tools and tests that need such files.
+pub fn encode_imageio_type(
+    image: ImageRef<'_>,
+    uti: &str,
+    quality: Option<f64>,
+) -> Result<Vec<u8>, DestError> {
+    image.validate()?;
+    sys::imageio_encode(image, uti, quality).map_err(DestError::Encode)
+}
+
 fn encode_png(image: ImageRef<'_>, options: &PngOptions) -> Result<Vec<u8>, DestError> {
     let packed = pack(image, Pack::KeepAlpha);
     let mut info = png::Info::with_size(image.width_px, image.height_px);

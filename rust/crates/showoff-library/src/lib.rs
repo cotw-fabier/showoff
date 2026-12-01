@@ -21,6 +21,10 @@ mod thumb;
 mod types;
 
 pub use error::LibraryError;
+pub use library::import::{
+    IMPORTED_VIDEO_STEM, ImportVideo, MEDIA_DIR, NewStoryboard, ORIGINAL_STEM, StoryboardContent,
+    content_hash, copy_media,
+};
 pub use library::{INDEX_FILE_NAME, LIBRARY_DIR_NAME, Library, LibraryOptions, now_unix_ms};
 pub use manifest::{
     BUNDLE_EXTENSION, DOCUMENT_FILE, EDITED_FILE, EditedRef, ExportedRef, INPUT_FILE,

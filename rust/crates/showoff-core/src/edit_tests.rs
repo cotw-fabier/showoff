@@ -63,6 +63,7 @@ impl CaptureService for Canned {
                     app: None,
                     window_title: None,
                     display: Some(1),
+                    original_name: None,
                 },
             })
         })

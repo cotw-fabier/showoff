@@ -270,7 +270,7 @@ impl ExportQueue {
         item: &CaptureItem,
         request: ExportEnqueueRequest,
     ) -> Result<ExportJob, CoreError> {
-        if item.kind != CaptureKind::Video {
+        if item.kind == CaptureKind::Still {
             return Err(CoreError::new(
                 ErrorCode::InvalidArgument,
                 "export.enqueue: only recordings are exported through the queue",
@@ -556,9 +556,10 @@ impl ExportQueue {
             None => {
                 let stored = self.library.project(item.id.clone()).await?;
                 let fresh = crate::video::fresh_document(&item, &settings);
+                let storyboard = item.kind == showoff_types::CaptureKind::Storyboard;
                 let document = stored
                     .and_then(|json| VideoDocument::from_json(&json).ok())
-                    .filter(|d| d.primary == fresh.primary)
+                    .filter(|d| storyboard || d.primary == fresh.primary)
                     .unwrap_or(fresh);
                 (document, None)
             }

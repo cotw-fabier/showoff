@@ -377,6 +377,8 @@ fn an_m1_index_is_migrated_in_place() {
             "edited_unix_ms",
             "exported_path",
             "exported_unix_ms",
+            "original_name",
+            "slides",
         ] {
             conn.execute_batch(&format!("ALTER TABLE captures DROP COLUMN {column}"))
                 .unwrap();
@@ -395,7 +397,7 @@ fn an_m1_index_is_migrated_in_place() {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 4);
+    assert_eq!(version, 5);
 
     // An index of an unknown schema is rebuilt from the bundles instead.
     conn.execute("UPDATE captures SET title = 'stale'", [])
@@ -463,7 +465,13 @@ fn an_m2_index_is_migrated_in_place() {
     let index = dir.path().join(INDEX_FILE_NAME);
     {
         let conn = rusqlite::Connection::open(&index).unwrap();
-        for column in ["edited_unix_ms", "exported_path", "exported_unix_ms"] {
+        for column in [
+            "edited_unix_ms",
+            "exported_path",
+            "exported_unix_ms",
+            "original_name",
+            "slides",
+        ] {
             conn.execute_batch(&format!("ALTER TABLE captures DROP COLUMN {column}"))
                 .unwrap();
         }
@@ -476,4 +484,30 @@ fn an_m2_index_is_migrated_in_place() {
     assert_eq!(item.title, "kept from the index");
     assert_eq!(item.edited_unix_ms, None);
     assert_eq!(item.exported, None);
+}
+
+/// An M3 index (schema 4) gains the M4 columns in place.
+#[test]
+fn an_m3_index_is_migrated_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = {
+        let library = open(dir.path());
+        finished(&library, "Mail", "Inbox", T0)
+    };
+    let index = dir.path().join(INDEX_FILE_NAME);
+    {
+        let conn = rusqlite::Connection::open(&index).unwrap();
+        for column in ["original_name", "slides"] {
+            conn.execute_batch(&format!("ALTER TABLE captures DROP COLUMN {column}"))
+                .unwrap();
+        }
+        conn.execute("UPDATE captures SET title = 'kept from the index'", [])
+            .unwrap();
+        conn.pragma_update(None, "user_version", 4).unwrap();
+    }
+    let library = open(dir.path());
+    let item = library.get(&id).unwrap();
+    assert_eq!(item.title, "kept from the index");
+    assert_eq!(item.source.original_name, None);
+    assert_eq!(item.slides, None);
 }
