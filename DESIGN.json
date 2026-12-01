@@ -1,0 +1,142 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-01T00:00:00Z",
+  "title": "Design System: ShowOff",
+  "extensions": {
+    "colorMeta": {
+      "accent-fallback-light": { "role": "primary", "displayName": "The Mac's accent (light fallback)", "canonical": "system controlAccentColor" },
+      "accent-fallback-dark": { "role": "primary", "displayName": "The Mac's accent (dark and float fallback)", "canonical": "system controlAccentColor" },
+      "recording-red": { "role": "secondary", "displayName": "Recording Red" },
+      "butterfly-yellow": { "role": "tertiary", "displayName": "Butterfly Yellow" },
+      "window-light": { "role": "neutral", "displayName": "Window" },
+      "bar-light": { "role": "neutral", "displayName": "Bar" },
+      "surface-light": { "role": "neutral", "displayName": "Surface" },
+      "well-light": { "role": "neutral", "displayName": "Well" },
+      "border-light": { "role": "neutral", "displayName": "Border" },
+      "text-light": { "role": "neutral", "displayName": "Text" },
+      "secondary-light": { "role": "neutral", "displayName": "Secondary" },
+      "window-dark": { "role": "neutral", "displayName": "Window (dark)" },
+      "bar-dark": { "role": "neutral", "displayName": "Bar (dark)" },
+      "surface-dark": { "role": "neutral", "displayName": "Surface (dark)" },
+      "well-dark": { "role": "neutral", "displayName": "Well (dark)" },
+      "border-dark": { "role": "neutral", "displayName": "Border (dark)" },
+      "text-dark": { "role": "neutral", "displayName": "Text (dark)" },
+      "secondary-dark": { "role": "neutral", "displayName": "Secondary (dark)" },
+      "float-bg": { "role": "neutral", "displayName": "Float backing" }
+    },
+    "typographyMeta": {
+      "heading": { "displayName": "Heading", "purpose": "One per window at most." },
+      "title": { "displayName": "Title", "purpose": "Section names in settings and inspectors." },
+      "body": { "displayName": "Body", "purpose": "Everything by default." },
+      "control": { "displayName": "Control", "purpose": "Button and segmented-control labels." },
+      "caption": { "displayName": "Caption", "purpose": "Secondary lines, hints, tooltips, field labels." },
+      "micro": { "displayName": "Micro", "purpose": "Keycaps, ruler ticks, badges." },
+      "timecode": { "displayName": "Timecode", "purpose": "Running time and durations, tabular figures." }
+    },
+    "shadows": [
+      { "name": "float", "value": "system window shadow", "purpose": "HUDs, live toolbar, capture chrome." },
+      { "name": "popover", "value": "0 8px 24px rgba(0,0,0,0.22)", "purpose": "Menus, popovers and pickers inside a window." },
+      { "name": "tooltip", "value": "0 2px 8px rgba(0,0,0,0.25)", "purpose": "Tooltips." }
+    ],
+    "motion": [
+      { "name": "instant", "value": "0ms", "purpose": "Hover, press, anything tracking the pointer, everything under Reduce Motion." },
+      { "name": "quick", "value": "150ms cubic-bezier(0.25, 1, 0.5, 1)", "purpose": "Selection, popovers, tooltips, panel reveals." },
+      { "name": "panel", "value": "200ms cubic-bezier(0.25, 1, 0.5, 1)", "purpose": "Sidebar and inspector open and close." },
+      { "name": "tooltip-delay", "value": "400ms", "purpose": "Wait before the first tooltip; none between neighbours." }
+    ],
+    "breakpoints": []
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The one default action in a view.",
+      "html": "<button class=\"ds-btn-primary\">Export</button>",
+      "css": ".ds-btn-primary { background: #007AFF; color: #fff; height: 26px; padding: 0 10px; border: none; border-radius: 6px; font: 500 13px -apple-system, system-ui; } .ds-btn-primary:hover { filter: brightness(1.06); } .ds-btn-primary:focus-visible { outline: 2px solid #007AFF; outline-offset: 2px; }"
+    },
+    {
+      "name": "Plain Button",
+      "kind": "button",
+      "refersTo": "button-plain",
+      "description": "The default button: no fill at rest.",
+      "html": "<button class=\"ds-btn-plain\">Cancel</button>",
+      "css": ".ds-btn-plain { background: transparent; color: #1D1D1F; height: 26px; padding: 0 8px; border: none; border-radius: 6px; font: 500 13px -apple-system, system-ui; } .ds-btn-plain:hover { background: rgba(29,29,31,0.06); } .ds-btn-plain:active { background: rgba(29,29,31,0.12); } .ds-btn-plain:focus-visible { outline: 2px solid #007AFF; outline-offset: 2px; }"
+    },
+    {
+      "name": "Field",
+      "kind": "input",
+      "refersTo": "field",
+      "description": "Text field in a window.",
+      "html": "<input class=\"ds-field\" placeholder=\"Name\">",
+      "css": ".ds-field { background: #FCFCFD; color: #1D1D1F; height: 26px; padding: 0 8px; border: 1px solid #D6D6DB; border-radius: 6px; font: 400 13px -apple-system, system-ui; box-sizing: border-box; } .ds-field:focus-visible { outline: 2px solid #007AFF; outline-offset: -1px; }"
+    },
+    {
+      "name": "Float Toolbar",
+      "kind": "custom",
+      "refersTo": "float-panel",
+      "description": "The live annotation toolbar: always dark, one selected tool.",
+      "html": "<div class=\"ds-float\"><button class=\"ds-tool ds-tool-on\">✎</button><button class=\"ds-tool\">→</button><button class=\"ds-tool\">▭</button><span class=\"ds-float-sep\"></span><button class=\"ds-tool\">T</button></div>",
+      "css": ".ds-float { display: inline-flex; align-items: center; gap: 2px; padding: 6px; background: #171719F5; border: 1px solid #FFFFFF2E; border-radius: 14px; } .ds-tool { width: 28px; height: 28px; border: none; border-radius: 6px; background: transparent; color: #F2F2F4; font: 500 14px -apple-system, system-ui; } .ds-tool:hover { background: rgba(255,255,255,0.12); } .ds-tool-on, .ds-tool-on:hover { background: #0A84FF; color: #fff; } .ds-float-sep { width: 1px; height: 16px; margin: 0 6px; background: #FFFFFF2E; }"
+    },
+    {
+      "name": "Recording HUD",
+      "kind": "custom",
+      "refersTo": "float-panel",
+      "description": "Red dot and tabular timer on the float backing.",
+      "html": "<div class=\"ds-hud\"><span class=\"ds-hud-dot\"></span><span class=\"ds-hud-time\">02:14</span></div>",
+      "css": ".ds-hud { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; background: #171719F5; border: 1px solid #FFFFFF2E; border-radius: 14px; } .ds-hud-dot { width: 10px; height: 10px; border-radius: 50%; background: #FF3B30; } .ds-hud-time { color: #F2F2F4; font: 600 17px ui-monospace, Menlo, monospace; font-variant-numeric: tabular-nums; }"
+    },
+    {
+      "name": "Tooltip with keycap",
+      "kind": "custom",
+      "refersTo": "tooltip",
+      "description": "Name, then the shortcut.",
+      "html": "<span class=\"ds-tip\">Pen <kbd class=\"ds-key\">⇧P</kbd></span>",
+      "css": ".ds-tip { display: inline-flex; gap: 8px; align-items: center; padding: 4px 8px; background: #171719F5; color: #F2F2F4; border-radius: 4px; font: 400 11px -apple-system, system-ui; box-shadow: 0 2px 8px rgba(0,0,0,0.25); } .ds-key { font: 500 10px -apple-system, system-ui; color: #F2F2F4B3; border: 1px solid #FFFFFF2E; border-radius: 4px; padding: 1px 4px; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Stagehand",
+    "overview": "A stagehand wears black, moves fast and is never the thing the audience looks at. ShowOff is the stagehand; the user's screen, slides and footage are the show. The system is native macOS, compact and flat: a small sibling of Final Cut and Keynote with far less on screen than either.",
+    "keyCharacteristics": [
+      "Native: system font, system accent, system window chrome and menus.",
+      "Media first: the user's content has the most pixels and the most contrast.",
+      "Compact: 26-point controls, 13-point text, hairline dividers.",
+      "Flat: depth only on things that actually float.",
+      "Keys shown everywhere: tooltips, menus and overlays carry the shortcut.",
+      "One look across Flutter and Swift."
+    ],
+    "rules": [
+      { "name": "The Borrowed Accent Rule", "body": "ShowOff has no accent of its own. It wears the user's. Indigo, purple and any other house colour are forbidden in the interface.", "section": "colors" },
+      { "name": "The Red Means Live Rule", "body": "Red on screen means something is being recorded or shown to an audience, and nothing else. Errors use Danger with an icon.", "section": "colors" },
+      { "name": "The Yellow Stays Outside Rule", "body": "Butterfly Yellow belongs to the logo and the edges. If it appears on a button, a selection or a badge, it is a bug.", "section": "colors" },
+      { "name": "The No Bare Pixels Rule", "body": "Text and icons over the user's screen always sit on the float backing. Never draw a label straight onto captured content.", "section": "colors" },
+      { "name": "The Six Sizes Rule", "body": "10, 11, 13, 15, 20 and the HUD's 17. Any other font size is drift and is rounded to the nearest of these.", "section": "typography" },
+      { "name": "The No Shouting Rule", "body": "No uppercase tracked labels. Section names are Title weight in sentence case.", "section": "typography" },
+      { "name": "The Only Floats Float Rule", "body": "If it is not in its own layer above the window, it has no shadow.", "section": "elevation" },
+      { "name": "The Honest Material Rule", "body": "Blur and vibrancy are allowed only where macOS itself uses them. Floats use the solid float backing.", "section": "elevation" }
+    ],
+    "dos": [
+      "Do take the accent from the system and pass it to Flutter.",
+      "Do build every float from the one float panel.",
+      "Do put the shortcut in every tooltip and menu item, as a keycap.",
+      "Do use the six sizes and the four radii only.",
+      "Do keep hover and press instant, and every transition at 150 or 200 ms, ease out.",
+      "Do honour Reduce Motion, Reduce Transparency and Increase Contrast.",
+      "Do give media the Well.",
+      "Do check every screen in both appearances."
+    ],
+    "donts": [
+      "Don't look like a web app in a window.",
+      "Don't let Material / Android leak through.",
+      "Don't build an OBS-style control wall.",
+      "Don't drift into glossy AI-SaaS: no purple or indigo, no gradients, no glass cards, no glow.",
+      "Don't use red for anything but recording and live state.",
+      "Don't use Butterfly Yellow as an interface colour.",
+      "Don't put a shadow or a card border on anything inside a window.",
+      "Don't hard-code a colour, size or radius in a view.",
+      "Don't animate anything that delays an action or tracks the pointer."
+    ]
+  }
+}
