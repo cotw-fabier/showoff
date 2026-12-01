@@ -1,3 +1,74 @@
-//! Audio devices, switching, levels; microphone and system audio sources.
+//! Audio for ShowOff: input devices, their changes, microphone permission,
+//! level metering, and the normaliser that turns ScreenCaptureKit's
+//! microphone buffers into one gapless 48 kHz mono track.
 //!
-//! Empty until M2. Spec section 2.2.
+//! Spec section 2.2; wave 20261130195709 decision 5. The microphone itself
+//! is captured by ScreenCaptureKit in the recorder's `SCStream`
+//! (`captureMicrophone`, `microphoneCaptureDeviceID`, switched mid-take with
+//! `updateConfiguration`): see Finding 1 in `docs/notes/20261130195709-3.md`.
+//! This crate has no capture of its own.
+
+mod device;
+mod level;
+mod normalize;
+mod pcm;
+mod permission;
+mod sck;
+mod sys;
+mod watch;
+
+pub use device::{AudioDevice, default_input_device, input_devices};
+pub use level::{
+    PeakMeter, SILENCE_DBFS, amplitude_to_dbfs, level_dbfs, level_dbfs_i16, level_dbfs_i32,
+    level_dbfs_pcm, rms_dbfs,
+};
+pub use normalize::{MIC_RATE, MicChunk, MicNormalizer};
+pub use pcm::{PcmFormat, flags as format_flags};
+pub use permission::{Permission, mic_permission, request_mic_permission};
+pub use sck::{BufferInfo, buffer_info, buffer_level_dbfs, with_pcm};
+pub use watch::{DevicesChanged, Watch, watch_devices};
+
+/// Errors from this crate.
+#[derive(Debug, thiserror::Error)]
+pub enum AudioError {
+    /// A CoreAudio / CoreMedia call returned a non-zero `OSStatus`.
+    #[error("{what} failed: OSStatus {status}")]
+    CoreAudio {
+        /// What was being done.
+        what: &'static str,
+        /// The status code.
+        status: i32,
+    },
+    /// The PCM layout is not one this crate decodes.
+    #[error("unsupported audio format: {0}")]
+    UnsupportedFormat(&'static str),
+    /// A sample buffer had no valid presentation time.
+    #[error("sample buffer has no valid time")]
+    InvalidTime,
+}
+
+/// Now on the host clock, in ns (mach absolute time scaled by the timebase).
+/// Video and audio pts from ScreenCaptureKit are on this clock.
+pub fn host_time_ns() -> u64 {
+    static TB: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
+    let (numer, denom) = *TB.get_or_init(|| {
+        let mut tb = sys::MachTimebaseInfo::default();
+        // SAFETY: `tb` is a valid out pointer.
+        unsafe { sys::mach_timebase_info(&mut tb) };
+        (tb.numer.max(1), tb.denom.max(1))
+    });
+    // SAFETY: no preconditions.
+    let t = unsafe { sys::mach_absolute_time() };
+    (t as u128 * numer as u128 / denom as u128) as u64
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn host_time_advances() {
+        let a = super::host_time_ns();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let b = super::host_time_ns();
+        assert!(b > a && b - a >= 4_000_000 && b - a < 1_000_000_000);
+    }
+}

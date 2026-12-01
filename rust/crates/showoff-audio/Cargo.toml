@@ -7,6 +7,25 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+# Reads SCK audio sample buffers (`sck` module). Its Swift bridge means any
+# final binary needs `-Wl,-rpath,/usr/lib/swift` (see build.rs).
+screencapturekit = { workspace = true }
+objc2 = { workspace = true }
+block2 = { workspace = true }
+parking_lot = { workspace = true }
+thiserror = { workspace = true }
+
+[[example]]
+name = "mic_switch"
+
+[[example]]
+name = "devices"
+
+[[example]]
+name = "watch"
+
+[[example]]
+name = "levels"
 
 # This crate talks to the OS directly; `unsafe` is allowed here and every
 # block carries a SAFETY comment. Keep in step with [workspace.lints].
