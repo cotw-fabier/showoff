@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:showoff_core_api/showoff_core_api.dart';
 
 import '../../app/core_provider.dart';
+import '../../app/import_center.dart';
 import '../../app/platform_bridge.dart';
 import '../../app/texture_bridge.dart';
 import '../../ui/controls.dart';
@@ -17,10 +18,13 @@ import '../editor/editor_tools.dart';
 import '../editor/fallback_painter.dart';
 import 'annot_bridge.dart';
 import 'inspector.dart';
+import 'library_picker.dart';
+import 'slide_strip.dart';
 import 'timeline_layout.dart';
 import 'timeline_model.dart';
 import 'timeline_view.dart';
 import 'video_editor_controller.dart';
+import 'voiceover_panel.dart';
 
 /// What a test (or another window) may read of an open video editor.
 abstract interface class VideoEditorAccess {
@@ -89,8 +93,15 @@ class _VideoEditorScreenState extends ConsumerState<VideoEditorScreen>
       styles: styles.of,
       onStyleDefault: styles.change,
     )..addListener(_changed);
+    _c.refocusEditor = () {
+      if (mounted) _focus.requestFocus();
+    };
     _events = ref.read(coreProvider).events.listen((event) {
       switch (event) {
+        case VoiceStateChanged():
+          _c.voiceEvent(event);
+        case ImportProgress():
+          _c.importProgress(event);
         case VideoPlayhead():
           _c.playheadEvent(event);
         case VideoChanged():
@@ -182,14 +193,28 @@ class _VideoEditorScreenState extends ConsumerState<VideoEditorScreen>
     final repeat = event is KeyRepeatEvent;
     if (keys.isControlPressed) return false;
     final a = _a;
+    if (_c.recordingVoice) {
+      // A take is running: only its own keys.
+      if (repeat) return true;
+      if (key == LogicalKeyboardKey.space ||
+          (alt && phys == PhysicalKeyboardKey.keyR)) {
+        unawaited(_c.stopVoice());
+      } else if (key == LogicalKeyboardKey.escape) {
+        unawaited(_c.cancelVoice());
+      }
+      return true;
+    }
     if (meta) {
       if (repeat && key != LogicalKeyboardKey.keyZ) return false;
       final Future<void> Function()? action = switch (key) {
         LogicalKeyboardKey.keyZ when shift => _c.redo,
         LogicalKeyboardKey.keyZ => _c.undo,
         LogicalKeyboardKey.keyB => _c.split,
-        LogicalKeyboardKey.keyR when shift => _c.revert,
+        LogicalKeyboardKey.keyR when alt => _c.revert,
+        LogicalKeyboardKey.keyR when shift => _c.narrate,
         LogicalKeyboardKey.keyR => _speed,
+        LogicalKeyboardKey.keyI => _c.pickImport,
+        LogicalKeyboardKey.keyL when shift => _addFromLibrary,
         LogicalKeyboardKey.keyE when alt => _queue,
         LogicalKeyboardKey.keyE when shift => _c.exportWithLast,
         LogicalKeyboardKey.keyE => _export,
@@ -207,7 +232,31 @@ class _VideoEditorScreenState extends ConsumerState<VideoEditorScreen>
       return true;
     }
     if (alt) {
+      if (key == LogicalKeyboardKey.arrowLeft ||
+          key == LogicalKeyboardKey.arrowRight) {
+        if (!_c.isStoryboard) return false;
+        unawaited(_c.moveSlide(key == LogicalKeyboardKey.arrowLeft ? -1 : 1));
+        return true;
+      }
       if (repeat) return false;
+      switch (phys) {
+        case PhysicalKeyboardKey.keyR when shift:
+          unawaited(_c.cyclePreroll());
+          return true;
+        case PhysicalKeyboardKey.keyR:
+          unawaited(_c.toggleVoice());
+          return true;
+        case PhysicalKeyboardKey.keyV:
+          _c.toggleVoicePanel();
+          return true;
+        case PhysicalKeyboardKey.keyN when _c.isStoryboard:
+          _focusField(_c.notesFocus);
+          return true;
+        case PhysicalKeyboardKey.keyB when _c.isStoryboard:
+          _focusField(_c.backgroundFocus);
+          return true;
+        default:
+      }
       if (phys == PhysicalKeyboardKey.keyK) {
         unawaited(_c.addCameraKey());
         return true;
@@ -222,6 +271,7 @@ class _VideoEditorScreenState extends ConsumerState<VideoEditorScreen>
         PhysicalKeyboardKey.digit2: InspectorPage.annotation,
         PhysicalKeyboardKey.digit3: InspectorPage.camera,
         PhysicalKeyboardKey.digit4: InspectorPage.cursor,
+        PhysicalKeyboardKey.digit5: InspectorPage.slide,
       };
       final page = pages[phys];
       if (page == null) return false;
@@ -284,6 +334,10 @@ class _VideoEditorScreenState extends ConsumerState<VideoEditorScreen>
         unawaited(_c.setAnnotPoint(isIn: false));
       case LogicalKeyboardKey.keyZ:
         unawaited(shift ? _c.clearAutoZoom() : _c.autoZoom());
+      case LogicalKeyboardKey.keyD when !shift && _c.isStoryboard:
+        _focusField(_c.durationFocus);
+      case LogicalKeyboardKey.keyF when !shift && _c.isStoryboard:
+        unawaited(_c.toggleFill());
       case LogicalKeyboardKey.keyC when shift:
         _c.toggleCameraTool();
       case LogicalKeyboardKey.keyA when shift:
@@ -321,9 +375,28 @@ class _VideoEditorScreenState extends ConsumerState<VideoEditorScreen>
       _c.deselect();
     } else if (a != null && a.tool != EditorTool.select) {
       a.setTool(EditorTool.select);
+    } else if (_c.voicePanel) {
+      _c.toggleVoicePanel();
     } else {
       widget.onClose?.call();
     }
+  }
+
+  /// Shows the Slide page and puts the keys in [node]'s field.
+  void _focusField(FocusNode node) {
+    _c.showPage(InspectorPage.slide);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) node.requestFocus();
+    });
+  }
+
+  Future<void> _addFromLibrary() async {
+    if (!_c.ready) return;
+    if (_c.playing) await _c.pause();
+    if (!mounted) return;
+    final ids = await showLibraryPicker(context, core: _c.core, exclude: _c.id);
+    if (mounted) _focus.requestFocus();
+    if (ids != null && ids.isNotEmpty) await _c.addFromLibrary(ids);
   }
 
   Future<void> _export() async {
@@ -407,7 +480,7 @@ class _VideoEditorScreenState extends ConsumerState<VideoEditorScreen>
     Handle? handle;
     if (_c.cameraTool) {
       for (final MapEntry(:key, :value) in _c.cameraHandles.entries) {
-        if ((a.placement.toView(value) - e.localPosition).distance <= 7) {
+        if ((_c.framePlacement.toView(value) - e.localPosition).distance <= 7) {
           handle = key;
         }
       }
@@ -434,42 +507,59 @@ class _VideoEditorScreenState extends ConsumerState<VideoEditorScreen>
   Widget build(BuildContext context) {
     final colors = context.colors;
     _a?.devicePixelRatio = MediaQuery.devicePixelRatioOf(context);
-    return Focus(
-      focusNode: _focus,
-      autofocus: true,
-      onKeyEvent: _onKey,
-      child: Column(
-        children: [
-          ExcludeFocus(
-            child: _Toolbar(c: _c, onExport: _export, onTool: _setTool),
-          ),
-          Divider(height: 1, thickness: 1, color: colors.border),
-          if (_a != null && !_c.cameraTool) EditorStyleBar(c: _a!),
-          if (_c.cameraTool) _CameraBar(c: _c),
-          Divider(height: 1, thickness: 1, color: colors.border),
-          Expanded(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Expanded(child: _preview(colors)),
-                VerticalDivider(width: 1, thickness: 1, color: colors.border),
-                SizedBox(width: 300, child: Inspector(c: _c)),
-              ],
-            ),
-          ),
-          Divider(height: 1, thickness: 1, color: colors.border),
-          ExcludeFocus(child: _Transport(c: _c)),
-          Divider(height: 1, thickness: 1, color: colors.border),
-          if (_c.ready)
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 320),
-              child: SingleChildScrollView(
-                child: TimelineView(c: _c, focus: _focus),
+    return FileDropRegion(
+      onDrop: (paths) => unawaited(_c.importFiles(paths)),
+      onHover: _c.setDropHover,
+      child: Focus(
+        focusNode: _focus,
+        autofocus: true,
+        onKeyEvent: _onKey,
+        child: Column(
+          children: [
+            ExcludeFocus(
+              child: _Toolbar(
+                c: _c,
+                onExport: _export,
+                onTool: _setTool,
+                onAdd: () => unawaited(_addFromLibrary()),
               ),
             ),
-          Divider(height: 1, thickness: 1, color: colors.border),
-          ExcludeFocus(child: _StatusBar(c: _c)),
-        ],
+            Divider(height: 1, thickness: 1, color: colors.border),
+            if (_a != null && !_c.cameraTool) EditorStyleBar(c: _a!),
+            if (_c.cameraTool) _CameraBar(c: _c),
+            if (_c.voicePanel || _c.recordingVoice) ...[
+              Divider(height: 1, thickness: 1, color: colors.border),
+              ExcludeFocus(child: VoiceoverPanel(c: _c)),
+            ],
+            Divider(height: 1, thickness: 1, color: colors.border),
+            Expanded(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(child: _preview(colors)),
+                  VerticalDivider(width: 1, thickness: 1, color: colors.border),
+                  SizedBox(width: 300, child: Inspector(c: _c)),
+                ],
+              ),
+            ),
+            Divider(height: 1, thickness: 1, color: colors.border),
+            ExcludeFocus(child: _Transport(c: _c)),
+            Divider(height: 1, thickness: 1, color: colors.border),
+            if (_c.ready && _c.isStoryboard) ...[
+              SlideStrip(c: _c, onAdd: () => unawaited(_addFromLibrary())),
+              Divider(height: 1, thickness: 1, color: colors.border),
+            ],
+            if (_c.ready)
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 320),
+                child: SingleChildScrollView(
+                  child: TimelineView(c: _c, focus: _focus),
+                ),
+              ),
+            Divider(height: 1, thickness: 1, color: colors.border),
+            ExcludeFocus(child: _StatusBar(c: _c)),
+          ],
+        ),
       ),
     );
   }
@@ -499,12 +589,9 @@ class _VideoEditorScreenState extends ConsumerState<VideoEditorScreen>
       builder: (context, constraints) {
         _c.setPreviewSize(constraints.biggest);
         final view = a.placement;
+        final frame = _c.framePlacement;
         final out = _c.cameraTool ? _c.outputRectInPreview : _c.displayRect;
-        final s = _c.playheadSourceUs;
-        final visible = [
-          for (final o in d.annotations.objects)
-            if (o.visibleAt(s) && _c.document!.timeMap.covers(_c.playheadUs)) o,
-        ];
+        final visible = _c.visibleAnnotations;
         return Listener(
           key: VideoEditorScreen.previewKey,
           onPointerDown: _down,
@@ -521,7 +608,7 @@ class _VideoEditorScreenState extends ConsumerState<VideoEditorScreen>
                   ColoredBox(color: colors.well),
                   if (_c.cameraTool)
                     Positioned.fromRect(
-                      rect: view.rectToView(d.sourceRect),
+                      rect: frame.rectToView(d.sourceRect),
                       child: const ColoredBox(color: Color(0xFF202024)),
                     ),
                   if (_texture != null)
@@ -559,7 +646,7 @@ class _VideoEditorScreenState extends ConsumerState<VideoEditorScreen>
                     CustomPaint(
                       painter: _CameraPainter(
                         c: _c,
-                        view: view,
+                        view: frame,
                         colors: colors,
                       ),
                     ),
@@ -572,6 +659,22 @@ class _VideoEditorScreenState extends ConsumerState<VideoEditorScreen>
                         unawaited(a.commitText(text));
                         _focus.requestFocus();
                       },
+                    ),
+                  if (_c.dropHover)
+                    IgnorePointer(
+                      child: Container(
+                        decoration: BoxDecoration(
+                          color: colors.accent.withValues(alpha: 0.12),
+                          border: Border.all(color: colors.accent, width: 2),
+                        ),
+                        alignment: Alignment.center,
+                        child: Text(
+                          _c.isStoryboard
+                              ? 'Drop to import and add as slides'
+                              : 'Drop to import and add to the end',
+                          style: TextStyle(color: colors.accent),
+                        ),
+                      ),
                     ),
                   if (_textureProblem != null)
                     Positioned(
@@ -662,11 +765,13 @@ class _Toolbar extends StatelessWidget {
     required this.c,
     required this.onExport,
     required this.onTool,
+    required this.onAdd,
   });
 
   final VideoEditorController c;
   final Future<void> Function() onExport;
   final ValueChanged<EditorTool> onTool;
+  final VoidCallback onAdd;
 
   @override
   Widget build(BuildContext context) {
@@ -698,6 +803,28 @@ class _Toolbar extends StatelessWidget {
                     selected: c.cameraTool,
                     onTap: ready ? c.toggleCameraTool : null,
                   ),
+                  _ToolChip(
+                    icon: Icons.mic,
+                    label: 'Voiceover',
+                    keys: '⌥V',
+                    selected: c.voicePanel || c.recordingVoice,
+                    onTap: ready ? c.toggleVoicePanel : null,
+                  ),
+                  if (!c.isStoryboard) ...[
+                    const SizedBox(width: 6),
+                    EditorIconAction(
+                      icon: Icons.add_photo_alternate_outlined,
+                      label: 'Add from the library at the end',
+                      keys: '⇧⌘L',
+                      onTap: ready ? onAdd : null,
+                    ),
+                    EditorIconAction(
+                      icon: Icons.file_open_outlined,
+                      label: 'Import files at the end',
+                      keys: '⌘I',
+                      onTap: ready ? c.pickImport : null,
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -716,11 +843,18 @@ class _Toolbar extends StatelessWidget {
             onTap: ready && c.canRedo ? c.redo : null,
           ),
           const SizedBox(width: 6),
-          ActionButton(
-            label: 'Auto Zoom',
-            shortcut: 'Z',
-            onPressed: ready ? c.autoZoom : null,
-          ),
+          if (c.isStoryboard)
+            ActionButton(
+              label: 'Narrate',
+              shortcut: '⇧⌘R',
+              onPressed: ready ? c.narrate : null,
+            )
+          else
+            ActionButton(
+              label: 'Auto Zoom',
+              shortcut: 'Z',
+              onPressed: ready ? c.autoZoom : null,
+            ),
           ActionButton(
             label: 'Export…',
             shortcut: '⌘E',
@@ -1030,10 +1164,14 @@ class _StatusBar extends StatelessWidget {
           Expanded(
             child: c.notice == null
                 ? Text(
-                    c.ready
-                        ? 'Space plays · J K L shuttle · ⌘B split · '
-                              '⇧⌫ ripple delete · ⇧C camera · Z auto zoom'
-                        : '',
+                    !c.ready
+                        ? ''
+                        : c.isStoryboard
+                        ? 'Space plays · ⌥← ⌥→ move a slide · D length · '
+                              'F fill · ⇧⌘R narrate · ⌥R voiceover'
+                        : 'Space plays · J K L shuttle · ⌘B split · '
+                              '⇧⌫ ripple delete · ⇧C camera · Z auto zoom · '
+                              '⌥R voiceover',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: small,
@@ -1059,7 +1197,7 @@ class _StatusBar extends StatelessWidget {
           ),
           ActionButton(
             label: 'Revert to Original',
-            shortcut: '⇧⌘R',
+            shortcut: '⌥⌘R',
             danger: true,
             onPressed: c.ready && c.canUndo ? c.revert : null,
           ),

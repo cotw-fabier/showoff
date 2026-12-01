@@ -7,6 +7,7 @@ import '../../ui/controls.dart';
 import '../../ui/theme.dart';
 import '../editor/editor_screen.dart' show EditorIconAction;
 import 'timeline_layout.dart';
+import 'slide_panel.dart';
 import 'timeline_model.dart';
 import 'video_editor_controller.dart';
 
@@ -34,12 +35,15 @@ class Inspector extends StatelessWidget {
               runSpacing: 4,
               children: [
                 for (final p in InspectorPage.values)
-                  _Tab(
-                    label: p.label,
-                    keys: p.keys,
-                    selected: c.page == p,
-                    onTap: () => c.showPage(p),
-                  ),
+                  if (c.isStoryboard
+                      ? p != InspectorPage.cursor
+                      : p != InspectorPage.slide)
+                    _Tab(
+                      label: p.label,
+                      keys: p.keys,
+                      selected: c.page == p,
+                      onTap: () => c.showPage(p),
+                    ),
               ],
             ),
           ),
@@ -52,6 +56,7 @@ class Inspector extends StatelessWidget {
                 InspectorPage.annotation => _AnnotationPage(c: c),
                 InspectorPage.camera => _CameraPage(c: c),
                 InspectorPage.cursor => _CursorPage(c: c),
+                InspectorPage.slide => SlidePage(c: c),
               },
             ),
           ),

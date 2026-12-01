@@ -32,8 +32,12 @@ void main() {
       RowKind.annotations,
       RowKind.camera,
       RowKind.audio,
+      RowKind.audio,
     ]);
-    expect(rig.layout.rows.last.label, 'System audio');
+    expect(rig.layout.rows[3].label, 'System audio');
+    // The voice lane waits for a first take.
+    expect(rig.layout.rows.last.label, 'Voice');
+    expect(rig.layout.rows.last.track, isNull);
     expect(rig.c.canUndo, isFalse);
     // Waveforms and the filmstrip are asked for once the session is open.
     expect(rig.c.peaks, isNotEmpty);
@@ -601,7 +605,9 @@ void main() {
       final rig = await openEditor(tester);
       await rig.seek(5000000);
       await rig.command(LogicalKeyboardKey.keyB);
-      await rig.command(LogicalKeyboardKey.keyR, shift: true);
+      await rig.tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+      await rig.command(LogicalKeyboardKey.keyR);
+      await rig.tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
       expect(primaryClips(rig).length, 1);
       await rig.command(LogicalKeyboardKey.keyZ);
       expect(primaryClips(rig).length, 2);
@@ -612,7 +618,21 @@ void main() {
     await openEditor(tester);
     for (final keys in [
       '⌘Z', '⇧⌘Z', 'Z', '⌘E', '⇧⌘E', '⇧C', '⌘B', 'Q', 'W', '⇧⌫', 'M', //
-      '⇧A', '⇧⌘R', '⌥⌘E', '⇧L', '⇧O', 'V', 'A', 'R', 'P', 'T', 'C', 'N', //
+      '⇧A',
+      '⌥⌘R',
+      '⌥⌘E',
+      '⌥V',
+      '⇧⌘L',
+      '⌘I',
+      '⇧L',
+      '⇧O',
+      'V',
+      'A',
+      'R',
+      'P',
+      'T',
+      'C',
+      'N', //
       'H', 'S', 'B', 'X', '⌥1', '⌥2', '⌥3', '⌥4',
     ]) {
       final shown =

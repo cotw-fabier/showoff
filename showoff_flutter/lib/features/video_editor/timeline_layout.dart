@@ -28,6 +28,7 @@ String formatTimecode(int us, {bool hundredths = true}) {
 String trackLabel(VideoTrack t) => switch ((t.isAudio, t.role)) {
   (true, AudioRole.system) => 'System audio',
   (true, AudioRole.mic) => 'Microphone',
+  (true, AudioRole.voice) => 'Voice',
   (true, null) => 'Audio',
   _ => 'Video',
 };
@@ -71,8 +72,14 @@ class TimelineRow {
   /// Its name in the header.
   final String label;
 
-  /// The track it shows (video and audio rows).
+  /// The track it shows (video and audio rows). Null for the voice row
+  /// before the first take.
   final VideoTrack? track;
+
+  /// Whether this is the voice row (a voice track, or its place).
+  bool get isVoice =>
+      kind == RowKind.audio &&
+      (track == null || track!.role == AudioRole.voice);
 
   /// Its bottom.
   double get bottom => top + height;
@@ -261,10 +268,16 @@ class TimelineLayout {
   /// The annotation lane's segments.
   final segments = <AnnotSegment>[];
 
-  late final TimeMap _map = doc.timeMap;
+  late final TimeMap _cameraMap = doc.cameraMap;
 
-  /// Timeline to source time and back.
-  TimeMap get timeMap => _map;
+  /// Timeline to the time of camera keys and markers and back.
+  TimeMap get cameraMap => _cameraMap;
+
+  final _annotMaps = <String?, TimeMap>{};
+
+  /// Timeline to [o]'s media's source time and back.
+  TimeMap annotMap(AnnotObject o) =>
+      _annotMaps.putIfAbsent(doc.mediaOfAnnot(o), () => doc.annotMap(o));
 
   /// Total height of the rows, ruler included.
   double get height => ruler + (rows.isEmpty ? 0 : rows.last.bottom);
@@ -300,13 +313,18 @@ class TimelineLayout {
       if (!advanced && !seen.add(t.role?.name ?? '${t.id}')) continue;
       add(RowKind.audio, audioHeight, trackLabel(t), t);
     }
+    // The voice lane is always there, so a take has somewhere to go.
+    if (doc.voiceTrack == null) add(RowKind.audio, audioHeight, 'Voice');
   }
+
+  /// The voice row.
+  TimelineRow? get voiceRow => rows.where((r) => r.isVoice).firstOrNull;
 
   void _placeSegments() {
     final ends = <int>[];
     final all = <(AnnotObject, int, int)>[
       for (final a in doc.annotations.objects)
-        for (final (s, e) in _map.spans(a.inUs, a.outUs)) (a, s, e),
+        for (final (s, e) in annotMap(a).spans(a.inUs, a.outUs)) (a, s, e),
     ]..sort((a, b) => a.$2.compareTo(b.$2));
     for (final (a, s, e) in all) {
       var slot = ends.indexWhere((end) => end <= s);
@@ -366,7 +384,7 @@ class TimelineLayout {
   /// Where markers show on the timeline.
   Iterable<(VideoMarker, int)> get markerTimes sync* {
     for (final m in doc.markers) {
-      for (final t in _map.toTimeline(m.tUs)) {
+      for (final t in _cameraMap.toTimeline(m.tUs)) {
         yield (m, t);
       }
     }
@@ -375,7 +393,7 @@ class TimelineLayout {
   /// Where camera keys show on the timeline.
   Iterable<(CameraKey, int)> get cameraKeyTimes sync* {
     for (final k in doc.camera.keys) {
-      final ts = _map.toTimeline(k.tUs);
+      final ts = _cameraMap.toTimeline(k.tUs);
       if (ts.isEmpty) continue;
       for (final t in ts) {
         yield (k, t);
@@ -402,7 +420,7 @@ class TimelineLayout {
     }
     switch (row.kind) {
       case RowKind.video || RowKind.audio:
-        for (final c in row.track!.clips) {
+        for (final c in row.track?.clips ?? const <VideoClip>[]) {
           final r = clipRect(row, c);
           if (!r.inflate(1).contains(p)) continue;
           final reach = math.min(edgeReach, r.width / 3);
@@ -426,7 +444,7 @@ class TimelineLayout {
             return AnnotHit(s.annot, SpanPart.end, t);
           }
           for (final k in annotKeyTimes(s.annot)) {
-            for (final kt in _map.toTimeline(k)) {
+            for (final kt in annotMap(s.annot).toTimeline(k)) {
               if ((x(kt) - p.dx).abs() <= 4) {
                 return AnnotHit(s.annot, SpanPart.body, t, keyUs: k);
               }

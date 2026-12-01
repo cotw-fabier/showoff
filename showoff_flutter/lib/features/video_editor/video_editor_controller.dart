@@ -22,7 +22,10 @@ enum InspectorPage {
   camera('Camera', '⌥3'),
 
   /// Cursor effects.
-  cursor('Cursor', '⌥4');
+  cursor('Cursor', '⌥4'),
+
+  /// A storyboard's selected slide and the background.
+  slide('Slide', '⌥5');
 
   const InspectorPage(this.label, this.keys);
 
@@ -293,9 +296,35 @@ class VideoEditorController extends ChangeNotifier {
   /// The session's revision.
   int get revision => _revision;
 
-  /// The playhead in source time.
-  int get playheadSourceUs =>
-      document == null ? _playheadUs : document!.timeMap.toSource(_playheadUs);
+  /// Whether the document is a storyboard.
+  bool get isStoryboard => document?.isStoryboard ?? false;
+
+  /// The clip of the main video track under the playhead (a slide).
+  VideoClip? get mainClip => document?.mainClipAt(_playheadUs);
+
+  /// The media on show at the playhead: the clip's under it, else the
+  /// primary (else the last slide).
+  String? get currentMedia {
+    final d = document;
+    if (d == null) return null;
+    return mainClip?.media ??
+        d.primary ??
+        (d.slides.isEmpty ? null : d.slides.last.media);
+  }
+
+  /// The playhead in the source time of the media on show.
+  int get playheadSourceUs {
+    final d = document;
+    if (d == null) return _playheadUs;
+    final c = mainClip;
+    if (c != null) return clipSourceAt(c, math.min(_playheadUs, c.endUs));
+    return d.timeMapOf(currentMedia).toSource(_playheadUs);
+  }
+
+  /// The playhead in camera time (the primary's source time, or timeline
+  /// time in a storyboard).
+  int get cameraTimeUs =>
+      document?.cameraMap.toSource(_playheadUs) ?? _playheadUs;
 
   /// The timeline zoom.
   double get pxPerSecond => _pxPerSecond;
@@ -321,13 +350,15 @@ class VideoEditorController extends ChangeNotifier {
   Future<void> open() async {
     try {
       item = await core.libraryGet(id);
-      if (item!.kind != CaptureKind.video) {
-        failure = 'Only recordings open in the video editor.';
+      if (!item!.kind.isTimeline) {
+        failure = 'Only recordings and storyboards open in the video editor.';
         _changed();
         return;
       }
       final s = await core.videoOpen(id);
       _absorb(s);
+      if (document?.isStoryboard ?? false) page = InspectorPage.slide;
+      unawaited(_loadSettings());
       final a = annot = VideoAnnotController(
         bridge: AnnotCoreBridge(
           core: core,
@@ -360,15 +391,27 @@ class VideoEditorController extends ChangeNotifier {
   /// How long a newly drawn annotation shows.
   static const newAnnotUs = 4000000;
 
-  /// A new annotation shows from the playhead for [newAnnotUs] (to the end
-  /// of the recording if that is sooner).
-  (int?, int?) _newAnnotTiming() {
+  /// A new annotation sits on the media on show and shows from the
+  /// playhead for [newAnnotUs] (to the end of the media, or of its clip for
+  /// a picture, if that is sooner).
+  NewAnnotTiming _newAnnotTiming() {
     final d = document;
-    if (d == null) return (null, null);
+    if (d == null) return (media: null, inUs: null, outUs: null);
+    final media = currentMedia;
     final s = playheadSourceUs;
-    final end = d.primaryMedia?.durationUs ?? durationUs;
+    final m = media == null ? null : d.mediaOf(media);
+    final clip = mainClip;
+    final end = media == d.primary && d.primaryMedia != null
+        ? d.primaryMedia!.durationUs
+        : (m == null || m.isImage || m.durationUs <= 0
+              ? (clip?.sourceOutUs ?? s + newAnnotUs)
+              : m.durationUs);
     final out = math.min(s + newAnnotUs, end);
-    return (s <= 0 ? null : s, out >= end ? null : out);
+    return (
+      media: d.isStoryboard || media != d.primary ? media : null,
+      inUs: s <= 0 ? null : s,
+      outUs: out >= end ? null : out,
+    );
   }
 
   String? _lastAnnotNotice;
@@ -403,6 +446,13 @@ class VideoEditorController extends ChangeNotifier {
     _mediaTimer?.cancel();
     final s = state;
     if (s == null) return null;
+    if (voice != null) {
+      voice = null;
+      unawaited(
+        _serial(() => core.voiceCancel(s.session))
+            .then<void>((_) {}, onError: (_) {}),
+      );
+    }
     return _serial(() => core.videoClose(s.session))
         .then<CaptureItem?>((item) => item, onError: (_) => null);
   }
@@ -414,9 +464,24 @@ class VideoEditorController extends ChangeNotifier {
     _changed();
   }
 
+  /// Gives the keys back to the editor (after a field is done).
+  VoidCallback? refocusEditor;
+
+  /// The slide length field (D).
+  final durationFocus = FocusNode(debugLabel: 'slide length');
+
+  /// The speaker notes field (⌥N).
+  final notesFocus = FocusNode(debugLabel: 'slide notes');
+
+  /// The background colour field (⌥B).
+  final backgroundFocus = FocusNode(debugLabel: 'background colour');
+
   @override
   void dispose() {
     _disposed = true;
+    durationFocus.dispose();
+    notesFocus.dispose();
+    backgroundFocus.dispose();
     unawaited(close());
     annot
       ?..removeListener(_annotChanged)
@@ -664,7 +729,37 @@ class VideoEditorController extends ChangeNotifier {
   PixelRect get previewArea {
     final d = document;
     if (d == null) return const PixelRect(0, 0, 1, 1);
-    return cameraTool ? d.sourceRect : d.cameraAt(playheadSourceUs);
+    return cameraTool ? d.sourceRect : d.cameraAt(cameraTimeUs);
+  }
+
+  /// Where the frame (the primary's pixels, or a storyboard's output) is
+  /// drawn in the preview. The camera tool works in it.
+  EditorView framePlacement = const EditorView(
+    1,
+    Offset.zero,
+    PixelRect(0, 0, 1, 1),
+  );
+
+  /// [frame] (the frame's placement) for the pixels of media [media]:
+  /// fitted or filled inside the frame as the engine draws it.
+  static EditorView mediaPlacement(
+    EditorView frame,
+    PixelRect mediaRect,
+    PixelRect mediaPixels,
+  ) {
+    if (mediaPixels.w <= 0 || mediaRect.w <= 0) return frame;
+    final k = mediaRect.w / mediaPixels.w;
+    final cam = frame.area;
+    return EditorView(
+      frame.scale * k,
+      frame.origin,
+      PixelRect(
+        (cam.x - mediaRect.x) / k,
+        (cam.y - mediaRect.y) / k,
+        cam.w / k,
+        cam.h / k,
+      ),
+    );
   }
 
   void _place() {
@@ -688,25 +783,48 @@ class VideoEditorController extends ChangeNotifier {
       w,
       h,
     );
+    framePlacement = EditorView(scale, _display.topLeft, area);
     if (a != null) {
-      a.placement = EditorView(scale, _display.topLeft, area);
+      final media = currentMedia;
+      final clip = mainClip;
+      a.placement = media == null || media == d.primary
+          ? framePlacement
+          : mediaPlacement(
+              framePlacement,
+              d.mediaRect(media, fill: clip?.fill ?? false),
+              d.mediaPixels(media),
+            );
       final sel = a.selected;
       final o = sel == null ? null : d.annotation(sel);
       a.chromeVisible =
-          !_playing &&
-          !cameraTool &&
-          (o == null || o.visibleAt(playheadSourceUs));
+          !_playing && !cameraTool && (o == null || annotShowsNow(o));
     }
   }
 
   /// Where the rendered output sits in the preview while the camera tool
   /// shows the whole frame.
   Rect get outputRectInPreview {
-    final a = annot;
     final d = document;
-    if (a == null || d == null) return _display;
-    return a.placement.rectToView(d.cameraAt(playheadSourceUs));
+    if (d == null) return _display;
+    return framePlacement.rectToView(d.cameraAt(cameraTimeUs));
   }
+
+  /// Whether annotation [o] shows at the playhead: it sits on the media on
+  /// show and the playhead is inside its in and out.
+  bool annotShowsNow(AnnotObject o) {
+    final d = document;
+    final media = currentMedia;
+    if (d == null || media == null) return false;
+    if (!o.isOn(media, d.primary)) return false;
+    if (mainClip == null) return false;
+    return o.visibleAt(playheadSourceUs);
+  }
+
+  /// The annotations showing at the playhead, back to front.
+  List<AnnotObject> get visibleAnnotations => [
+    for (final o in document?.annotations.objects ?? const <AnnotObject>[])
+      if (annotShowsNow(o)) o,
+  ];
 
   // The timeline view.
 
@@ -919,6 +1037,11 @@ class VideoEditorController extends ChangeNotifier {
       return;
     }
     if (selectedClips.isEmpty) return;
+    final slide = selectedSlide;
+    if (isStoryboard && slide != null) {
+      await removeSlide(slide);
+      return;
+    }
     final ids = advanced
         ? selectedClips.toList()
         : [focusClip ?? selectedClips.first];
@@ -953,7 +1076,7 @@ class VideoEditorController extends ChangeNotifier {
   Future<void> marker({bool remove = false}) async {
     final d = document;
     if (d == null) return;
-    final s = playheadSourceUs;
+    final s = cameraTimeUs;
     if (remove) {
       VideoMarker? near;
       for (final m in d.markers) {
@@ -1142,10 +1265,15 @@ class VideoEditorController extends ChangeNotifier {
           ),
         );
       case _AnnotTimeDrag(:final annot, :final part, :final inUs, :final outUs):
-        final map = document!.timeMap;
+        final map = document!.annotMap(annot);
         final s = map.toSource(math.max(0, t));
         final ds = (dt * _speedAt(layout.tAt(drag.startX))).round();
-        final dur = document!.primaryMedia?.durationUs ?? durationUs;
+        final media = document!.mediaOf(document!.mediaOfAnnot(annot) ?? '');
+        final dur = media != null && media.durationUs > 0
+            ? media.durationUs
+            : (map.clips.isEmpty
+                  ? durationUs
+                  : map.clips.map((c) => c.sourceOutUs).reduce(math.max));
         final command = switch (part) {
           SpanPart.start => AnnotTimeCommand(
             id: annot.id,
@@ -1163,7 +1291,7 @@ class VideoEditorController extends ChangeNotifier {
         };
         _sender(drag).send(command);
       case _AnnotKeyDrag(:final annot):
-        final s = document!.timeMap.toSource(math.max(0, t));
+        final s = document!.annotMap(annot).toSource(math.max(0, t));
         final from = drag.keyUs;
         final commands = <VideoCommand>[
           for (final MapEntry(:key, :value) in drag.keys0.entries)
@@ -1177,7 +1305,7 @@ class VideoEditorController extends ChangeNotifier {
         selectedAnnotKey = s;
         if (commands.isNotEmpty) _sender(drag).send(BatchCommand(commands));
       case _CameraKeyDrag(:final key):
-        final s = document!.timeMap.toSource(math.max(0, t));
+        final s = document!.cameraMap.toSource(math.max(0, t));
         if (s == drag.currentUs) return;
         drag.currentUs = s;
         selectedCameraKey = s;
@@ -1209,7 +1337,7 @@ class VideoEditorController extends ChangeNotifier {
   ]..sort((a, b) => a.tUs.compareTo(b.tUs));
 
   double _speedAt(int t) {
-    for (final c in document?.timeMap.clips ?? const <VideoClip>[]) {
+    for (final c in document?.primaryVideo?.clips ?? const <VideoClip>[]) {
       if (t >= c.startUs && t < c.endUs) return c.speed;
     }
     return 1;
@@ -1243,7 +1371,7 @@ class VideoEditorController extends ChangeNotifier {
   Future<void> setAnnotPoint({required bool isIn}) async {
     final id = annot?.selected;
     if (id == null) {
-      _say('Select an annotation to set its ${isIn ? 'in' : 'out'} point.');
+      setRangePoint(isIn: isIn);
       return;
     }
     final s = playheadSourceUs;
@@ -1257,7 +1385,10 @@ class VideoEditorController extends ChangeNotifier {
   /// Clears the selected annotation's in or out point.
   Future<void> clearAnnotPoint({required bool isIn}) async {
     final id = annot?.selected;
-    if (id == null) return;
+    if (id == null) {
+      clearRangePoint(isIn: isIn);
+      return;
+    }
     await send(
       isIn
           ? AnnotTimeCommand(id: id, inUs: const Change(null))
@@ -1365,9 +1496,15 @@ class VideoEditorController extends ChangeNotifier {
     );
   }
 
-  /// Seeks to where source time [s] first shows.
+  /// Seeks to where source time [s] of the selected annotation's media
+  /// (else the media on show) first shows.
   Future<void> seekSource(int s) async {
-    final t = document?.timeMap.firstTimeline(s);
+    final d = document;
+    if (d == null) return;
+    final sel = annot?.selected;
+    final o = sel == null ? null : d.annotation(sel);
+    final map = o != null ? d.annotMap(o) : d.timeMapOf(currentMedia);
+    final t = map.firstTimeline(s);
     if (t != null) await seek(t);
   }
 
@@ -1392,7 +1529,7 @@ class VideoEditorController extends ChangeNotifier {
   PixelRect? get cameraFrame {
     final d = document;
     if (d == null) return null;
-    return cameraDraft ?? d.cameraAt(playheadSourceUs);
+    return cameraDraft ?? d.cameraAt(cameraTimeUs);
   }
 
   /// Whether the camera tool edits a key (the document has keys) rather
@@ -1411,10 +1548,9 @@ class VideoEditorController extends ChangeNotifier {
 
   /// A pointer went down on the preview with the camera tool armed.
   void cameraDown(Offset viewPoint) {
-    final a = annot;
     final frame = cameraFrame;
-    if (a == null || frame == null) return;
-    final v = a.placement;
+    if (frame == null) return;
+    final v = framePlacement;
     final p = v.toImage(viewPoint);
     for (final MapEntry(:key, :value) in cameraHandles.entries) {
       if ((v.toView(value) - viewPoint).distance <= 7) {
@@ -1431,10 +1567,9 @@ class VideoEditorController extends ChangeNotifier {
   /// The pointer moved with the camera tool armed.
   void cameraMove(Offset viewPoint) {
     final drag = _camDrag;
-    final a = annot;
     final d = document;
-    if (drag == null || a == null || d == null) return;
-    final v = a.placement;
+    if (drag == null || d == null) return;
+    final v = framePlacement;
     final p = v.toImage(viewPoint);
     if (!drag.moved && (v.toView(drag.start) - viewPoint).distance < 3) return;
     drag.moved = true;
@@ -1508,7 +1643,7 @@ class VideoEditorController extends ChangeNotifier {
     }
     final r = roundRect(draft);
     if (editsCameraKey) {
-      final s = playheadSourceUs;
+      final s = cameraTimeUs;
       final at = document!.cameraKeyAt(s, slackUs: 20000);
       await send(CameraKeyCommand(tUs: at?.tUs ?? s, rect: r, ease: at?.ease));
       selectedCameraKey = at?.tUs ?? s;
@@ -1531,7 +1666,7 @@ class VideoEditorController extends ChangeNotifier {
   Future<void> addCameraKey() async {
     final d = document;
     if (d == null) return;
-    final s = playheadSourceUs;
+    final s = cameraTimeUs;
     selectedCameraKey = s;
     page = InspectorPage.camera;
     await send(CameraKeyCommand(tUs: s, rect: roundRect(d.cameraAt(s))));
@@ -1587,4 +1722,422 @@ class VideoEditorController extends ChangeNotifier {
 
   /// Shows [text] in the status line.
   void say(String text, {bool error = false}) => _say(text, error: error);
+
+  // Settings this window uses.
+
+  /// The voiceover pre-roll, ms (the setting).
+  int prerollMs = 2000;
+
+  /// How long a new image slide lasts, ms (the setting).
+  int slideImageMs = 5000;
+
+  Future<void> _loadSettings() async {
+    try {
+      final st = await core.getSettings();
+      prerollMs = st.voicePrerollMs;
+      slideImageMs = st.slideImageMs;
+      _changed();
+    } on Object {
+      // The defaults stand.
+    }
+  }
+
+  /// Sets the voiceover pre-roll (kept as the setting).
+  Future<void> setPreroll(int ms) async {
+    prerollMs = ms;
+    _changed();
+    try {
+      await core.setSettings(SettingsPatch(voicePrerollMs: ms));
+    } on Object catch (e) {
+      _failed(e);
+    }
+  }
+
+  /// ⇧⌥R: the next pre-roll choice (0, 1, 2, 3, 5 s).
+  Future<void> cyclePreroll() async {
+    const choices = [0, 1000, 2000, 3000, 5000];
+    final i = choices.indexOf(prerollMs);
+    final next = choices[(i + 1) % choices.length];
+    voicePanel = true;
+    _say('Voiceover pre-roll ${next ~/ 1000} s.');
+    await setPreroll(next);
+  }
+
+  // The voiceover range: I / O with nothing selected (timeline time).
+
+  /// The range's in point.
+  int? rangeInUs;
+
+  /// The range's out point.
+  int? rangeOutUs;
+
+  /// I / O with nothing selected: the range's in or out point at the
+  /// playhead.
+  void setRangePoint({required bool isIn}) {
+    final t = _playheadUs;
+    if (isIn) {
+      rangeInUs = t;
+      if (rangeOutUs != null && rangeOutUs! <= t) rangeOutUs = null;
+    } else {
+      rangeOutUs = t;
+      if (rangeInUs != null && rangeInUs! >= t) rangeInUs = null;
+    }
+    _say(
+      'Voiceover range ${_rangeText()}. ⌥R records into it; '
+      '⌥I / ⌥O clear it.',
+    );
+  }
+
+  /// ⌥I / ⌥O with nothing selected: clears a point of the range.
+  void clearRangePoint({required bool isIn}) {
+    if (isIn) {
+      rangeInUs = null;
+    } else {
+      rangeOutUs = null;
+    }
+    _changed();
+  }
+
+  String _rangeText() =>
+      '${rangeInUs == null ? 'from the playhead' : 'from ${formatTimecode(rangeInUs!)}'}'
+      '${rangeOutUs == null ? '' : ' to ${formatTimecode(rangeOutUs!)}'}';
+
+  /// What the voiceover will record, as shown.
+  String get rangeDescription => _rangeText();
+
+  // Voiceover.
+
+  /// The take in progress, if any.
+  VoiceState? voice;
+
+  /// Whether the voiceover panel is open.
+  bool voicePanel = false;
+
+  /// Whether a take is being recorded (or pre-rolled).
+  bool get recordingVoice => voice != null;
+
+  /// ⌥V: opens or closes the voiceover panel.
+  void toggleVoicePanel() {
+    if (recordingVoice) return;
+    voicePanel = !voicePanel;
+    _changed();
+  }
+
+  /// ⌥R: records a take from the range's in point (else the playhead),
+  /// with the pre-roll; ⌥R again (or Space) stops it.
+  Future<void> toggleVoice() => recordingVoice ? stopVoice() : startVoice();
+
+  /// Starts a take.
+  Future<void> startVoice() async {
+    final s = state;
+    if (s == null || closed || recordingVoice) return;
+    voicePanel = true;
+    if (_playing) await pause();
+    final at = rangeInUs ?? _playheadUs;
+    final out = rangeOutUs != null && rangeOutUs! > at ? rangeOutUs : null;
+    try {
+      voice = await _serial(
+        () => core.voiceStart(
+          s.session,
+          atUs: at,
+          outUs: out,
+          prerollMs: prerollMs,
+        ),
+      );
+      _say(
+        'Recording a voiceover${out == null ? '' : ' to ${formatTimecode(out)}'}. '
+        'Space or ⌥R stops, Esc cancels.',
+      );
+    } on CoreException catch (e) {
+      voice = null;
+      _say(switch (e.code) {
+        CoreErrorCode.permissionDenied =>
+          'ShowOff needs the Microphone permission to record a voiceover '
+              '(System Settings, Privacy & Security, Microphone).',
+        CoreErrorCode.noMicrophone => 'No microphone is connected.',
+        CoreErrorCode.busy => 'A voiceover or narration is already recording.',
+        _ => 'The voiceover could not start: ${e.message}',
+      }, error: true);
+    } on Object catch (e) {
+      voice = null;
+      _failed(e);
+    }
+    _changed();
+  }
+
+  /// Space or ⌥R while recording: ends the take and places it (one undo
+  /// step).
+  Future<void> stopVoice() async {
+    final s = state;
+    if (s == null || voice == null) return;
+    voice = null;
+    try {
+      _absorb(await _serial(() => core.voiceStop(s.session)));
+      _say('Voiceover placed. ⌘Z removes it.');
+    } on Object catch (e) {
+      _failed(e);
+    }
+    _changed();
+  }
+
+  /// Esc while recording: ends the take and places nothing.
+  Future<void> cancelVoice() async {
+    final s = state;
+    if (s == null || voice == null) return;
+    voice = null;
+    try {
+      _absorb(await _serial(() => core.voiceCancel(s.session)));
+      _say('Voiceover cancelled.');
+    } on Object catch (e) {
+      _failed(e);
+    }
+    _changed();
+  }
+
+  /// A `voice.state` event.
+  void voiceEvent(VoiceStateChanged e) {
+    final v = e.state;
+    final s = state;
+    if (s == null) return;
+    if (v == null) {
+      if (voice != null) {
+        // It stopped by itself (the out point): the take is placed.
+        voice = null;
+        _say('Voiceover placed. ⌘Z removes it.');
+        unawaited(_refresh());
+      }
+      return;
+    }
+    if (v.session != s.session) return;
+    if (v.state == VoicePhase.stopping) return;
+    voice = v;
+    _playheadUs = v.playheadUs;
+    _followPlayhead();
+    _place();
+    _changed();
+  }
+
+  /// The take on the voice lane: from its start to the playhead.
+  (int, int)? get takeSpan {
+    final v = voice;
+    if (v == null || v.state != VoicePhase.recording) return null;
+    return (v.atUs, math.max(v.atUs, v.playheadUs));
+  }
+
+  // Storyboards: slides.
+
+  /// The selected slide (a clip of the main video track), if any.
+  VideoClip? get selectedSlide {
+    final d = document;
+    final id = focusClip;
+    if (d == null || id == null) return null;
+    final slides = d.primaryVideo?.clips ?? const <VideoClip>[];
+    return slides.where((c) => c.id == id).firstOrNull;
+  }
+
+  /// The slides in order.
+  List<VideoClip> get slides =>
+      [...?document?.primaryVideo?.clips]
+        ..sort((a, b) => a.startUs.compareTo(b.startUs));
+
+  /// Selects slide [clip] and puts the playhead on it.
+  Future<void> selectSlide(VideoClip clip) async {
+    _selectClip(clip.id, linked: true);
+    page = InspectorPage.slide;
+    _changed();
+    await seek(clip.startUs);
+  }
+
+  /// The slide the slide keys act on: the selected one, or the one under
+  /// the playhead.
+  VideoClip? get slideTarget => selectedSlide ?? mainClip;
+
+  /// ⌥← / ⌥→: moves the slide by [delta] places.
+  Future<void> moveSlide(int delta) async {
+    final c = slideTarget;
+    if (c == null) {
+      _say('Select a slide to move it.');
+      return;
+    }
+    final i = slides.indexWhere((s) => s.id == c.id);
+    final to = i + delta;
+    if (i < 0 || to < 0 || to >= slides.length) return;
+    await reorderSlide(c, to);
+  }
+
+  /// Moves slide [clip] to place [index].
+  Future<void> reorderSlide(VideoClip clip, int index) async {
+    final reply = await send(ReorderSlideCommand(clip: clip.id, index: index));
+    if (reply == null) return;
+    _selectClip(clip.id, linked: true);
+    page = InspectorPage.slide;
+    final moved = document?.clip(clip.id);
+    if (moved != null) await seek(moved.startUs);
+    _changed();
+  }
+
+  /// Sets slide [clip]'s length (a picture or a hold).
+  Future<void> setSlideDuration(VideoClip clip, int durationUs) async {
+    if (durationUs < 100000) {
+      _say('A slide lasts at least 0.1 s.', error: true);
+      return;
+    }
+    await send(SlideDurationCommand(clip: clip.id, durationUs: durationUs));
+  }
+
+  /// Sets slide [clip]'s speaker notes.
+  Future<void> setNotes(VideoClip clip, String notes) async {
+    final text = notes.trim().isEmpty ? null : notes;
+    if (text == clip.notes) return;
+    await send(ClipNotesCommand(clip: clip.id, notes: text));
+  }
+
+  /// F: fits or fills the slide.
+  Future<void> toggleFill([VideoClip? clip]) async {
+    final c = clip ?? slideTarget;
+    if (c == null) {
+      _say('Select a slide to fill the frame with it.');
+      return;
+    }
+    await send(ClipFillCommand(clip: c.id, fill: !c.fill));
+    _say(
+      document?.clip(c.id)?.fill ?? false
+          ? 'The slide fills the frame (cropped).'
+          : 'The slide fits inside the frame.',
+    );
+  }
+
+  /// ⌫ on a slide: removes it (later slides close up).
+  Future<void> removeSlide(VideoClip clip) async {
+    selectedClips = {};
+    focusClip = null;
+    await send(RemoveSlideCommand(clip.id));
+  }
+
+  /// Sets the colour behind fitted slides.
+  Future<void> setBackground(AnnotColor color) =>
+      send(BackgroundCommand(color));
+
+  /// Adds the library items [ids] as slides after the selected slide (at
+  /// the end without one; at the end of a recording).
+  Future<void> addFromLibrary(List<String> ids) async {
+    final s = state;
+    if (s == null || closed || ids.isEmpty) return;
+    final sel = selectedSlide;
+    final at = isStoryboard && sel != null
+        ? slides.indexWhere((c) => c.id == sel.id) + 1
+        : null;
+    try {
+      _absorb(
+        await _serial(() => core.videoAddMedia(s.session, ids, atIndex: at)),
+      );
+      _say(
+        '${ids.length == 1 ? 'One item' : '${ids.length} items'} added. '
+        '⌘Z takes ${ids.length == 1 ? 'it' : 'them'} out.',
+      );
+    } on Object catch (e) {
+      _failed(e);
+    }
+    _changed();
+  }
+
+  // Imports.
+
+  /// Whether files are being dragged over the window.
+  bool dropHover = false;
+
+  /// Files dragged over the window, or not.
+  void setDropHover(bool over) {
+    if (dropHover == over) return;
+    dropHover = over;
+    _changed();
+  }
+
+  /// Imports [paths] into the library and adds them to this timeline.
+  Future<void> importFiles(List<String> paths) async {
+    dropHover = false;
+    final s = state;
+    if (s == null || closed || paths.isEmpty) {
+      _changed();
+      return;
+    }
+    _say(
+      'Importing ${paths.length == 1 ? 'one file' : '${paths.length} files'}…',
+    );
+    _importing = true;
+    try {
+      final ImportResult r;
+      try {
+        r = await core.libraryImport(paths, openIn: s.session);
+      } finally {
+        _importing = false;
+      }
+      final failed = r.failed;
+      if (failed.isEmpty) {
+        _say(
+          '${r.items.length == 1 ? 'One file' : '${r.items.length} files'} '
+          'imported and added. ⌘Z takes them out.',
+        );
+      } else {
+        final names = failed.map((f) => f.path.split('/').last).join(', ');
+        _say(
+          '${r.items.length} imported; ${failed.length} could not be: '
+          '$names (${failed.first.message}).',
+          error: true,
+        );
+      }
+      await _refresh();
+    } on Object catch (e) {
+      _failed(e);
+    }
+  }
+
+  bool _importing = false;
+
+  /// An `library.import_progress` event (shown while this window imports).
+  void importProgress(ImportProgress e) {
+    if (!_importing || e.total <= 0 || e.done >= e.total) return;
+    _say(
+      'Importing ${e.path.split('/').last} '
+      '(${e.done + 1} of ${e.total}, ${(e.fraction * 100).round()} %)…',
+    );
+  }
+
+  /// ⌘I: the open panel; the picked files are imported into this timeline.
+  Future<void> pickImport() async {
+    final s = state;
+    if (s == null || closed) return;
+    try {
+      await core.uiRequest(UiAction.importPick, args: {'open_in': s.session});
+    } on Object catch (e) {
+      _say('The open panel could not open: $e', error: true);
+    }
+  }
+
+  // Narration.
+
+  /// ⇧⌘R: opens the presenter for this storyboard.
+  Future<void> narrate() async {
+    if (!ready) return;
+    if (!isStoryboard) {
+      _say(
+        'Narrate works on a storyboard. Select captures in the library and '
+        'press ⇧⌘N; here, ⌥R records a voiceover.',
+      );
+      return;
+    }
+    if (slides.isEmpty) {
+      _say('Add a slide first (⇧⌘L from the library, ⌘I from disk).');
+      return;
+    }
+    if (_playing) await pause();
+    try {
+      await core.uiRequest(UiAction.narrateOpen, args: {'id': id});
+      _say(
+        'Narrating. The timeline is replaced when the pass ends; ⌘Z brings this back.',
+      );
+    } on Object catch (e) {
+      _say('The presenter could not open: $e', error: true);
+    }
+  }
 }

@@ -72,6 +72,7 @@ void main() {
       'Camera',
       'System audio',
       'Microphone',
+      'Voice',
     ]);
     final video = l.row(RowKind.video)!;
     final y = TimelineLayout.ruler + video.top + video.height / 2;
@@ -116,7 +117,8 @@ void main() {
       scrollUs: 0,
       advanced: true,
     );
-    expect(adv.rows.where((r) => r.kind == RowKind.audio).length, 2);
+    expect(adv.rows.where((r) => r.kind == RowKind.audio).length, 3);
+    expect(adv.voiceRow!.track, isNull);
   });
 
   test('timecodes', () {

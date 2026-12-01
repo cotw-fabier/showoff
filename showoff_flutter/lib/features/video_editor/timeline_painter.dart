@@ -46,7 +46,19 @@ class TimelinePainter extends CustomPainter {
     this.ghost,
     this.cutAt,
     this.filmstrip = false,
+    this.rangeInUs,
+    this.rangeOutUs,
+    this.take,
   });
+
+  /// The voiceover range's in point (`I` with nothing selected).
+  final int? rangeInUs;
+
+  /// The voiceover range's out point.
+  final int? rangeOutUs;
+
+  /// A take being recorded: from its start to the playhead.
+  final (int, int)? take;
 
   /// Whether filmstrip frames sit under the video clips (drawn by widgets
   /// below this painter, which then leaves the background clear).
@@ -94,7 +106,10 @@ class TimelinePainter extends CustomPainter {
     _clips(canvas);
     _annotations(canvas);
     _camera(canvas);
+    _range(canvas, size);
+    _take(canvas);
     _ruler(canvas, size);
+    _rangeFlags(canvas);
     if (ghost != null) {
       canvas.drawRRect(
         RRect.fromRectAndRadius(ghost!, const Radius.circular(4)),
@@ -119,6 +134,60 @@ class TimelinePainter extends CustomPainter {
     _headers(canvas, size);
   }
 
+  static const _rangeColor = Color(0xFF4FA3E0);
+  static const _takeColor = Color(0xFFE5484D);
+
+  void _range(Canvas canvas, Size size) {
+    if (rangeInUs == null && rangeOutUs == null) return;
+    final l = layout;
+    final a = l.x(rangeInUs ?? 0);
+    final b = l.x(rangeOutUs ?? l.doc.durationUs);
+    canvas.drawRect(
+      Rect.fromLTRB(a, TimelineLayout.ruler, b, size.height),
+      Paint()..color = _rangeColor.withValues(alpha: 0.10),
+    );
+  }
+
+  void _rangeFlags(Canvas canvas) {
+    final l = layout;
+    final paint = Paint()..color = _rangeColor;
+    for (final (t, isIn) in [(rangeInUs, true), (rangeOutUs, false)]) {
+      if (t == null) continue;
+      final x = l.x(t);
+      canvas.drawRect(
+        Rect.fromLTWH(isIn ? x : x - 2, 0, 2, TimelineLayout.ruler),
+        paint,
+      );
+      _label(
+        canvas,
+        isIn ? 'I' : 'O',
+        Offset(isIn ? x + 3 : x - 10, TimelineLayout.ruler - 13),
+        _rangeColor,
+      );
+    }
+  }
+
+  void _take(Canvas canvas) {
+    final t = take;
+    final row = layout.voiceRow;
+    if (t == null || row == null) return;
+    final r = Rect.fromLTRB(
+      layout.x(t.$1),
+      TimelineLayout.ruler + row.top + 2,
+      layout.x(math.max(t.$1, t.$2)),
+      TimelineLayout.ruler + row.bottom - 2,
+    );
+    final rr = RRect.fromRectAndRadius(r, const Radius.circular(4));
+    canvas
+      ..drawRRect(rr, Paint()..color = _takeColor.withValues(alpha: 0.35))
+      ..drawRRect(
+        rr,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..color = _takeColor,
+      );
+  }
+
   void _rows(Canvas canvas, Size size) {
     final line = Paint()..color = colors.border;
     for (final r in layout.rows) {
@@ -139,7 +208,20 @@ class TimelinePainter extends CustomPainter {
     final l = layout;
     for (final row in l.rows) {
       final track = row.track;
-      if (track == null) continue;
+      if (track == null) {
+        if (row.isVoice && take == null) {
+          _label(
+            canvas,
+            '⌥R records a voiceover here',
+            Offset(
+              TimelineLayout.header + 8,
+              TimelineLayout.ruler + row.top + row.height / 2 - 7,
+            ),
+            colors.secondary,
+          );
+        }
+        continue;
+      }
       final base = row.kind == RowKind.video ? _videoColor : _audioColor;
       for (final c in track.clips) {
         final r = l.clipRect(row, c);
@@ -177,7 +259,11 @@ class TimelinePainter extends CustomPainter {
               h,
             );
         }
+        final slide = l.doc.isStoryboard && row.kind == RowKind.video;
         final badges = [
+          if (slide) l.doc.mediaLabel(c.media),
+          if (c.hold) 'hold',
+          if (c.fill) 'fill',
           if (c.speed != 1) '${_num(c.speed)}×',
           if (c.gainDb != 0) '${c.gainDb > 0 ? '+' : ''}${_num(c.gainDb)} dB',
           if (l.advanced && c.link != null) '∞${c.link}',
@@ -246,7 +332,7 @@ class TimelinePainter extends CustomPainter {
         maxWidth: r.width - 8,
       );
       for (final k in annotKeyTimes(s.annot)) {
-        for (final kt in l.timeMap.toTimeline(k)) {
+        for (final kt in l.annotMap(s.annot).toTimeline(k)) {
           if (kt < s.startUs || kt > s.endUs) continue;
           _diamond(
             canvas,

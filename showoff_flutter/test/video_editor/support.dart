@@ -178,3 +178,61 @@ Future<void> pumpVideoWindow(
     textures: FakeTextures(7),
   );
 }
+
+/// Opens a video editor on a fake storyboard of [stills] stills followed
+/// by [videos] recordings (made with `storyboard.create`).
+Future<Rig> openStoryboard(
+  WidgetTester tester, {
+  FakeCore? core,
+  int stills = 3,
+  int videos = 0,
+}) async {
+  final fake = core ?? FakeCore();
+  final ids = [
+    for (var i = 0; i < stills; i++) fake.addItem(title: 'Still ${i + 1}').id,
+    for (var i = 0; i < videos; i++)
+      fake
+          .addItem(
+            title: 'Clip ${i + 1}',
+            kind: CaptureKind.video,
+            durationMs: 4000,
+          )
+          .id,
+  ];
+  final board = (await tester.runAsync(() => fake.storyboardCreate(ids)))!;
+  late final Rig rig;
+  await pumpWindow(
+    tester,
+    fake,
+    VideoEditorScreen(
+      id: board.id,
+      onClose: () => rig.closed++,
+      onExport: (_) async => rig.exports++,
+    ),
+    size: const Size(1280, 900),
+    textures: FakeTextures(7),
+  );
+  rig = Rig(tester, fake, board);
+  await rig.settle();
+  return rig;
+}
+
+/// Extra keys for storyboard tests.
+extension StoryboardKeys on Rig {
+  /// Presses ⌥ and [key] (logical and physical).
+  Future<void> alt(
+    LogicalKeyboardKey key, {
+    PhysicalKeyboardKey? physical,
+    bool shift = false,
+  }) async {
+    if (shift) await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+    await tester.sendKeyEvent(key, physicalKey: physical);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+    if (shift) await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await settle();
+  }
+
+  /// The slides in order.
+  List<VideoClip> get slides => c.slides;
+}

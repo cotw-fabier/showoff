@@ -64,6 +64,10 @@ class VideoAnnotController extends EditorController {
   void placementChanged() => notifyListeners();
 }
 
+/// Where a newly drawn annotation sits: its media (null for the primary)
+/// and its in and out points in that media's source time.
+typedef NewAnnotTiming = ({String? media, int? inUs, int? outUs});
+
 /// A `CoreApi` for [VideoAnnotController]: the still editor's ops, carried
 /// over the video session. Everything else is the window's business and
 /// refused.
@@ -78,8 +82,8 @@ class AnnotCoreBridge implements CoreApi {
     this.newTiming,
   });
 
-  /// The in and out points (source time) a newly drawn object gets.
-  final (int?, int?) Function()? newTiming;
+  /// The media and in and out points a newly drawn object gets.
+  final NewAnnotTiming Function()? newTiming;
 
   /// The real core.
   final CoreApi core;
@@ -158,13 +162,13 @@ class AnnotCoreBridge implements CoreApi {
 
   @override
   Future<EditState> editApply(int _, EditCommand command, {int? gesture}) {
-    final (inUs, outUs) = command is AddCommand && newTiming != null
+    final t = command is AddCommand && newTiming != null
         ? newTiming!()
-        : (null, null);
+        : (media: null, inUs: null, outUs: null);
     return _video(
       core.videoApply(
         session(),
-        AnnotCommand(command, inUs: inUs, outUs: outUs),
+        AnnotCommand(command, media: t.media, inUs: t.inUs, outUs: t.outUs),
         gesture: gesture,
       ),
     );

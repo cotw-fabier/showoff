@@ -117,20 +117,28 @@ int? clipTimelineAt(VideoClip c, int s) {
   return c.startUs + ((s - c.sourceInUs) / c.speed).round();
 }
 
-/// Maps between timeline and source time through the primary recording's
-/// clips on the primary video track.
+/// Maps between timeline and source time through one media's clips on the
+/// main video track (the primary recording's, or a slide's). An identity
+/// map stands for timeline time itself (a storyboard's camera keys and
+/// markers).
 @immutable
 class TimeMap {
   /// Creates the map over [clips] (sorted by start).
-  const TimeMap(this.clips);
+  const TimeMap(this.clips) : identity = false;
 
-  /// The primary video clips, by start.
+  /// The map of timeline time to itself.
+  const TimeMap.identity() : clips = const [], identity = true;
+
+  /// The media's clips, by start.
   final List<VideoClip> clips;
+
+  /// Whether this maps timeline time to itself.
+  final bool identity;
 
   /// The source time shown at timeline time [t]: the clip under [t], or the
   /// nearest edge in a gap.
   int toSource(int t) {
-    if (clips.isEmpty) return t;
+    if (identity || clips.isEmpty) return t;
     VideoClip? before;
     for (final c in clips) {
       if (t >= c.startUs && t < c.endUs) return clipSourceAt(c, t);
@@ -142,12 +150,14 @@ class TimeMap {
     return clips.last.sourceOutUs;
   }
 
-  /// Whether timeline time [t] shows the primary recording.
-  bool covers(int t) => clips.any((c) => t >= c.startUs && t < c.endUs);
+  /// Whether timeline time [t] shows the media.
+  bool covers(int t) =>
+      identity || clips.any((c) => t >= c.startUs && t < c.endUs);
 
   /// Every timeline time at which source time [s] shows (none when cut
   /// away, several when repeated).
-  List<int> toTimeline(int s) => [for (final c in clips) ?clipTimelineAt(c, s)];
+  List<int> toTimeline(int s) =>
+      identity ? [s] : [for (final c in clips) ?clipTimelineAt(c, s)];
 
   /// The first timeline time showing [s], or the nearest one that shows
   /// something close after it.
@@ -161,8 +171,9 @@ class TimeMap {
   }
 
   /// The timeline spans that show source time [sIn] to [sOut] (null for the
-  /// start or the end of the recording).
+  /// start or the end of the media).
   List<(int, int)> spans(int? sIn, int? sOut) {
+    if (identity) return [(sIn ?? 0, sOut ?? 1 << 50)];
     final out = <(int, int)>[];
     for (final c in clips) {
       final a = math.max(sIn ?? c.sourceInUs, c.sourceInUs);
@@ -179,8 +190,10 @@ class TimeMap {
 
 /// The editor's lookups on the document.
 extension VideoDocumentLookups on VideoDocument {
-  /// The primary video's width and height.
+  /// The frame's width and height: the primary video's, or a storyboard's
+  /// output. Camera rectangles are in its pixels.
   (int, int) get sourceSize {
+    if (isStoryboard || primary == null) return (outputWidthPx, outputHeightPx);
     final m = primaryMedia;
     return (
       m?.widthPx ?? annotations.base.widthPx,
@@ -188,26 +201,97 @@ extension VideoDocumentLookups on VideoDocument {
     );
   }
 
-  /// The primary video's frame, source pixels.
+  /// The frame, in its own pixels (the primary video's, or the output).
   PixelRect get sourceRect {
     final (w, h) = sourceSize;
     return PixelRect(0, 0, w.toDouble(), h.toDouble());
   }
 
-  /// The track holding the primary recording's picture.
+  /// Where media [id]'s picture lands in the frame: the primary fills it;
+  /// any other picture is fitted inside it, centred (with [fill], cropped
+  /// to fill it).
+  PixelRect mediaRect(String id, {bool fill = false}) {
+    final frame = sourceRect;
+    final m = mediaOf(id);
+    if (id == primary || m == null) return frame;
+    final w = (m.widthPx ?? frame.w.round()).toDouble();
+    final h = (m.heightPx ?? frame.h.round()).toDouble();
+    if (w <= 0 || h <= 0) return frame;
+    final sx = frame.w / w, sy = frame.h / h;
+    final s = fill ? math.max(sx, sy) : math.min(sx, sy);
+    return PixelRect(
+      frame.x + (frame.w - w * s) / 2,
+      frame.y + (frame.h - h * s) / 2,
+      w * s,
+      h * s,
+    );
+  }
+
+  /// Media [id]'s picture size, pixels (annotations on it use these).
+  PixelRect mediaPixels(String id) {
+    final m = mediaOf(id);
+    if (id == primary || m == null) return sourceRect;
+    return PixelRect(
+      0,
+      0,
+      (m.widthPx ?? outputWidthPx).toDouble(),
+      (m.heightPx ?? outputHeightPx).toDouble(),
+    );
+  }
+
+  /// The track holding the primary recording's picture (a storyboard's
+  /// slides).
   VideoTrack? get primaryVideo =>
       videoTracks
           .where((t) => t.clips.any((c) => c.media == primary))
           .firstOrNull ??
       videoTracks.firstOrNull;
 
-  /// Timeline to source time and back.
-  TimeMap get timeMap => TimeMap(
+  /// Timeline to source time and back for media [id], through its clips on
+  /// the main video track.
+  TimeMap timeMapOf(String? id) => TimeMap(
     [
       for (final c in primaryVideo?.clips ?? const <VideoClip>[])
-        if (c.media == primary) c,
+        if (c.media == id) c,
     ]..sort((a, b) => a.startUs.compareTo(b.startUs)),
   );
+
+  /// Timeline to the primary's source time and back.
+  TimeMap get timeMap => timeMapOf(primary);
+
+  /// The time camera keys and markers are in: the primary's source time,
+  /// or timeline time in a storyboard.
+  TimeMap get cameraMap =>
+      isStoryboard || primary == null ? const TimeMap.identity() : timeMap;
+
+  /// The media annotation [o] sits on.
+  String? mediaOfAnnot(AnnotObject o) => o.media ?? primary;
+
+  /// Timeline to [o]'s media's source time and back.
+  TimeMap annotMap(AnnotObject o) => timeMapOf(mediaOfAnnot(o));
+
+  /// The clip of the main video track under timeline time [t] (the one
+  /// ending there when [t] is the end).
+  VideoClip? mainClipAt(int t) {
+    final clips = primaryVideo?.clips ?? const <VideoClip>[];
+    for (final c in clips) {
+      if (t >= c.startUs && t < c.endUs) return c;
+    }
+    for (final c in clips) {
+      if (t == c.endUs && t >= durationUs) return c;
+    }
+    return null;
+  }
+
+  /// The name of media [id] as shown.
+  String mediaLabel(String id) {
+    final m = mediaOf(id);
+    if (m == null) return id;
+    final name = m.originalName ?? mediaOf(m.root)?.originalName;
+    if (name != null && name.isNotEmpty) return name;
+    final path = m.path.split('/').last;
+    return path.isEmpty ? id : path;
+  }
 
   /// The clips linked with [id], itself included.
   List<VideoClip> linkedWith(int id) {
@@ -253,7 +337,7 @@ extension VideoDocumentLookups on VideoDocument {
   /// The timeline times of every clip edge and marker, for jumping between
   /// edits.
   List<int> get editPoints {
-    final map = timeMap;
+    final map = cameraMap;
     final s = <int>{0};
     for (final c in clips) {
       s
