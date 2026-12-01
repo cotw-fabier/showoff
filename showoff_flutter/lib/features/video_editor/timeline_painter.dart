@@ -49,7 +49,20 @@ class TimelinePainter extends CustomPainter {
     this.rangeInUs,
     this.rangeOutUs,
     this.take,
+    this.clipLabel,
+    this.angleColor,
+    this.activeCutUs,
   });
+
+  /// The name a program clip shows (a show's scene label), or null.
+  final String? Function(VideoClip clip)? clipLabel;
+
+  /// The colour of a program clip's angle (a show), or null for the
+  /// default.
+  final Color? Function(VideoClip clip)? angleColor;
+
+  /// The cut being rolled or nearest a roll key, drawn lit.
+  final int? activeCutUs;
 
   /// The voiceover range's in point (`I` with nothing selected).
   final int? rangeInUs;
@@ -104,6 +117,7 @@ class TimelinePainter extends CustomPainter {
       );
     _rows(canvas, size);
     _clips(canvas);
+    _cuts(canvas);
     _annotations(canvas);
     _camera(canvas);
     _range(canvas, size);
@@ -222,10 +236,13 @@ class TimelinePainter extends CustomPainter {
         }
         continue;
       }
-      final base = row.kind == RowKind.video ? _videoColor : _audioColor;
+      final program = row == l.programRow;
       for (final c in track.clips) {
         final r = l.clipRect(row, c);
         if (r.right < TimelineLayout.header || r.left > l.width) continue;
+        final base = row.kind == RowKind.video
+            ? (program ? angleColor?.call(c) : null) ?? _videoColor
+            : _audioColor;
         final selected = selection.clips.contains(c.id);
         final rr = RRect.fromRectAndRadius(r, const Radius.circular(4));
         canvas.drawRRect(
@@ -260,8 +277,10 @@ class TimelinePainter extends CustomPainter {
             );
         }
         final slide = l.doc.isStoryboard && row.kind == RowKind.video;
+        final scene = program ? clipLabel?.call(c) : null;
         final badges = [
-          if (slide) l.doc.mediaLabel(c.media),
+          ?scene,
+          if (slide && scene == null) l.doc.mediaLabel(c.media),
           if (c.hold) 'hold',
           if (c.fill) 'fill',
           if (c.speed != 1) '${_num(c.speed)}×',
@@ -279,6 +298,40 @@ class TimelinePainter extends CustomPainter {
           );
         }
       }
+    }
+  }
+
+  /// A show's cut lines on the program track, each with a grip.
+  void _cuts(Canvas canvas) {
+    final l = layout;
+    final row = l.programRow;
+    if (row == null || l.programCuts.isEmpty) return;
+    final top = TimelineLayout.ruler + row.top + 1;
+    final bottom = TimelineLayout.ruler + row.bottom - 1;
+    for (final cut in l.programCuts) {
+      final x = l.x(cut.atUs);
+      if (x < TimelineLayout.header || x > l.width) continue;
+      final lit = activeCutUs == cut.atUs;
+      final color = lit ? colors.accent : colors.text;
+      canvas
+        ..drawLine(
+          Offset(x, top),
+          Offset(x, bottom),
+          Paint()
+            ..color = color
+            ..strokeWidth = lit ? 2.5 : 1.5,
+        )
+        ..drawRRect(
+          RRect.fromRectAndRadius(
+            Rect.fromCenter(
+              center: Offset(x, (top + bottom) / 2),
+              width: 6,
+              height: 14,
+            ),
+            const Radius.circular(2),
+          ),
+          Paint()..color = color,
+        );
     }
   }
 

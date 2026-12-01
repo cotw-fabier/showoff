@@ -10,6 +10,8 @@ import '../features/library/library_view.dart';
 import '../features/narrate/notes_panel.dart';
 import '../features/narrate/presenter_screen.dart';
 import '../features/settings/settings_view.dart';
+import '../features/show/planner/planner_screen.dart';
+import '../features/show/stage/stage_screen.dart';
 import '../features/video_editor/video_editor_screen.dart';
 import '../ui/window_frame.dart';
 import 'platform_bridge.dart';
@@ -17,10 +19,11 @@ import 'window/windows.dart';
 
 /// Opens the Flutter windows other front-ends ask for with `ui.request`
 /// (`library.open`, `settings.open`, `editor.open`, `export.queue`,
-/// `narrate.open`). One window per destination: asking again brings the
+/// `narrate.open`, `show.open`, `show.stage`). One window per destination: asking again brings the
 /// existing one forward. `editor.open` opens a still in the still editor and
-/// a recording or a storyboard in the video editor. `import.pick` is the
-/// runner's (it shows the open panel).
+/// a recording, a storyboard or a recorded show in the video editor (a show
+/// never recorded opens its planner). `import.pick` is the runner's (it
+/// shows the open panel).
 class UiRouter {
   /// Creates the router. Call [start] to begin listening.
   UiRouter({
@@ -79,6 +82,15 @@ class UiRouter {
         final id = request.args['id'];
         if (id is! String || id.isEmpty) return;
         unawaited(_openPresenter(id));
+      case UiAction.showOpen:
+        final id = request.args['id'];
+        if (id is! String || id.isEmpty) return;
+        openPlanner(id);
+      case UiAction.showStage:
+        // The stage of a running show is ours already; bring it forward.
+        for (final MapEntry(:key, :value) in _open.entries) {
+          if (key.startsWith('stage:') && !value.isDestroyed) value.show();
+        }
       case UiAction.exportQueue:
         _present(
           'export.queue',
@@ -98,6 +110,10 @@ class UiRouter {
       item = await core.libraryGet(id);
     } on CoreException {
       // The editor says what is wrong with the capture.
+    }
+    if (item != null && item.kind == CaptureKind.show && !item.isRecordedShow) {
+      openPlanner(id);
+      return;
     }
     if (item != null && item.kind.isTimeline) {
       _present(
@@ -127,6 +143,68 @@ class UiRouter {
       constraints: const BoxConstraints(minWidth: 720, minHeight: 420),
       child: (close) => EditorScreen(id: id, onClose: close),
     );
+  }
+
+  /// Opens (or brings forward) the planner of the show [id].
+  void openPlanner(String id) {
+    _present(
+      'show:$id',
+      title: 'ShowOff Show Plan',
+      size: const Size(980, 640),
+      constraints: const BoxConstraints(minWidth: 820, minHeight: 440),
+      child: (close) => ShowPlannerScreen(
+        id: id,
+        onClose: close,
+        onGoLive: (id) => unawaited(openStage(id)),
+      ),
+    );
+  }
+
+  /// Opens the stage for the show [id] and makes it the stage (Swift orders
+  /// it in and out from then on; decision 8). When the show is stopped
+  /// here the result opens in the editor; stopped elsewhere, Swift asks
+  /// for the editor itself.
+  Future<void> openStage(String id) async {
+    final key = 'stage:$id';
+    final existing = _open[key];
+    if (existing != null && !existing.isDestroyed) {
+      existing.show();
+      return;
+    }
+    int? display;
+    try {
+      final plan = (await core.showGet(id)).plan;
+      display =
+          plan.stageDisplay ?? (await core.getSettings()).showStageDisplay;
+    } on CoreException {
+      // The display of the window in front.
+    }
+    late final WindowHandle window;
+    window = _present(
+      key,
+      title: 'ShowOff Stage',
+      size: const Size(1280, 800),
+      constraints: const BoxConstraints(minWidth: 480, minHeight: 300),
+      child: (close) => StageScreen(
+        id: id,
+        onClose: (end, result) {
+          final handle = window.nativeHandle;
+          if (handle != 0) unawaited(bridge.unregisterStage(handle));
+          close();
+          if (end == StageEnd.recorded) {
+            unawaited(
+              core
+                  .uiRequest(UiAction.editorOpen, args: {'id': id})
+                  .catchError((_) {}),
+            );
+          }
+        },
+      ),
+    );
+    final handle = window.nativeHandle;
+    if (handle != 0) {
+      unawaited(bridge.registerStage(handle, display: display));
+    }
   }
 
   /// Whether the window [key] is open.

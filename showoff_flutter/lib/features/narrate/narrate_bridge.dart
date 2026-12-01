@@ -49,13 +49,24 @@ class PresenterAnnotController extends EditorController {
 /// presenter can read, so the bridge mirrors it: every command the core
 /// accepts is applied here too (adds take the id the core gave). Undo is
 /// not offered during a pass; everything else is refused.
+///
+/// A show's stage uses it too, with [annot] and [hitTest] sending
+/// `show.annot` and `show.hit_test` instead.
 class NarrateCoreBridge implements CoreApi {
   /// Creates the bridge.
   NarrateCoreBridge({
     required this.core,
     required this.session,
     required this.received,
+    this.annot,
+    this.hitTest,
   });
+
+  /// Sends a drawing command elsewhere (a show); replies the ids touched.
+  final Future<List<int>> Function(EditCommand command, int? gesture)? annot;
+
+  /// Hit tests elsewhere (a show).
+  final Future<List<int>> Function(PixelPoint point, double tolerance)? hitTest;
 
   /// The real core.
   final CoreApi core;
@@ -157,6 +168,12 @@ class NarrateCoreBridge implements CoreApi {
     EditCommand command, {
     int? gesture,
   }) async {
+    final send = annot;
+    if (send != null) {
+      final touched = (await send(command, gesture)).firstOrNull;
+      _mirror(command, touched);
+      return stateNow(touched: touched);
+    }
     final reply = await core.narrateAnnot(session(), command, gesture: gesture);
     final touched = reply.touched.firstOrNull;
     _mirror(command, touched);
@@ -181,7 +198,9 @@ class NarrateCoreBridge implements CoreApi {
     int _,
     PixelPoint point, {
     double tolerance = 4,
-  }) => core.narrateHitTest(session(), point, tolerance: tolerance);
+  }) =>
+      hitTest?.call(point, tolerance) ??
+      core.narrateHitTest(session(), point, tolerance: tolerance);
 
   @override
   Future<CaptureItem> editClose(int _) => libraryGet('narration');

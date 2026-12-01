@@ -144,6 +144,7 @@ class _LibraryViewState extends ConsumerState<LibraryView> {
 
   Future<void> _export(CaptureItem item) async {
     if (!item.kind.isTimeline) return;
+    if (item.kind == CaptureKind.show && !item.isRecordedShow) return;
     final job = await showExportPanel(context, itemId: item.id);
     if (job != null) _controller.exportQueued(job);
   }
@@ -189,9 +190,17 @@ class _LibraryViewState extends ConsumerState<LibraryView> {
         entry('Edit', '⌘E', () => _controller.openInEditor(item)),
         if (storyboard)
           entry('Narrate', '⇧⌘R', () => _controller.narrate(item)),
+        if (item.kind == CaptureKind.show)
+          entry('Edit Plan', '⇧⌘R', () => _controller.editPlan(item)),
+        if (item.kind == CaptureKind.still || video)
+          entry(
+            slides.length > 1 ? 'New Show of ${slides.length}' : 'New Show',
+            '⌥⌘N',
+            () => unawaited(_controller.newShow()),
+          ),
         if (video)
           entry('Open in Default Player', '⌘O', () => _openInPlayer(item)),
-        if (video || storyboard)
+        if (video || storyboard || item.isRecordedShow)
           entry('Export…', '⇧⌘E', () => unawaited(_export(item))),
         if (slides.isNotEmpty)
           entry(
@@ -221,6 +230,10 @@ class _LibraryViewState extends ConsumerState<LibraryView> {
       on(LogicalKeyboardKey.keyN, meta: true): _controller.newCapture,
       on(LogicalKeyboardKey.keyN, meta: true, shift: true): () =>
           unawaited(_controller.newStoryboard()),
+      on(LogicalKeyboardKey.keyN, meta: true, alt: true): () =>
+          unawaited(_controller.newShow()),
+      on(LogicalKeyboardKey.digit5, meta: true): () =>
+          _setKind(CaptureKind.show),
       on(LogicalKeyboardKey.keyI, meta: true): _controller.pickImport,
       on(LogicalKeyboardKey.keyA, meta: true): _controller.markAll,
       on(LogicalKeyboardKey.keyR, meta: true, shift: true): () =>
@@ -556,6 +569,7 @@ class _Toolbar extends StatelessWidget {
                   (CaptureKind.still, 'Stills', roomy ? '⌘2' : null),
                   (CaptureKind.video, 'Videos', roomy ? '⌘3' : null),
                   (CaptureKind.storyboard, 'Storyboards', roomy ? '⌘4' : null),
+                  (CaptureKind.show, 'Shows', roomy ? '⌘5' : null),
                 ],
               ),
             ),
@@ -659,6 +673,24 @@ class _Tile extends StatelessWidget {
                           icon: Icons.view_carousel_outlined,
                           semanticsLabel:
                               'Storyboard, ${item.slides ?? 0} slides',
+                        ),
+                      ),
+                    if (item.kind == CaptureKind.show)
+                      Align(
+                        alignment: Alignment.bottomLeft,
+                        child: _Badge(
+                          [
+                            '${item.scenes ?? 0} '
+                                '${item.scenes == 1 ? 'scene' : 'scenes'}',
+                            if (item.isRecordedShow)
+                              formatDuration(item.durationMs!)
+                            else
+                              'not recorded',
+                          ].join(' · '),
+                          icon: Icons.live_tv_outlined,
+                          semanticsLabel:
+                              'Show, ${item.scenes ?? 0} scenes'
+                              '${item.isRecordedShow ? ', recorded' : ''}',
                         ),
                       ),
                     if (item.source.isImport)
@@ -1044,6 +1076,13 @@ class _ActionBar extends StatelessWidget {
                     shortcut: 'Return',
                     onPressed: on(controller.openInEditor),
                   ),
+                  if (item?.kind == CaptureKind.show)
+                    ActionButton(
+                      label: 'Edit Plan',
+                      shortcut: '⇧⌘R',
+                      primary: !(item?.isRecordedShow ?? false),
+                      onPressed: on(controller.editPlan),
+                    ),
                   if (item?.kind == CaptureKind.storyboard)
                     ActionButton(
                       label: 'Narrate',
@@ -1057,7 +1096,8 @@ class _ActionBar extends StatelessWidget {
                       shortcut: '⌘O',
                       onPressed: on(controller.openInPlayer),
                     ),
-                  if (item?.kind.isTimeline ?? false)
+                  if ((item?.kind.isTimeline ?? false) &&
+                      (item!.kind != CaptureKind.show || item.isRecordedShow))
                     ActionButton(
                       label: 'Export…',
                       shortcut: '⇧⌘E',

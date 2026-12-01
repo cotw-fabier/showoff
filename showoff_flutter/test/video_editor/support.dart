@@ -5,6 +5,7 @@ import 'package:showoff_core_api/showoff_core_api.dart';
 import 'package:showoff_core_fake/showoff_core_fake.dart';
 import 'package:showoff_flutter/app/texture_bridge.dart';
 import 'package:showoff_flutter/features/video_editor/timeline_layout.dart';
+import 'package:showoff_flutter/features/video_editor/timeline_model.dart';
 import 'package:showoff_flutter/features/video_editor/timeline_view.dart';
 import 'package:showoff_flutter/features/video_editor/video_editor_controller.dart';
 import 'package:showoff_flutter/features/video_editor/video_editor_screen.dart';
@@ -235,4 +236,187 @@ extension StoryboardKeys on Rig {
 
   /// The slides in order.
   List<VideoClip> get slides => c.slides;
+}
+
+/// A recorded show's document, 12 s at 1920×1080: two live angles (`a1`
+/// "Screen" on media `m1`, `a2` "Editor" on `m2`), a slide `m3` and a clip
+/// `m4`; the program cuts Screen 0–3 s, slide 3–6 s, Editor 6–9 s, Screen
+/// 9–12 s. Scene ids: `s1` Screen, `s2` Editor, `s3` the slide, `s4` the
+/// clip.
+VideoDocument showDocument() {
+  const s = 1000000;
+  VideoClip clip(int id, String media, int start, int end, String scene) =>
+      VideoClip(
+        id: id,
+        media: media,
+        startUs: start * s,
+        sourceInUs: media == 'm3' ? 0 : start * s,
+        sourceOutUs: media == 'm3' ? (end - start) * s : end * s,
+        scene: scene,
+      );
+  return VideoDocument(
+    kind: VideoDocumentKind.show,
+    media: const [
+      VideoMedia(
+        id: 'm1',
+        path: 'sources/1/recording.mp4',
+        kind: MediaKind.video,
+        durationUs: 12 * s,
+        widthPx: 1920,
+        heightPx: 1080,
+        showOffsetUs: 0,
+        angle: 'a1',
+      ),
+      VideoMedia(
+        id: 'm2',
+        path: 'sources/2/recording.mp4',
+        kind: MediaKind.video,
+        durationUs: 12 * s,
+        widthPx: 1280,
+        heightPx: 800,
+        showOffsetUs: 0,
+        angle: 'a2',
+      ),
+      VideoMedia(
+        id: 'm3',
+        path: 'media/slide.png',
+        kind: MediaKind.image,
+        durationUs: 0,
+        widthPx: 1600,
+        heightPx: 900,
+        originalName: 'slide.png',
+      ),
+      VideoMedia(
+        id: 'm4',
+        path: 'media/clip.mp4',
+        kind: MediaKind.video,
+        durationUs: 4 * s,
+        widthPx: 1920,
+        heightPx: 1080,
+        originalName: 'clip.mp4',
+      ),
+    ],
+    tracks: [
+      VideoTrack(
+        id: 1,
+        kind: MediaKind.video,
+        clips: [
+          clip(10, 'm1', 0, 3, 's1'),
+          clip(11, 'm3', 3, 6, 's3'),
+          clip(12, 'm2', 6, 9, 's2'),
+          clip(13, 'm1', 9, 12, 's1'),
+        ],
+      ),
+    ],
+    annotations: AnnotDocument.empty(1920, 1080, 1),
+    camera: const VideoCamera(base: PixelRect(0, 0, 1920, 1080)),
+    outputWidthPx: 1920,
+    outputHeightPx: 1080,
+    angles: const [
+      VideoAngle(id: 'a1', media: 'm1', label: 'Screen', scenes: ['s1']),
+      VideoAngle(id: 'a2', media: 'm2', label: 'Editor', scenes: ['s2']),
+    ],
+    nextId: 20,
+  );
+}
+
+/// Opens a video editor on a show recorded through the fake: scenes
+/// "Screen" (display 1, key 1), "Editor" (a window, key 2), "Title slide"
+/// (key 3) and "Demo clip" (key 4); the program is Screen 0–3 s, the slide
+/// 3–6 s, Editor 6–9 s, Screen 9–12 s.
+Future<Rig> openShow(WidgetTester tester, {FakeCore? core}) async {
+  final fake = core ?? FakeCore();
+  final slide = fake.addItem(title: 'Title slide');
+  final clip = fake.addItem(
+    title: 'Demo clip',
+    kind: CaptureKind.video,
+    durationMs: 4000,
+  );
+  final item = (await tester.runAsync(() async {
+    final show = await fake.showCreate([slide.id, clip.id], title: 'Demo');
+    var info = await fake.showEdit(
+      show.id,
+      const AddScenesCommand(
+        live: [
+          DisplaySceneSource(1),
+          WindowSceneSource(
+            100,
+            appBundleId: 'com.apple.Safari',
+            appName: 'Safari',
+            title: 'Flutter documentation',
+          ),
+        ],
+      ),
+    );
+    final scenes = info.plan.scenes;
+    final ids = {
+      'Title slide': scenes.firstWhere((s) => s.kind == SceneKind.slide).id,
+      'Demo clip': scenes.firstWhere((s) => s.kind == SceneKind.clip).id,
+      'Screen': scenes.firstWhere((s) => s.kind == SceneKind.display).id,
+      'Editor': scenes.firstWhere((s) => s.kind == SceneKind.window).id,
+    };
+    for (final id in ids.values) {
+      info = await fake.showEdit(
+        show.id,
+        SetSceneCommand(scene: id, key: const Change(null)),
+      );
+    }
+    for (final (i, MapEntry(:key, :value)) in [
+      MapEntry('Screen', ids['Screen']!),
+      MapEntry('Editor', ids['Editor']!),
+      MapEntry('Title slide', ids['Title slide']!),
+      MapEntry('Demo clip', ids['Demo clip']!),
+    ].indexed) {
+      info = await fake.showEdit(
+        show.id,
+        SetSceneCommand(scene: value, label: key, key: Change(i + 1)),
+      );
+    }
+    final s = await fake.showStart(
+      show.id,
+      99,
+      countdownS: 0,
+      scene: ids['Screen'],
+    );
+    const step = Duration(seconds: 3);
+    fake.advanceShow(step);
+    await fake.showSwitch(s.show, ids['Title slide']!);
+    fake.advanceShow(step);
+    await fake.showSwitch(s.show, ids['Editor']!);
+    fake.advanceShow(step);
+    await fake.showSwitch(s.show, ids['Screen']!);
+    fake.advanceShow(step);
+    return (await fake.showStop(s.show)).item;
+  }))!;
+  late final Rig rig;
+  await pumpWindow(
+    tester,
+    fake,
+    VideoEditorScreen(
+      id: item.id,
+      onClose: () => rig.closed++,
+      onExport: (_) async => rig.exports++,
+    ),
+    size: const Size(1280, 960),
+    textures: FakeTextures(7),
+  );
+  rig = Rig(tester, fake, item);
+  await rig.settle();
+  return rig;
+}
+
+/// Show helpers.
+extension ShowRig on Rig {
+  /// The plan scene labelled [label].
+  String sceneId(String label) =>
+      c.show!.plan.scenes.firstWhere((s) => s.label == label).id;
+
+  /// The live angle showing scene [label].
+  String angleId(String label) =>
+      doc.angles.firstWhere((a) => a.scenes.contains(sceneId(label))).id;
+
+  /// The program's clips in order.
+  List<VideoClip> get program =>
+      [...doc.primaryVideo!.clips]
+        ..sort((a, b) => a.startUs.compareTo(b.startUs));
 }

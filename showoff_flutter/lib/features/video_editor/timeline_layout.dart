@@ -168,6 +168,18 @@ final class CameraKeyHit extends TimelineHit {
   final int tUs;
 }
 
+/// A cut line on a show's program track (dragging it rolls the edit).
+final class CutHit extends TimelineHit {
+  /// Creates the hit.
+  const CutHit(this.cut, this.tUs);
+
+  /// The cut.
+  final ProgramCut cut;
+
+  /// Timeline time under the pointer.
+  final int tUs;
+}
+
 /// A row's header.
 final class HeaderHit extends TimelineHit {
   /// Creates the hit.
@@ -222,8 +234,26 @@ class TimelineLayout {
     required this.pxPerSecond,
     required this.scrollUs,
     this.advanced = false,
+    this.cuts = false,
   }) {
     _build();
+  }
+
+  /// Whether the program track's cut lines are drawn and draggable (a
+  /// show).
+  final bool cuts;
+
+  /// The program's cuts (empty unless [cuts]).
+  late final List<ProgramCut> programCuts = cuts
+      ? doc.programCuts
+      : const <ProgramCut>[];
+
+  /// The row of the program track (the main video track).
+  TimelineRow? get programRow {
+    final p = doc.primaryVideo;
+    return rows
+        .where((r) => r.kind == RowKind.video && r.track?.id == p?.id)
+        .firstOrNull;
   }
 
   /// Width of the track headers.
@@ -420,6 +450,20 @@ class TimelineLayout {
     }
     switch (row.kind) {
       case RowKind.video || RowKind.audio:
+        if (cuts && row.kind == RowKind.video && row == programRow) {
+          // Cut lines before trim handles: on a show's program the edge
+          // between two clips rolls.
+          ProgramCut? best;
+          var bestD = edgeReach;
+          for (final c in programCuts) {
+            final d = (x(c.atUs) - p.dx).abs();
+            if (d <= bestD) {
+              bestD = d;
+              best = c;
+            }
+          }
+          if (best != null) return CutHit(best, t);
+        }
         for (final c in row.track?.clips ?? const <VideoClip>[]) {
           final r = clipRect(row, c);
           if (!r.inflate(1).contains(p)) continue;

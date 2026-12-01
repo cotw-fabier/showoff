@@ -16,6 +16,7 @@ import '../editor/editor_controller.dart';
 import '../editor/editor_screen.dart';
 import '../editor/editor_tools.dart';
 import '../editor/fallback_painter.dart';
+import 'angle_viewer.dart';
 import 'annot_bridge.dart';
 import 'inspector.dart';
 import 'library_picker.dart';
@@ -77,6 +78,8 @@ class _VideoEditorScreenState extends ConsumerState<VideoEditorScreen>
   StreamSubscription<CoreEvent>? _events;
   int? _texture;
   String? _textureProblem;
+  int? _anglesTexture;
+  String? _anglesProblem;
   late final TextureBridge _textures;
   DateTime _lastDown = DateTime(0);
   Offset _lastDownAt = Offset.zero;
@@ -131,6 +134,7 @@ class _VideoEditorScreenState extends ConsumerState<VideoEditorScreen>
       await _c.core.videoAttachTexture(_c.state!.session, result.id!);
       if (!mounted) return;
       setState(() => _texture = result.id);
+      if (_c.isShow) unawaited(_startAngles());
     } on CoreException catch (e) {
       unawaited(_textures.dispose(result.id!));
       if (!mounted) return;
@@ -142,6 +146,29 @@ class _VideoEditorScreenState extends ConsumerState<VideoEditorScreen>
     }
   }
 
+  /// A second texture for the angle grid (shows only).
+  Future<void> _startAngles() async {
+    if (_c.document?.angles.isEmpty ?? true) return;
+    final result = await _textures.create();
+    if (!mounted || _c.closed) {
+      if (result.id != null) unawaited(_textures.dispose(result.id!));
+      return;
+    }
+    if (result.id == null) {
+      setState(() => _anglesProblem = 'No angle pictures: ${result.problem}');
+      return;
+    }
+    try {
+      await _c.attachAngles(result.id!);
+      if (!mounted) return;
+      setState(() => _anglesTexture = result.id);
+    } on CoreException catch (e) {
+      unawaited(_textures.dispose(result.id!));
+      if (!mounted) return;
+      setState(() => _anglesProblem = 'No angle pictures: ${e.message}');
+    }
+  }
+
   void _changed() {
     if (mounted) setState(() {});
   }
@@ -150,11 +177,13 @@ class _VideoEditorScreenState extends ConsumerState<VideoEditorScreen>
   void dispose() {
     unawaited(_events?.cancel());
     final texture = _texture;
+    final angles = _anglesTexture;
     final textures = _textures;
-    // The session goes first; the texture after it has stopped presenting.
+    // The session goes first; the textures after it has stopped presenting.
     unawaited(
       _c.close().whenComplete(() {
         if (texture != null) unawaited(textures.dispose(texture));
+        if (angles != null) unawaited(textures.dispose(angles));
       }),
     );
     _c
@@ -212,6 +241,7 @@ class _VideoEditorScreenState extends ConsumerState<VideoEditorScreen>
         LogicalKeyboardKey.keyB => _c.split,
         LogicalKeyboardKey.keyR when alt => _c.revert,
         LogicalKeyboardKey.keyR when shift => _c.narrate,
+        LogicalKeyboardKey.keyP when shift && _c.isShow => _c.editPlan,
         LogicalKeyboardKey.keyR => _speed,
         LogicalKeyboardKey.keyI => _c.pickImport,
         LogicalKeyboardKey.keyL when shift => _addFromLibrary,
@@ -236,6 +266,15 @@ class _VideoEditorScreenState extends ConsumerState<VideoEditorScreen>
           key == LogicalKeyboardKey.arrowRight) {
         if (!_c.isStoryboard) return false;
         unawaited(_c.moveSlide(key == LogicalKeyboardKey.arrowLeft ? -1 : 1));
+        return true;
+      }
+      if (phys == PhysicalKeyboardKey.bracketLeft ||
+          phys == PhysicalKeyboardKey.bracketRight) {
+        // ⌥[ / ⌥] roll the nearest cut by a frame (held, it repeats).
+        if (!_c.isShow) return false;
+        unawaited(
+          _c.rollNearest(phys == PhysicalKeyboardKey.bracketLeft ? -1 : 1),
+        );
         return true;
       }
       if (repeat) return false;
@@ -342,6 +381,8 @@ class _VideoEditorScreenState extends ConsumerState<VideoEditorScreen>
         _c.toggleCameraTool();
       case LogicalKeyboardKey.keyA when shift:
         _c.toggleAdvanced();
+      case _ when !shift && _c.isShow && _digit(phys) != null:
+        unawaited(_c.angleKey(_digit(phys)!));
       case LogicalKeyboardKey.bracketLeft:
         unawaited(a?.reorder(-1));
       case LogicalKeyboardKey.bracketRight:
@@ -361,6 +402,20 @@ class _VideoEditorScreenState extends ConsumerState<VideoEditorScreen>
     }
     return true;
   }
+
+  /// The digit 1 to 9 of physical key [k], or null.
+  static int? _digit(PhysicalKeyboardKey k) => switch (k) {
+    PhysicalKeyboardKey.digit1 || PhysicalKeyboardKey.numpad1 => 1,
+    PhysicalKeyboardKey.digit2 || PhysicalKeyboardKey.numpad2 => 2,
+    PhysicalKeyboardKey.digit3 || PhysicalKeyboardKey.numpad3 => 3,
+    PhysicalKeyboardKey.digit4 || PhysicalKeyboardKey.numpad4 => 4,
+    PhysicalKeyboardKey.digit5 || PhysicalKeyboardKey.numpad5 => 5,
+    PhysicalKeyboardKey.digit6 || PhysicalKeyboardKey.numpad6 => 6,
+    PhysicalKeyboardKey.digit7 || PhysicalKeyboardKey.numpad7 => 7,
+    PhysicalKeyboardKey.digit8 || PhysicalKeyboardKey.numpad8 => 8,
+    PhysicalKeyboardKey.digit9 || PhysicalKeyboardKey.numpad9 => 9,
+    _ => null,
+  };
 
   void _setTool(EditorTool tool) {
     if (_c.cameraTool) _c.toggleCameraTool();
@@ -547,6 +602,28 @@ class _VideoEditorScreenState extends ConsumerState<VideoEditorScreen>
             Divider(height: 1, thickness: 1, color: colors.border),
             if (_c.ready && _c.isStoryboard) ...[
               SlideStrip(c: _c, onAdd: () => unawaited(_addFromLibrary())),
+              Divider(height: 1, thickness: 1, color: colors.border),
+            ],
+            if (_c.ready && _c.isShow) ...[
+              ExcludeFocus(
+                child: AngleViewer(
+                  tiles: _c.angleTiles,
+                  current: _c.currentAngle,
+                  playing: _c.playing,
+                  texture: _anglesTexture,
+                  textureSize: _c.angles == null
+                      ? null
+                      : Size(
+                          _c.angles!.width.toDouble(),
+                          _c.angles!.height.toDouble(),
+                        ),
+                  problem: _anglesProblem,
+                  onPick: (t) {
+                    _focus.requestFocus();
+                    unawaited(_c.pickAngle(t));
+                  },
+                ),
+              ),
               Divider(height: 1, thickness: 1, color: colors.border),
             ],
             if (_c.ready)
@@ -843,6 +920,12 @@ class _Toolbar extends StatelessWidget {
             onTap: ready && c.canRedo ? c.redo : null,
           ),
           const SizedBox(width: 6),
+          if (c.isShow)
+            ActionButton(
+              label: 'Edit Plan',
+              shortcut: '⇧⌘P',
+              onPressed: ready ? c.editPlan : null,
+            ),
           if (c.isStoryboard)
             ActionButton(
               label: 'Narrate',
@@ -1169,6 +1252,10 @@ class _StatusBar extends StatelessWidget {
                         : c.isStoryboard
                         ? 'Space plays · ⌥← ⌥→ move a slide · D length · '
                               'F fill · ⇧⌘R narrate · ⌥R voiceover'
+                        : c.isShow
+                        ? 'Space plays · 1–9 cut (playing) or switch (paused) · '
+                              'drag a cut to roll · ⌥[ ⌥] roll by a frame · '
+                              '⇧⌘P edit plan'
                         : 'Space plays · J K L shuttle · ⌘B split · '
                               '⇧⌫ ripple delete · ⇧C camera · Z auto zoom · '
                               '⌥R voiceover',

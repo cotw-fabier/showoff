@@ -8,7 +8,7 @@ import 'package:showoff_core_api/showoff_core_api.dart';
 import '../../ui/controls.dart';
 import '../../ui/theme.dart';
 
-/// ⇧⌘L: picks library items (stills and videos, not storyboards) to add as
+/// ⇧⌘L: picks library items (stills and videos, not storyboards or shows) to add as
 /// slides. Click toggles an item, Return adds, Esc cancels. Replies the ids
 /// in the order they were picked, or null.
 Future<List<String>?> showLibraryPicker(
@@ -65,7 +65,10 @@ class _LibraryPickerState extends State<LibraryPicker> {
       setState(
         () => _items = [
           for (final i in page.items)
-            if (i.kind != CaptureKind.storyboard && i.id != widget.exclude) i,
+            if (i.kind != CaptureKind.storyboard &&
+                i.kind != CaptureKind.show &&
+                i.id != widget.exclude)
+              i,
         ],
       );
     } on Object catch (e) {

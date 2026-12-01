@@ -69,10 +69,11 @@ class LibraryState {
     return [for (final id in marked) ?byId[id]];
   }
 
-  /// The selection without storyboards: what a new storyboard is made of.
+  /// The selection without storyboards and shows: what a new storyboard
+  /// or show is made of.
   List<CaptureItem> get slideCandidates => [
     for (final i in selection)
-      if (i.kind != CaptureKind.storyboard) i,
+      if (i.kind == CaptureKind.still || i.kind == CaptureKind.video) i,
   ];
 
   /// Whether a search or a kind filter is in effect.
@@ -339,7 +340,7 @@ class LibraryController extends Notifier<LibraryState> {
   /// A storyboard always renders unless its export is current.
   static bool needsRender(CaptureItem item) => switch (item.kind) {
     CaptureKind.video => item.edited && !item.exportIsCurrent,
-    CaptureKind.storyboard => !item.exportIsCurrent,
+    CaptureKind.storyboard || CaptureKind.show => !item.exportIsCurrent,
     CaptureKind.still => false,
   };
 
@@ -434,8 +435,31 @@ class LibraryController extends Notifier<LibraryState> {
     });
   }
 
+  /// Makes a show of the selection (marked captures in their order, or the
+  /// selected one; none makes an empty show) and opens its planner.
+  Future<void> newShow() => _run('New show', () async {
+    final items = state.slideCandidates;
+    final show = await _core.showCreate([for (final i in items) i.id]);
+    if (ref.mounted) {
+      state = state._copy(selectedId: () => show.id, marked: const []);
+    }
+    await _core.uiRequest(UiAction.showOpen, args: {'id': show.id});
+    return 'Made “${show.title}”; plan it, then Go Live (⇧⌘R)';
+  });
+
+  /// Opens the planner of the show [item].
+  Future<void> editPlan(CaptureItem item) => _run('Plan', () async {
+    await _core.uiRequest(UiAction.showOpen, args: {'id': item.id});
+    return 'Opened the plan of “${item.title}”';
+  });
+
   /// Opens the presenter for the storyboard [item].
   Future<void> narrate(CaptureItem item) async {
+    if (item.kind == CaptureKind.show) {
+      // A show goes live from its planner.
+      await editPlan(item);
+      return;
+    }
     if (item.kind != CaptureKind.storyboard) {
       _notify('Only a storyboard can be narrated. ⇧⌘N makes one.');
       return;

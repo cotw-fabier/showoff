@@ -462,7 +462,7 @@ class _PresenterScreenState extends ConsumerState<PresenterScreen> {
           style: const TextStyle(color: Color(0xFFEDEDF0), fontSize: 18),
         ),
         const SizedBox(height: 16),
-        const _Hint(keys: 'Esc', label: 'Close'),
+        const PresenterHint(keys: 'Esc', label: 'Close'),
       ],
     ),
   );
@@ -539,7 +539,9 @@ class _PresenterScreenState extends ConsumerState<PresenterScreen> {
               ),
             ),
             if (state != null && state.state == NarratePhase.countdown)
-              _Countdown(seconds: ((state.countdownMs ?? 0) + 999) ~/ 1000),
+              PresenterCountdown(
+                seconds: ((state.countdownMs ?? 0) + 999) ~/ 1000,
+              ),
             if (state == null && _failure == null)
               const Center(
                 child: Text(
@@ -549,7 +551,10 @@ class _PresenterScreenState extends ConsumerState<PresenterScreen> {
               ),
             if (_paused)
               const Center(
-                child: _Badge(text: 'Paused  ·  P to go on', large: true),
+                child: PresenterBadge(
+                  text: 'Paused  ·  P to go on',
+                  large: true,
+                ),
               ),
             Positioned(
               left: 16,
@@ -580,18 +585,18 @@ class _PresenterScreenState extends ConsumerState<PresenterScreen> {
     };
     return Row(
       children: [
-        _Badge(key: const ValueKey('presenter.slide'), text: slide),
+        PresenterBadge(key: const ValueKey('presenter.slide'), text: slide),
         const SizedBox(width: 8),
-        _Badge(
+        PresenterBadge(
           key: const ValueKey('presenter.elapsed'),
           text: formatElapsed(_elapsedMs),
           dot: s?.state == NarratePhase.live ? const Color(0xFFFF453A) : null,
           semantics: '$rec, ${formatElapsed(_elapsedMs)}',
         ),
         const SizedBox(width: 8),
-        _LevelMeter(dbfs: s?.levelDbfs, active: _live),
+        PresenterLevelMeter(dbfs: s?.levelDbfs, active: _live),
         const Spacer(),
-        if (_a.notice != null) _Badge(text: _a.notice!),
+        if (_a.notice != null) PresenterBadge(text: _a.notice!),
       ],
     );
   }
@@ -621,11 +626,11 @@ class _PresenterScreenState extends ConsumerState<PresenterScreen> {
                     },
                   ),
                 const SizedBox(width: 14),
-                const _Hint(keys: '←  →', label: 'Slides'),
-                const _Hint(keys: 'C', label: 'Clear'),
-                _Hint(keys: 'P', label: _paused ? 'Resume' : 'Pause'),
-                const _Hint(keys: 'Esc', label: 'End'),
-                const _Hint(keys: '⌘.', label: 'Discard'),
+                const PresenterHint(keys: '←  →', label: 'Slides'),
+                const PresenterHint(keys: 'C', label: 'Clear'),
+                PresenterHint(keys: 'P', label: _paused ? 'Resume' : 'Pause'),
+                const PresenterHint(keys: 'Esc', label: 'End'),
+                const PresenterHint(keys: '⌘.', label: 'Discard'),
               ],
             ),
           ),
@@ -647,9 +652,9 @@ class _RectClipper extends CustomClipper<Rect> {
   bool shouldReclip(_RectClipper old) => old.rect != rect;
 }
 
-/// A dark pill of text over the slide.
-class _Badge extends StatelessWidget {
-  const _Badge({
+/// A dark pill of text over the slide (the stage uses it too).
+class PresenterBadge extends StatelessWidget {
+  const PresenterBadge({
     super.key,
     required this.text,
     this.dot,
@@ -710,8 +715,8 @@ class _Badge extends StatelessWidget {
 }
 
 /// A key and what it does, in the presenter's bar.
-class _Hint extends StatelessWidget {
-  const _Hint({required this.keys, required this.label});
+class PresenterHint extends StatelessWidget {
+  const PresenterHint({super.key, required this.keys, required this.label});
 
   final String keys;
   final String label;
@@ -736,8 +741,12 @@ class _Hint extends StatelessWidget {
 }
 
 /// The microphone's level, -60 to 0 dBFS.
-class _LevelMeter extends StatelessWidget {
-  const _LevelMeter({required this.dbfs, required this.active});
+class PresenterLevelMeter extends StatelessWidget {
+  const PresenterLevelMeter({
+    super.key,
+    required this.dbfs,
+    required this.active,
+  });
 
   final double? dbfs;
   final bool active;
@@ -780,8 +789,8 @@ class _LevelMeter extends StatelessWidget {
 }
 
 /// The big number before the pass starts.
-class _Countdown extends StatelessWidget {
-  const _Countdown({required this.seconds});
+class PresenterCountdown extends StatelessWidget {
+  const PresenterCountdown({super.key, required this.seconds});
 
   final int seconds;
 

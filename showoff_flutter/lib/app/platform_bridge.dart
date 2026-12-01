@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:showoff_core_api/showoff_core_api.dart';
 
 /// The answer to a panel: [available] is false where the runner does not
 /// implement the method yet, and [path] is null when the user cancelled.
@@ -17,6 +18,7 @@ class PlatformBridge {
   const PlatformBridge();
 
   static const _app = MethodChannel('showoff/app');
+  static const _pick = MethodChannel('showoff/pick');
 
   static var _panelsUp = 0;
 
@@ -115,6 +117,99 @@ class PlatformBridge {
   Future<int?> windowDisplay(int window) async {
     try {
       return await _app.invokeMethod<int>('windowDisplay', {'window': window});
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  /// `pickTarget {mode}` on `showoff/pick`: the capture overlay in pick
+  /// mode ([mode] `display`, `window` or `region`; the user may switch).
+  /// The chosen live source, or null when cancelled, refused (`busy`,
+  /// `permission_denied`: Swift has said why) or unavailable.
+  Future<SceneSource?> pickTarget(String mode) async {
+    try {
+      final reply = await _pick.invokeMapMethod<String, Object?>('pickTarget', {
+        'mode': mode,
+      });
+      if (reply == null) return null;
+      final source = SceneSource.fromJson(_plain(reply));
+      return source.isLive ? source : null;
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    } on FormatException {
+      return null;
+    } on TypeError {
+      return null;
+    }
+  }
+
+  static Map<String, Object?> _plain(Map<Object?, Object?> map) => {
+    for (final MapEntry(:key, :value) in map.entries)
+      '$key': value is Map ? _plain(value) : value,
+  };
+
+  /// `registerStage {window, display?}`: makes [window] a show's stage (as
+  /// `presenterEnter`, and from then on Swift orders it in and out on
+  /// `show.state`). Null where unavailable.
+  Future<PresenterDisplay?> registerStage(int window, {int? display}) async {
+    try {
+      final reply = await _app.invokeMapMethod<String, Object?>(
+        'registerStage',
+        {'window': window, 'display': ?display},
+      );
+      if (reply == null) return null;
+      return (
+        display: (reply['display'] as num?)?.toInt() ?? 0,
+        width: (reply['width'] as num?)?.toDouble() ?? 0,
+        height: (reply['height'] as num?)?.toDouble() ?? 0,
+      );
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  /// `unregisterStage {window}`: the window is no longer a stage.
+  Future<void> unregisterStage(int window) async {
+    try {
+      await _app.invokeMethod<void>('unregisterStage', {'window': window});
+    } on MissingPluginException {
+      // Nothing to undo.
+    } on PlatformException {
+      // The window is gone.
+    }
+  }
+
+  /// `accessibilityStatus`: whether ShowOff may raise another app's exact
+  /// window (Accessibility). Null where the runner cannot tell.
+  Future<bool?> accessibilityGranted() async {
+    try {
+      final reply = await _app.invokeMethod<String>('accessibilityStatus');
+      return switch (reply) {
+        'granted' => true,
+        'not_granted' => false,
+        _ => null,
+      };
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  /// `requestAccessibility`: Swift explains, then shows the system prompt.
+  /// Only ever called from a click. Returns the status after, if known.
+  Future<bool?> requestAccessibility() async {
+    try {
+      final reply = await _app.invokeMethod<Object?>('requestAccessibility');
+      if (reply == 'granted' || reply == true) return true;
+      if (reply == 'not_granted' || reply == false) return false;
+      return await accessibilityGranted();
     } on MissingPluginException {
       return null;
     } on PlatformException {

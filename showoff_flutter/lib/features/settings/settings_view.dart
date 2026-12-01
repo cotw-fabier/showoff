@@ -9,6 +9,7 @@ import '../../app/shortcuts.dart';
 import '../../ui/controls.dart';
 import '../../ui/theme.dart';
 import '../export/export_controller.dart';
+import '../show/accessibility_row.dart';
 import 'settings_controller.dart';
 
 /// The settings window.
@@ -328,6 +329,107 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     ];
   }
 
+  List<Widget> _shows(Settings s) {
+    final displays = ref.watch(displaysProvider).value ?? const [];
+    final display = s.showStageDisplay ?? -1;
+    const mods = [
+      ('ctrl+alt', '⌃⌥'),
+      ('ctrl+shift', '⌃⇧'),
+      ('ctrl+alt+cmd', '⌃⌥⌘'),
+      ('ctrl+alt+shift', '⌃⌥⇧'),
+    ];
+    String glyphs(String m) =>
+        mods.where((e) => e.$1 == m).firstOrNull?.$2 ??
+        m
+            .split('+')
+            .map(
+              (p) => switch (p) {
+                'ctrl' || 'control' => '⌃',
+                'alt' || 'option' => '⌥',
+                'shift' => '⇧',
+                'cmd' || 'command' || 'super' => '⌘',
+                _ => p,
+              },
+            )
+            .join();
+    return [
+      _Row(
+        label: 'Stage display',
+        help:
+            'Where slides and clips fill the screen during a show, unless '
+            "the show's plan names a display.",
+        child: PickerBox<int>(
+          key: const ValueKey('settings.showStageDisplay'),
+          selected: display,
+          items: [
+            (-1, 'Where the library window is'),
+            for (final d in displays)
+              (d.id, d.main ? '${d.name} (main)' : d.name),
+            if (display != -1 && !displays.any((d) => d.id == display))
+              (display, 'A display that is not connected'),
+          ],
+          onSelected: (v) => _change(
+            SettingsPatch(showStageDisplay: Change(v < 0 ? null : v)),
+          ),
+        ),
+      ),
+      _Row(
+        label: 'Countdown',
+        help: 'Before a show goes live.',
+        child: PickerBox<int>(
+          key: const ValueKey('settings.showCountdownS'),
+          selected: s.showCountdownS,
+          items: [
+            for (final v in {0, 3, 5, 10, s.showCountdownS}.toList()..sort())
+              (v, v == 0 ? 'None' : '$v seconds'),
+          ],
+          onSelected: (v) => _change(SettingsPatch(showCountdownS: v)),
+        ),
+      ),
+      _Row(
+        label: 'Live sources record at',
+        help: 'Each display, window or region in a show is its own recording.',
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: Segmented<int>(
+            selected: s.showSourceFps,
+            onSelected: (v) => _change(SettingsPatch(showSourceFps: v)),
+            segments: [
+              for (final v in {30, 60, s.showSourceFps}.toList()..sort())
+                (v, '$v per second', null),
+            ],
+          ),
+        ),
+      ),
+      _Row(
+        label: 'Show shortcuts',
+        help:
+            'Held while a show runs, from any app: '
+            '${glyphs(s.showHotkeyMods)}1–9 scenes, '
+            '${glyphs(s.showHotkeyMods)}→ / ← next and back, '
+            '${glyphs(s.showHotkeyMods)}P pause, '
+            '${glyphs(s.showHotkeyMods)}S stop.',
+        child: PickerBox<String>(
+          key: const ValueKey('settings.showHotkeyMods'),
+          selected: s.showHotkeyMods,
+          items: [
+            for (final (m, g) in mods) (m, '$g + key'),
+            if (!mods.any((e) => e.$1 == s.showHotkeyMods))
+              (s.showHotkeyMods, '${glyphs(s.showHotkeyMods)} + key'),
+          ],
+          onSelected: (v) => _change(SettingsPatch(showHotkeyMods: v)),
+        ),
+      ),
+      const _Row(
+        label: 'Window scenes',
+        help:
+            'Optional. Without it, a window scene brings its app to the '
+            'front; with it, the exact window.',
+        child: AccessibilityRow(),
+      ),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
@@ -378,6 +480,8 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
           ..._editor(s),
           const _Section('Storyboards and narration'),
           ..._narration(s),
+          const _Section('Live shows'),
+          ..._shows(s),
           const _Section('Export'),
           _Row(
             label: 'Still format',

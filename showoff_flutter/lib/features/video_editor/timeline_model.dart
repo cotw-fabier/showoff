@@ -352,4 +352,51 @@ extension VideoDocumentLookups on VideoDocument {
 
   /// The annotation [id].
   AnnotObject? annotation(int id) => annotations.object(id);
+
+  /// The cuts of the program (a show's main video track): each pair of
+  /// clips that touch, in order. A roll moves the edge between them.
+  List<ProgramCut> get programCuts {
+    final clips = [...?primaryVideo?.clips]
+      ..sort((a, b) => a.startUs.compareTo(b.startUs));
+    return [
+      for (var i = 0; i + 1 < clips.length; i++)
+        if (clips[i].endUs == clips[i + 1].startUs)
+          ProgramCut(clips[i], clips[i + 1]),
+    ];
+  }
+
+  /// The program cut nearest timeline time [t], or null without one.
+  ProgramCut? nearestCut(int t) {
+    ProgramCut? best;
+    for (final c in programCuts) {
+      if (best == null || (c.atUs - t).abs() < (best.atUs - t).abs()) {
+        best = c;
+      }
+    }
+    return best;
+  }
+}
+
+/// A cut on the program: [left] ends where [right] starts.
+@immutable
+class ProgramCut {
+  /// Creates the cut.
+  const ProgramCut(this.left, this.right);
+
+  /// The clip before the cut.
+  final VideoClip left;
+
+  /// The clip after it.
+  final VideoClip right;
+
+  /// Where it is, timeline time.
+  int get atUs => left.endUs;
+
+  /// [edgeUs] kept inside both clips, at least [minUs] from their far ends,
+  /// so a roll never swallows a clip.
+  int clampRoll(int edgeUs, {int minUs = 1000}) {
+    final lo = left.startUs + minUs, hi = right.endUs - minUs;
+    if (hi < lo) return atUs;
+    return edgeUs.clamp(lo, hi).toInt();
+  }
 }

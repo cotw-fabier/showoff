@@ -6,6 +6,7 @@ import 'package:showoff_core_api/showoff_core_api.dart';
 
 import '../editor/editor_controller.dart';
 import '../editor/editor_tools.dart';
+import 'angle_viewer.dart';
 import 'annot_bridge.dart';
 import 'timeline_layout.dart';
 import 'timeline_model.dart';
@@ -141,6 +142,11 @@ class _AnnotKeyDrag extends _TimelineDrag {
   final AnnotObject annot;
   int keyUs;
   final Map<String, List<VideoKey>> keys0 = {};
+}
+
+class _CutDrag extends _TimelineDrag {
+  _CutDrag(super.startX, this.cut);
+  final ProgramCut cut;
 }
 
 class _CameraKeyDrag extends _TimelineDrag {
@@ -359,6 +365,7 @@ class VideoEditorController extends ChangeNotifier {
       _absorb(s);
       if (document?.isStoryboard ?? false) page = InspectorPage.slide;
       unawaited(_loadSettings());
+      if (document?.isShow ?? false) await _loadShow();
       final a = annot = VideoAnnotController(
         bridge: AnnotCoreBridge(
           core: core,
@@ -446,6 +453,13 @@ class VideoEditorController extends ChangeNotifier {
     _mediaTimer?.cancel();
     final s = state;
     if (s == null) return null;
+    if (anglesAttached) {
+      anglesAttached = false;
+      unawaited(
+        _serial(() => core.videoAnglesDetach(s.session))
+            .then<void>((_) {}, onError: (_) {}),
+      );
+    }
     if (voice != null) {
       voice = null;
       unawaited(
@@ -517,6 +531,13 @@ class VideoEditorController extends ChangeNotifier {
         selectedCameraKey = null;
       }
       annot?.sync(AnnotCoreBridge.editStateOf(s));
+      if (anglesAttached &&
+          angles != null &&
+          _anglesCheckedAt != s.revision &&
+          !_sameAngles(d.angles, angles!.angles)) {
+        _anglesCheckedAt = s.revision;
+        unawaited(_anglesChanged());
+      }
       if (_timelineFit) _fitTimeline();
       _scheduleMedia();
     } else if (state != null) {
@@ -894,6 +915,7 @@ class VideoEditorController extends ChangeNotifier {
       pxPerSecond: _pxPerSecond,
       scrollUs: _scrollUs,
       advanced: advanced,
+      cuts: d.isShow,
     );
   }
 
@@ -1198,6 +1220,10 @@ class VideoEditorController extends ChangeNotifier {
           document!.camera.keys,
         );
         unawaited(seek(tUs));
+      case CutHit(:final cut):
+        deselectTimeline();
+        activeCutUs = cut.atUs;
+        _drag = _CutDrag(p.dx, cut);
       case EmptyHit(:final tUs):
         deselect();
         _drag = _ScrubDrag(p.dx);
@@ -1304,6 +1330,14 @@ class VideoEditorController extends ChangeNotifier {
         ];
         selectedAnnotKey = s;
         if (commands.isNotEmpty) _sender(drag).send(BatchCommand(commands));
+      case _CutDrag(:final cut):
+        final edge = cut.clampRoll(
+          _snap(layout, cut.clampRoll(t), exclude: {cut.atUs}),
+          minUs: frameUs,
+        );
+        if (edge == activeCutUs) return;
+        activeCutUs = edge;
+        _sender(drag).send(RollCommand(clip: cut.left.id, edgeUs: edge));
       case _CameraKeyDrag(:final key):
         final s = document!.cameraMap.toSource(math.max(0, t));
         if (s == drag.currentUs) return;
@@ -1361,6 +1395,17 @@ class VideoEditorController extends ChangeNotifier {
     if (drag is _ScrubDrag && state != null) {
       // Land on the exact frame.
       await seek(_playheadUs);
+    }
+    if (drag is _CutDrag) {
+      if (!drag.moved) {
+        await seek(drag.cut.atUs);
+      } else if (sender?.lastError == null) {
+        _say(
+          'Cut moved to ${formatTimecode(activeCutUs ?? drag.cut.atUs)}. '
+          '⌥[ ⌥] move it by a frame; ⌘Z undoes.',
+        );
+      }
+      activeCutUs = null;
     }
     _changed();
   }
@@ -2116,9 +2161,11 @@ class VideoEditorController extends ChangeNotifier {
 
   // Narration.
 
-  /// ⇧⌘R: opens the presenter for this storyboard.
+  /// ⇧⌘R: opens the presenter for this storyboard (a show's plan, where
+  /// it is recorded again).
   Future<void> narrate() async {
     if (!ready) return;
+    if (isShow) return editPlan();
     if (!isStoryboard) {
       _say(
         'Narrate works on a storyboard. Select captures in the library and '
@@ -2138,6 +2185,274 @@ class VideoEditorController extends ChangeNotifier {
       );
     } on Object catch (e) {
       _say('The presenter could not open: $e', error: true);
+    }
+  }
+
+  // Shows: angles, cuts and the plan.
+
+  /// Whether the document is a recorded show.
+  bool get isShow => document?.isShow ?? false;
+
+  /// The show's plan and availability (scene labels and keys).
+  ShowInfo? show;
+
+  /// The angle grid the core renders, once attached.
+  AnglesInfo? angles;
+
+  /// Whether the angle grid is attached to a texture.
+  bool anglesAttached = false;
+
+  int? _anglesTexture;
+  int _anglesCheckedAt = -1;
+
+  /// One frame of the show's sources, µs (⌥[ / ⌥] roll by it).
+  int frameUs = 16667;
+
+  /// The cut being rolled (or just rolled by a key), drawn lit.
+  int? activeCutUs;
+
+  Future<void> _loadShow() async {
+    try {
+      show = await core.showGet(id);
+    } on Object {
+      // Labels fall back to the angles' own; keys to their order.
+      show = null;
+    }
+    try {
+      final fps = (await core.getSettings()).showSourceFps;
+      if (fps > 0) frameUs = (1e6 / fps).round();
+    } on Object {
+      // 60 fps stands.
+    }
+    _changed();
+  }
+
+  /// Attaches the angle grid to [texture] (the screen made it). Throws what
+  /// the core throws.
+  Future<void> attachAngles(int texture) async {
+    final s = state;
+    if (s == null || closed) return;
+    _anglesTexture = texture;
+    angles = await _serial(
+      () => core.videoAnglesAttach(s.session, texture, width: 960),
+    );
+    anglesAttached = true;
+    _changed();
+  }
+
+  /// The plan's scene [id], or null.
+  Scene? sceneOf(String? id) => id == null
+      ? null
+      : show?.plan.scenes.where((s) => s.id == id).firstOrNull;
+
+  /// The angle viewer's choices: every live angle (in the document's
+  /// order), then the plan's slide and clip scenes.
+  List<AngleTile> get angleTiles {
+    final d = document;
+    if (d == null || !d.isShow) return const [];
+    final cells = {
+      for (final c in angles?.angles ?? const <AngleCell>[]) c.angle: c,
+    };
+    final tiles = <AngleTile>[];
+    for (final a in d.angles) {
+      final scenes = [for (final id in a.scenes) ?sceneOf(id)];
+      final keyed = scenes.where((s) => s.key != null).firstOrNull;
+      final first = keyed ?? scenes.firstOrNull;
+      final cell = cells[a.id];
+      tiles.add(
+        AngleTile(
+          label: a.label.isNotEmpty ? a.label : (first?.label ?? a.id),
+          angle: a.id,
+          scene: first?.id ?? a.scenes.firstOrNull,
+          key: keyed?.key,
+          kind: first?.kind.name,
+          rect: cell == null
+              ? null
+              : Rect.fromLTWH(cell.x, cell.y, cell.width, cell.height),
+        ),
+      );
+    }
+    for (final s in show?.plan.scenes ?? const <Scene>[]) {
+      if (s.isLive) continue;
+      tiles.add(
+        AngleTile(label: s.label, scene: s.id, key: s.key, kind: s.kind.name),
+      );
+    }
+    final anyKey = tiles.any((t) => t.key != null);
+    if (anyKey) return tiles;
+    // A plan without keys (or none at hand): number them in order.
+    return [
+      for (final (i, t) in tiles.indexed)
+        AngleTile(
+          label: t.label,
+          angle: t.angle,
+          scene: t.scene,
+          key: i < 9 ? i + 1 : null,
+          kind: t.kind,
+          rect: t.rect,
+        ),
+    ];
+  }
+
+  /// The live angle media [media] is, if it is one.
+  VideoAngle? angleOfMedia(String media) {
+    final d = document;
+    if (d == null) return null;
+    final m = d.mediaOf(media);
+    return d.angles
+        .where(
+          (a) => a.media == media || (m?.angle != null && a.id == m!.angle),
+        )
+        .firstOrNull;
+  }
+
+  /// The tile program clip [clip] shows.
+  AngleTile? tileOfClip(VideoClip clip, [List<AngleTile>? tiles]) {
+    final all = tiles ?? angleTiles;
+    final angle = angleOfMedia(clip.media);
+    if (angle != null) return all.where((t) => t.angle == angle.id).firstOrNull;
+    final scene = clip.scene;
+    if (scene == null) return null;
+    final direct = all.where((t) => !t.live && t.scene == scene).firstOrNull;
+    return direct ??
+        all
+            .where((t) => angleById(t.angle)?.scenes.contains(scene) ?? false)
+            .firstOrNull;
+  }
+
+  /// The document's angle [angle], or null.
+  VideoAngle? angleById(String? angle) => angle == null
+      ? null
+      : document?.angles.where((a) => a.id == angle).firstOrNull;
+
+  /// The tile on show at the playhead.
+  AngleTile? get currentAngle {
+    final c = mainClip;
+    return c == null ? null : tileOfClip(c);
+  }
+
+  /// The label a program clip shows: its scene's (else its angle's).
+  String? clipLabel(VideoClip clip) {
+    if (!isShow) return null;
+    final scene = sceneOf(clip.scene);
+    if (scene != null) return scene.label;
+    final angle = angleOfMedia(clip.media);
+    if (angle != null) return angle.label;
+    return null;
+  }
+
+  /// The colour a program clip is marked with: its angle's.
+  Color? clipTint(VideoClip clip) {
+    if (!isShow) return null;
+    final angle = angleOfMedia(clip.media);
+    if (angle == null) return angleTint(0, live: false);
+    final i = document!.angles.indexWhere((a) => a.id == angle.id);
+    return angleTint(i);
+  }
+
+  static AngleRef _refOf(AngleTile t) =>
+      t.angle != null ? AngleRef.angle(t.angle!) : AngleRef.scene(t.scene!);
+
+  /// A digit, 1 to 9: the scene (or angle) with that key.
+  Future<void> angleKey(int digit) async {
+    if (!isShow) return;
+    final t = angleTiles.where((t) => t.key == digit).firstOrNull;
+    if (t == null) {
+      _say('No scene of this show has the key $digit.');
+      return;
+    }
+    await pickAngle(t);
+  }
+
+  /// [t] chosen: while playing, a cut to it at the playhead (a live
+  /// re-cut); while paused, the program clip under the playhead switched
+  /// to it.
+  Future<void> pickAngle(AngleTile t) async {
+    final d = document;
+    if (d == null || !ready || !d.isShow) return;
+    if (t.angle == null && t.scene == null) return;
+    if (_playing) {
+      final at = _playheadUs;
+      final c = d.mainClipAt(at);
+      if (c != null && t.same(tileOfClip(c))) return;
+      if (c != null && (at - c.startUs < frameUs || c.endUs - at < frameUs)) {
+        // On a cut already: switch the clip that starts here instead.
+        final target = at - c.startUs < frameUs ? c : d.mainClipAt(c.endUs);
+        if (target != null) {
+          await send(SwitchAngleCommand(clip: target.id, to: _refOf(t)));
+          return;
+        }
+      }
+      await send(CutCommand(atUs: at, to: _refOf(t)));
+      return;
+    }
+    final c = mainClip;
+    if (c == null) {
+      _say('Put the playhead on the program to switch its angle.');
+      return;
+    }
+    if (t.same(tileOfClip(c))) {
+      _say('${t.label} is already on show here.');
+      return;
+    }
+    final reply = await send(SwitchAngleCommand(clip: c.id, to: _refOf(t)));
+    if (reply != null) {
+      _say(
+        'This clip now shows ${t.label}. Play and press a digit to cut '
+        'as it plays; ⌘Z undoes.',
+      );
+    }
+  }
+
+  /// ⌥[ (-1) or ⌥] (1): rolls the cut nearest the playhead by a frame.
+  Future<void> rollNearest(int frames) async {
+    final d = document;
+    if (d == null || !d.isShow) return;
+    final cut = d.nearestCut(_playheadUs);
+    if (cut == null) {
+      _say('This show has no cuts to move.');
+      return;
+    }
+    final edge = cut.clampRoll(cut.atUs + frames * frameUs, minUs: frameUs);
+    if (edge == cut.atUs) {
+      _say('That cut cannot move further that way.');
+      return;
+    }
+    final reply = await send(RollCommand(clip: cut.left.id, edgeUs: edge));
+    if (reply == null) return;
+    activeCutUs = edge;
+    _say('Cut at ${formatTimecode(edge)}. ⌥[ ⌥] move it by a frame.');
+  }
+
+  /// "Edit Plan" (⇧⌘P): opens the show's planner.
+  Future<void> editPlan() async {
+    if (!ready) return;
+    if (_playing) await pause();
+    try {
+      await core.uiRequest(UiAction.showOpen, args: {'id': id});
+      _say(
+        'The plan is open. Going live again replaces this timeline; ⌘Z brings it back.',
+      );
+    } on Object catch (e) {
+      _say('The planner could not open: $e', error: true);
+    }
+  }
+
+  static bool _sameAngles(List<VideoAngle> a, List<AngleCell> cells) =>
+      a.length == cells.length &&
+      [for (var i = 0; i < a.length; i++) a[i].id == cells[i].angle]
+          .every((x) => x);
+
+  /// Re-attaches the grid after the angles changed (a new take).
+  Future<void> _anglesChanged() async {
+    final t = _anglesTexture;
+    await _loadShow();
+    if (t != null && anglesAttached) {
+      try {
+        await attachAngles(t);
+      } on Object {
+        // The old grid stays.
+      }
     }
   }
 }

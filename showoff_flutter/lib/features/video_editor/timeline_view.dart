@@ -40,6 +40,7 @@ class _TimelineViewState extends State<TimelineView> {
   void _hover(TimelineLayout layout, Offset p) {
     final hit = layout.hitAt(p);
     final cursor = switch (hit) {
+      CutHit() ||
       ClipHit(part: SpanPart.start || SpanPart.end) ||
       AnnotHit(
         part: SpanPart.start || SpanPart.end,
@@ -127,6 +128,9 @@ class _TimelineViewState extends State<TimelineView> {
                         rangeInUs: c.rangeInUs,
                         rangeOutUs: c.rangeOutUs,
                         take: c.takeSpan,
+                        clipLabel: c.clipLabel,
+                        angleColor: c.clipTint,
+                        activeCutUs: c.activeCutUs,
                       ),
                     ),
                   ),

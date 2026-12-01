@@ -645,6 +645,13 @@ class _CursorPage extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _heading(context, 'Cursor'),
+        if (c.isShow && d.angles.isNotEmpty)
+          _hint(
+            context,
+            'These apply to every live angle, each drawn from its own '
+            'cursor track: ${d.angles.map((a) => a.label).join(', ')}. '
+            '${c.currentAngle?.live ?? false ? 'On show now: ${c.currentAngle!.label}.' : 'Slides and clips have no cursor.'}',
+          ),
         if (!available)
           _hint(
             context,

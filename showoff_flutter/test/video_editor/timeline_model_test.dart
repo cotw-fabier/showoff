@@ -6,6 +6,8 @@ import 'package:showoff_core_api/showoff_core_api.dart';
 import 'package:showoff_flutter/features/video_editor/timeline_layout.dart';
 import 'package:showoff_flutter/features/video_editor/timeline_model.dart';
 
+import 'support.dart';
+
 /// `-3`'s checked-in sample: 5.0 to 6.0 s of source cut out and the rest at
 /// 2x; an arrow from 1 to 4 s, a text from 7 s; auto zoom keys; markers at
 /// 3.2 and 9.5 s.
@@ -126,5 +128,59 @@ void main() {
     expect(formatTimecode(61230000), '1:01.23');
     expect(formatTimecode(3723000000, hundredths: false), '1:02:03');
     expect(formatTimecode(-500000), '-0:00.50');
+  });
+
+  test('a show: program cuts, the nearest one, and roll limits', () {
+    final d = showDocument();
+    expect(d.isShow, isTrue);
+    final cuts = d.programCuts;
+    expect([for (final c in cuts) c.atUs], [3000000, 6000000, 9000000]);
+    expect(
+      [for (final c in cuts) (c.left.id, c.right.id)],
+      [(10, 11), (11, 12), (12, 13)],
+    );
+    expect(d.nearestCut(4400000)!.atUs, 3000000);
+    expect(d.nearestCut(4600000)!.atUs, 6000000);
+    expect(d.nearestCut(20000000)!.atUs, 9000000);
+    final c = cuts[1];
+    // A roll stays inside both clips, a frame from their far ends.
+    expect(c.clampRoll(6500000), 6500000);
+    expect(c.clampRoll(1000000, minUs: 16667), 3016667);
+    expect(c.clampRoll(99000000, minUs: 16667), 8983333);
+    // Live media fitted into the output: the 1280×800 window is pillarboxed.
+    final r = d.mediaRect('m2');
+    expect(r.h, 1080);
+    expect(r.w, closeTo(1728, 0.01));
+    expect(d.sourceRect.w, 1920);
+  });
+
+  test('a show\'s cut lines are hit before the trim handles', () {
+    final d = showDocument();
+    final l = TimelineLayout(
+      doc: d,
+      width: 1316,
+      pxPerSecond: 100,
+      scrollUs: 0,
+      cuts: true,
+    );
+    final row = l.programRow!;
+    final y = TimelineLayout.ruler + row.top + row.height / 2;
+    final hit = l.hitAt(Offset(l.x(6000000) + 2, y));
+    expect(hit, isA<CutHit>());
+    expect((hit as CutHit).cut.left.id, 11);
+    // Inside a clip it is still the clip.
+    expect(l.hitAt(Offset(l.x(4500000), y)), isA<ClipHit>());
+    // The first clip's start is no cut: a trim handle.
+    final start = l.hitAt(Offset(l.x(0) + 2, y));
+    expect(start, isA<ClipHit>());
+    expect((start as ClipHit).part, SpanPart.start);
+    // Without cuts (not a show) the edge is a trim handle.
+    final plain = TimelineLayout(
+      doc: d,
+      width: 1316,
+      pxPerSecond: 100,
+      scrollUs: 0,
+    );
+    expect(plain.hitAt(Offset(plain.x(6000000) + 2, y)), isA<ClipHit>());
   });
 }
