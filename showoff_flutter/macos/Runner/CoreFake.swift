@@ -53,6 +53,13 @@ import IOSurface
 // that fails halfway, `exportclip` queues one with destination clipboard.
 //   SHOWOFF_SWIFT_FAKE_SCRIPT="1=hot:capture.overlay,1.5=hot:overlay.key.v,2=hot:overlay.key.return,4=hot:hud.key.s,6=edit,6.5=export,7=export,14=quit"
 //
+// Import and storyboards (wave 20261201002821): `library.import` makes a
+// still (placeholder picture of the image's size, when it decodes) or a
+// placeholder video item per path, `unsupported_format` for anything else,
+// with `library.import_progress` per file and `library.changed imported`.
+// Nothing is read beyond the image header; the files are not copied.
+// `storyboard.create` makes a storyboard item with the given ids as slides.
+//
 // Files go under SHOWOFF_DATA_DIR (or the temp directory) in `swift-fake/`.
 // Nothing touches the pasteboard, Finder or the real library.
 // ============================================================================
@@ -344,9 +351,77 @@ final class CoreFake {
         jobs.remove(at: index)
         ok(id, [:])
       }
+    case .libraryImport:
+      fakeImport(id, paths: request["paths"] as? [String] ?? [])
+    case .storyboardCreate:
+      let ids = request["ids"] as? [String] ?? []
+      let slides = ids.compactMap { slide in items.first { $0["id"] as? String == slide } }
+      guard !slides.isEmpty else { return fail(id, "invalid_argument", "storyboard.create needs existing ids") }
+      counter += 1
+      let itemId = "fake-storyboard-\(counter)"
+      let bundle = directory.appendingPathComponent("\(itemId).showoff")
+      try? FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+      let thumb = bundle.appendingPathComponent("thumb.png")
+      writePNG(width: 480, height: 270, label: "storyboard of \(slides.count)", to: thumb)
+      let item: [String: Any] = [
+        "id": itemId, "kind": "storyboard", "created_unix_ms": Int(Date().timeIntervalSince1970 * 1000),
+        "width_px": 1920, "height_px": 1080, "scale": 1, "title": request["title"] ?? "Fake storyboard",
+        "source": ["kind": "import"], "bundle_path": bundle.path, "media_path": thumb.path,
+        "thumb_path": thumb.path, "edited": false, "bytes": 0, "slides": slides.count,
+        "duration_ms": slides.reduce(0) { $0 + (($1["duration_ms"] as? Int) ?? 5000) },
+      ]
+      items.insert(item, at: 0)
+      ok(id, item)
+      event("library.changed", ["reason": "added", "id": itemId])
     default:
       fail(id, "unsupported", "the Swift fake does not implement \(op)")
     }
+  }
+
+  private func fakeImport(_ id: UInt64, paths: [String]) {
+    var made: [[String: Any]] = []
+    var failed: [[String: Any]] = []
+    for (index, path) in paths.enumerated() {
+      let ext = (path as NSString).pathExtension.lowercased()
+      let name = (path as NSString).lastPathComponent
+      counter += 1
+      let itemId = "fake-import-\(counter)"
+      if ["mp4", "mov", "m4v"].contains(ext) {
+        var item = makeVideoItem(
+          id: itemId, widthPx: 1920, heightPx: 1080, durationMs: 5000, markers: [], mic: false, recovered: false,
+          kindLabel: "import")
+        item["source"] = ["kind": "import", "original_name": name]
+        item["title"] = name
+        item["tracks"] = ["system_audio": true, "mic": false, "input": false]
+        made.append(item)
+      } else if let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+        let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+        let w = props[kCGImagePropertyPixelWidth] as? Int, let h = props[kCGImagePropertyPixelHeight] as? Int
+      {
+        let bundle = directory.appendingPathComponent("\(itemId).showoff")
+        try? FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+        let media = bundle.appendingPathComponent("capture.png")
+        let thumb = bundle.appendingPathComponent("thumb.png")
+        let scale = min(1, 480 / CGFloat(max(w, h, 1)))
+        writePNG(width: min(w, 2000), height: min(h, 2000), label: "import \(name)", to: media)
+        writePNG(
+          width: max(Int(CGFloat(w) * scale), 1), height: max(Int(CGFloat(h) * scale), 1), label: name, to: thumb)
+        made.append([
+          "id": itemId, "kind": "still", "created_unix_ms": Int(Date().timeIntervalSince1970 * 1000), "width_px": w,
+          "height_px": h, "scale": 1, "title": name, "source": ["kind": "import", "original_name": name],
+          "bundle_path": bundle.path, "media_path": media.path, "thumb_path": thumb.path, "edited": false,
+          "bytes": 0,
+        ])
+      } else {
+        failed.append(["path": path, "code": "unsupported_format", "message": "not an image or video the fake reads"])
+      }
+      event(
+        "library.import_progress",
+        ["done": index + 1, "total": paths.count, "path": path, "bytes_done": 0, "bytes_total": 0])
+    }
+    items.insert(contentsOf: made.reversed(), at: 0)
+    ok(id, ["items": made, "failed": failed])
+    for item in made { event("library.changed", ["reason": "imported", "id": item["id"] ?? ""]) }
   }
 
   private func permissions() -> [String: Any] {

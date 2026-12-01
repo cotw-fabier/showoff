@@ -29,6 +29,8 @@ final class StatusItemController: NSObject, NSMenuDelegate {
   var onStopRecording: (() -> Void)?
   var onTogglePause: (() -> Void)?
   var onMarker: (() -> Void)?
+  /// A short message in the corner (the thumbnail's notice).
+  var onNotice: ((String) -> Void)?
 
   /// The recording shown in the menu bar, nil when idle.
   private var recording: RecordingState?
@@ -246,10 +248,12 @@ final class StatusItemController: NSObject, NSMenuDelegate {
       // decision 12); the default player stays one item below.
       var entries: [(String, Selector)] = [("Edit", #selector(editRecent(_:)))]
       if capture.isVideo { entries.append(("Open in Default Player", #selector(openRecent(_:)))) }
-      entries += [
-        ("Copy", #selector(copyRecent(_:))), ("Save", #selector(saveRecent(_:))),
-        ("Reveal in Finder", #selector(revealRecent(_:))), ("Delete", #selector(deleteRecent(_:))),
-      ]
+      // A storyboard has no single file to copy or save; it is exported
+      // from the editor.
+      if !capture.isStoryboard {
+        entries += [("Copy", #selector(copyRecent(_:))), ("Save", #selector(saveRecent(_:)))]
+      }
+      entries += [("Reveal in Finder", #selector(revealRecent(_:))), ("Delete", #selector(deleteRecent(_:)))]
       for (title, selector) in entries {
         let action = NSMenuItem(title: title, action: selector, keyEquivalent: "")
         action.target = self
@@ -261,6 +265,14 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     }
     menu.addItem(.separator())
     add(menu, "Open Library", #selector(openLibrary))
+    // Wave 20261201002821: the panel is Swift's (`ui.requested import.pick`
+    // comes back here), the storyboard opens in Dart's editor.
+    add(menu, "Import\u{2026}", #selector(importFiles))
+    let storyboard = add(menu, "New Storyboard\u{2026}", #selector(newStoryboard))
+    storyboard.toolTip =
+      storyboardSources.isEmpty
+      ? "Opens the library: select captures there, then New Storyboard."
+      : "A storyboard of the \(storyboardSources.count) recent captures, oldest first."
     add(menu, "Settings\u{2026}", #selector(openSettings))
     menu.addItem(.separator())
     let quit = add(menu, "Quit ShowOff", #selector(quit))
@@ -322,7 +334,11 @@ final class StatusItemController: NSObject, NSMenuDelegate {
 
   private static func title(_ capture: CaptureItem) -> String {
     let name = [capture.title, capture.source?.app, capture.source?.kind.capitalized]
-      .compactMap { $0 }.first { !$0.isEmpty } ?? "Capture"
+      .compactMap { $0 }.first { !$0.isEmpty } ?? (capture.isStoryboard ? "Storyboard" : "Capture")
+    if capture.isStoryboard {
+      let slides = capture.slides ?? 0
+      return "\(name)   \(slides) slide\(slides == 1 ? "" : "s")"
+    }
     if capture.isVideo {
       let duration = RecordingController.format(ms: capture.durationMs ?? 0)
       return "\(name)   \(duration)   \(capture.widthPx) \u{00D7} \(capture.heightPx)"
@@ -379,6 +395,35 @@ final class StatusItemController: NSObject, NSMenuDelegate {
   @objc private func openLibrary() { request("library.open") }
   @objc private func openSettings() { request("settings.open") }
   @objc private func showExports() { request("export.queue") }
+  @objc private func importFiles() { request("import.pick") }
+
+  /// The recent captures a storyboard is made of: stills and recordings
+  /// (not other storyboards), oldest first so the slides follow the order
+  /// they were captured in.
+  private var storyboardSources: [CaptureItem] {
+    recents.filter { !$0.isStoryboard }.reversed()
+  }
+
+  /// "New Storyboard…": a storyboard of the recent captures, opened in the
+  /// video editor. With no recent capture, the library opens instead, where
+  /// captures are selected and "New storyboard" (⇧⌘N) is pressed.
+  @objc private func newStoryboard() {
+    let ids = storyboardSources.map(\.id)
+    guard !ids.isEmpty else { return request("library.open") }
+    Task {
+      do {
+        let board: CaptureItem = try await client.call(.storyboardCreate, StoryboardCreateRequest(ids: ids))
+        try await client.send(.uiRequest, UiRequest(action: "editor.open", args: UiArgs(id: board.id)))
+      } catch {
+        NSLog("showoff: storyboard.create failed: %@", String(describing: error))
+        let problem = error as? CoreError
+        onNotice?(
+          problem?.isUnsupported == true
+            ? "Storyboards are not available in this build yet."
+            : "The storyboard could not be made: \(problem?.message ?? String(describing: error))")
+      }
+    }
+  }
 
   /// Ask the Dart side to open one of its windows.
   private func request(_ action: String) {

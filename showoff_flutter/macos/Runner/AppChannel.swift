@@ -8,9 +8,25 @@ import FlutterMacOS
 /// - `chooseSavePath` `{suggestedName, directory?}` -> `String?`
 /// - `chooseDirectory` `{directory?}` -> `String?`
 /// - `startFileDrag` `{paths: [String]}` -> null
+/// - `revealPath` `{path}` -> null
+///
+/// The presenter (wave 20261201002821; `Presenter.swift`). A window is named
+/// by `window` (the `NSWindow` address, Dart's `windowHandle.address`) or by
+/// `view` (its view id); an unknown window is `FlutterError not_found`.
+/// - `presenterEnter` `{window | view, display?: int}` ->
+///   `{display: int, width: double, height: double, scale: double}`:
+///   borderless, fills `display` (a `CGDirectDisplayID`, as in
+///   `capture.content`; null or unknown: the display of the window in
+///   front), above the menu bar and the Dock, key, pointer hidden after 2 s
+///   still. Calling it again moves it to another display.
+/// - `presenterExit` `{window | view}` -> null: the window as it was. Also
+///   done by itself when the window closes.
+/// - `windowDisplay` `{window | view}` -> `int?`: the display holding most of
+///   the window (for "the display the library is on").
 @MainActor
 final class AppChannel: NSObject, NSDraggingSource {
   private let channel: FlutterMethodChannel
+  private let presenter = PresenterController()
 
   init(messenger: FlutterBinaryMessenger) {
     channel = FlutterMethodChannel(name: "showoff/app", binaryMessenger: messenger)
@@ -76,6 +92,21 @@ final class AppChannel: NSObject, NSDraggingSource {
       }
       NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
       result(nil)
+    case "presenterEnter", "presenterExit", "windowDisplay":
+      guard let window = PresenterController.window(from: arguments) else {
+        result(FlutterError(code: "not_found", message: "\(call.method): no such window", details: nil))
+        return
+      }
+      switch call.method {
+      case "presenterEnter":
+        let display = (arguments["display"] as? NSNumber).map { CGDirectDisplayID(truncatingIfNeeded: $0.int64Value) }
+        result(presenter.enter(window, display: display))
+      case "presenterExit":
+        presenter.exit(window)
+        result(nil)
+      default:
+        result(PresenterController.display(of: window).map { NSNumber(value: $0) })
+      }
     default:
       result(FlutterMethodNotImplemented)
     }

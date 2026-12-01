@@ -27,6 +27,8 @@ enum CoreOp: UInt32 {
   /// Opens the media in the default app (wave 20261130195709).
   case libraryOpen = 54
   case libraryAckRecovered = 55
+  /// Copies images and videos from disk into the library (wave 20261201002821).
+  case libraryImport = 56
   case exportRun = 60
   // Edit session (wave 20261130164613). Swift itself uses these only in the
   // texture self-test (`TextureSelfTest.swift`); the editor is Dart's.
@@ -74,6 +76,9 @@ enum CoreOp: UInt32 {
   case exportCancel = 135
   case exportRetry = 136
   case exportRemove = 137
+  // Storyboards (wave 20261201002821). Swift sends only `storyboard.create`
+  // (status menu); the editor and the presenter are Dart's.
+  case storyboardCreate = 140
 }
 
 /// An error from the core, or from the transport (`code == "transport"`).
@@ -229,8 +234,12 @@ struct CaptureItem: Codable {
   var exportedUnixMs: UInt64? = nil
   /// When the video document last changed (contract, wave 20261130221546).
   var editedUnixMs: UInt64? = nil
+  // Wave 20261201002821.
+  /// A storyboard's number of slides.
+  var slides: UInt32? = nil
 
   var isVideo: Bool { kind == "video" }
+  var isStoryboard: Bool { kind == "storyboard" }
 }
 
 struct LastRegion: Codable {
@@ -307,6 +316,9 @@ struct ExportReply: Codable {
 struct UiArgs: Codable {
   var mode: String?
   var id: String?
+  /// `import.pick` (wave 20261201002821): the video session the picked
+  /// files go to, when Dart asked from an editor. Passed back to Dart as is.
+  var openIn: UInt64? = nil
 }
 
 struct UiRequest: Encodable {
@@ -439,6 +451,31 @@ struct ExportJobsReply: Codable {
 /// `export.cancel`, `export.retry`, `export.remove`.
 struct ExportJobRequest: Encodable {
   let job: UInt64
+}
+
+// MARK: Import and storyboards (wave 20261201002821)
+
+/// `library.import`. Swift sends it only when Dart does not take the files
+/// (no handler on `showoff/files`).
+struct ImportRequest: Encodable {
+  let paths: [String]
+  var openIn: UInt64? = nil
+}
+
+struct ImportFailure: Codable {
+  let path: String
+  let code: String
+  let message: String
+}
+
+struct ImportResult: Codable {
+  let items: [CaptureItem]
+  let failed: [ImportFailure]
+}
+
+struct StoryboardCreateRequest: Encodable {
+  let ids: [String]
+  var title: String? = nil
 }
 
 /// An event from the core, decoded.

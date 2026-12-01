@@ -18,6 +18,7 @@ class AppDelegate: FlutterAppDelegate {
   private var appChannel: AppChannel?
   private var native: NativeApp?
   private var textureChannel: TextureChannel?
+  private var filesChannel: FilesChannel?
   private var textureSelfTest: TextureSelfTest?
 
   override func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -54,8 +55,21 @@ class AppDelegate: FlutterAppDelegate {
     MainActor.assumeIsolated {
       appChannel = AppChannel(messenger: registrar.messenger)
       textureChannel = TextureChannel(messenger: registrar.messenger, registry: registrar.textures)
+      // Drops on Flutter windows and the import panel (wave 20261201002821).
+      let files = FilesChannel(messenger: registrar.messenger)
+      files.client = native?.client
+      native?.onImportPick = { [weak files] openIn in files?.pick(openIn: openIn) }
+      filesChannel = files
     }
     engine.run(withEntrypoint: nil)
+    if let spec = ProcessInfo.processInfo.environment["SHOWOFF_DEBUG_OPEN"], !spec.isEmpty {
+      // DEBUG HOOK (decision 10): once Dart listens, so the request is seen.
+      MainActor.assumeIsolated {
+        filesChannel?.whenDartListens(timeout: 10) { [weak self] in
+          MainActor.assumeIsolated { self?.native?.sendDebugOpen(spec) }
+        }
+      }
+    }
     if let mode = ProcessInfo.processInfo.environment["SHOWOFF_DEBUG_TEXTURE"], !mode.isEmpty {
       // DEBUG SELF-TEST: see TextureSelfTest.swift. Quits the app when done.
       MainActor.assumeIsolated {

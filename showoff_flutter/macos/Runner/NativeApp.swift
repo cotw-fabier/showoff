@@ -31,6 +31,9 @@ final class NativeApp {
   private var bench: OverlayBench?
   /// Export jobs whose completion was already shown in the corner.
   private var exportsShown: Set<UInt64> = []
+  /// `ui.requested import.pick` (wave 20261201002821): the open panel, in
+  /// `FilesChannel`, with the args' `open_in`.
+  var onImportPick: ((UInt64?) -> Void)?
 
   init(library: CoreLibrary) throws {
     client = CoreClient(library: library)
@@ -61,6 +64,7 @@ final class NativeApp {
     statusItem.onStopRecording = { [weak self] in self?.recording.stop() }
     statusItem.onTogglePause = { [weak self] in self?.recording.togglePause() }
     statusItem.onMarker = { [weak self] in self?.recording.marker() }
+    statusItem.onNotice = { [weak self] text in self?.thumbnail.showMessage(text) }
     recording.onStatus = { [weak self] state, elapsed in self?.statusItem.setRecording(state, elapsedMs: elapsed) }
     recording.onNotice = { [weak self] text in self?.thumbnail.showMessage(text) }
     recording.onLateFailure = { [weak self] id, message in
@@ -121,6 +125,34 @@ final class NativeApp {
         ].compactMap { $0 }
         if !parts.isEmpty {
           FileHandle.standardError.write(Data("showoff[swift] windows \(parts.joined(separator: " "))\n".utf8))
+        }
+      }
+    }
+  }
+
+  /// DEBUG HOOK (wave 20261201002821, decision 10): `SHOWOFF_DEBUG_OPEN`
+  /// sends its `ui.request`s once at launch, for scripted runs that cannot
+  /// open a window by posted clicks. Comma-separated entries:
+  /// `<action>:<id>` sends `{action, args:{id}}` (`editor.open:01J…`,
+  /// `narrate.open:01J…`, `library.open:01J…`); `<action>` with a dot sends it
+  /// with no args; a bare name is `<name>.open` (`library`, `settings`, as
+  /// Dart's M3 hook read it). Called once Dart answers on `showoff/files`.
+  func sendDebugOpen(_ spec: String) {
+    for entry in spec.split(separator: ",").map({ $0.trimmingCharacters(in: .whitespaces) }) where !entry.isEmpty {
+      var request: UiRequest
+      if let colon = entry.firstIndex(of: ":") {
+        let action = String(entry[..<colon])
+        let id = String(entry[entry.index(after: colon)...])
+        request = UiRequest(action: action, args: id.isEmpty ? nil : UiArgs(id: id))
+      } else {
+        request = UiRequest(action: entry.contains(".") ? entry : "\(entry).open")
+      }
+      FileHandle.standardError.write(Data("showoff[swift] SHOWOFF_DEBUG_OPEN -> \(request.action) \(request.args?.id ?? "")\n".utf8))
+      Task {
+        do {
+          try await client.send(.uiRequest, request)
+        } catch {
+          NSLog("showoff: SHOWOFF_DEBUG_OPEN %@ failed: %@", request.action, String(describing: error))
         }
       }
     }
@@ -195,7 +227,11 @@ final class NativeApp {
     case .uiRequested(let action, let args):
       if action == "overlay.open" {
         requestOverlay(args?.mode.flatMap(OverlayMode.init(rawValue:)) ?? .region)
-      } else if ["library.open", "settings.open", "editor.open", "export.queue"].contains(action) {
+      } else if action == "import.pick" {
+        // Dart's ⌘I and the status menu's Import… both come here; Swift
+        // owns the panel and hands the paths to Dart (`FilesChannel`).
+        onImportPick?(args?.openIn)
+      } else if ["library.open", "settings.open", "editor.open", "export.queue", "narrate.open"].contains(action) {
         // Dart opens or re-shows the window; a window that already exists
         // makes no channel call, so the activation is done from here too.
         AppChannel.bringForward(whenAWindowIsOpen: true)
