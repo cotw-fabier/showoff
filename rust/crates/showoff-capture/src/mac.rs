@@ -117,7 +117,7 @@ fn sc_error(e: &impl std::fmt::Display) -> CaptureError {
 
 /// The display holding the largest part of `frame`; the main display if none
 /// does.
-fn display_of(frame: &Rect, displays: &[DisplayInfo]) -> u32 {
+pub(crate) fn display_of(frame: &Rect, displays: &[DisplayInfo]) -> u32 {
     displays
         .iter()
         .map(|d| (d.id, frame.intersection_area(&d.frame)))
@@ -499,6 +499,40 @@ impl MacBackend {
         }
         let cached = self.fetch_blocking()?;
         Self::build_stream_filter(&cached, target)
+    }
+
+    /// A content filter for a whole `display`, for the live lens stream,
+    /// without a runtime: from the cache when it can serve, else fetched
+    /// (about 55 ms). With `exclude_own` this process's windows are left out
+    /// (all of them, including ones opened later), as for a display still.
+    pub(crate) fn live_display_filter(
+        &self,
+        display: u32,
+        exclude_own: bool,
+    ) -> Result<(SCContentFilter, DisplayInfo), CaptureError> {
+        if sys::displays_asleep() {
+            return Err(CaptureError::DisplaysAsleep);
+        }
+        let target = Target::Display { display };
+        let cached = self.cache.lock().clone();
+        let cached = match cached {
+            Some(c) if Self::usable_for_stream(&c, &target) => c,
+            _ => self.fetch_blocking()?,
+        };
+        let info = sys::display_info(display).ok_or(CaptureError::DisplayNotFound(display))?;
+        let filter = if exclude_own {
+            Self::display_filter(&cached, display)?
+        } else {
+            let sc_display = cached
+                .display(display)
+                .ok_or(CaptureError::DisplayNotFound(display))?;
+            SCContentFilter::create()
+                .with_display(sc_display)
+                .with_excluding_windows(&[])
+                .build()
+                .map_err(|e| CaptureError::Backend(e.to_string()))?
+        };
+        Ok((filter, info))
     }
 
     fn build_stream_filter(cached: &Cached, target: &Target) -> Result<StreamFilter, CaptureError> {

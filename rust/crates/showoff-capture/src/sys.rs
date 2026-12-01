@@ -48,6 +48,9 @@ unsafe extern "C" {
     fn CGDisplayModeGetWidth(mode: *mut c_void) -> usize;
     fn CGDisplayModeRelease(mode: *mut c_void);
     safe fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> CFTypeRef;
+    safe fn CGWindowListCreate(option: u32, relative_to: u32) -> CFTypeRef;
+    fn CGWindowListCreateDescriptionFromArray(window_array: CFTypeRef) -> CFTypeRef;
+    fn CGRectMakeWithDictionaryRepresentation(dict: CFTypeRef, rect: *mut CGRect) -> bool;
     fn CGColorSpaceCreateWithName(name: CFTypeRef) -> *mut c_void;
     fn CGColorSpaceCopyICCData(space: *mut c_void) -> CFTypeRef;
     fn CGColorSpaceRelease(space: *mut c_void);
@@ -56,6 +59,8 @@ unsafe extern "C" {
     static kCGWindowLayer: CFTypeRef;
     static kCGWindowOwnerPID: CFTypeRef;
     static kCGWindowAlpha: CFTypeRef;
+    static kCGWindowBounds: CFTypeRef;
+    static kCGWindowIsOnscreen: CFTypeRef;
     static kCGColorSpaceSRGB: CFTypeRef;
     static kCGColorSpaceDisplayP3: CFTypeRef;
 }
@@ -65,6 +70,13 @@ unsafe extern "C" {
     fn CFRelease(cf: CFTypeRef);
     fn CFRetain(cf: CFTypeRef) -> CFTypeRef;
     fn CFArrayGetCount(array: CFTypeRef) -> CFIndex;
+    fn CFArrayCreate(
+        allocator: CFTypeRef,
+        values: *const *const c_void,
+        count: CFIndex,
+        callbacks: *const c_void,
+    ) -> CFTypeRef;
+    fn CFBooleanGetValue(boolean: CFTypeRef) -> u8;
     fn CFArrayGetValueAtIndex(array: CFTypeRef, index: CFIndex) -> CFTypeRef;
     fn CFDictionaryGetValue(dict: CFTypeRef, key: CFTypeRef) -> CFTypeRef;
     fn CFNumberGetValue(number: CFTypeRef, the_type: CFIndex, value: *mut c_void) -> u8;
@@ -171,6 +183,11 @@ pub(crate) struct CgWindow {
     pub layer: i32,
     pub pid: i32,
     pub alpha: f64,
+    /// Frame in global points (top-left origin), without the shadow.
+    pub bounds: Rect,
+    /// `kCGWindowIsOnscreen`: on screen in the current Space, not
+    /// minimised or hidden.
+    pub on_screen: bool,
 }
 
 /// A CoreFoundation object we own, released on drop.
@@ -215,16 +232,89 @@ fn window_list(option: u32, relative_to: u32) -> Vec<CgWindow> {
         return Vec::new();
     }
     let array = Owned(array);
-    // SAFETY: `array.0` is a live CFArray of CFDictionary owned by `array`
-    // for the whole block. Values returned by the Get functions are borrowed
-    // from it and not used after it. The key statics are CFStrings exported
-    // by CoreGraphics and valid for the life of the process. Each number is
-    // null-checked before it is read into a correctly sized local.
+    // SAFETY: `array.0` is a live CFArray of window dictionaries, owned by
+    // `array` for the duration of the call.
+    unsafe { parse_descriptions(array.0) }
+}
+
+/// Ids of the on-screen windows of every process, **front to back**,
+/// desktop elements left out. Ids only: cheaper than [`on_screen_windows`].
+pub(crate) fn on_screen_ids() -> Vec<u32> {
+    let array = CGWindowListCreate(
+        K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY | K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS,
+        K_CG_NULL_WINDOW_ID,
+    );
+    if array.is_null() {
+        return Vec::new();
+    }
+    let array = Owned(array);
+    // SAFETY: `CGWindowListCreate` returns a CFArray whose values are
+    // `CGWindowID`s stored directly in the pointer slots (no callbacks); the
+    // array is alive for the block and each value is read as an integer,
+    // never dereferenced.
     unsafe {
         let count = CFArrayGetCount(array.0);
         let mut out = Vec::with_capacity(usize::try_from(count).unwrap_or(0));
         for i in 0..count {
-            let dict = CFArrayGetValueAtIndex(array.0, i);
+            let v = CFArrayGetValueAtIndex(array.0, i) as usize;
+            if let Ok(id) = u32::try_from(v) {
+                out.push(id);
+            }
+        }
+        out
+    }
+}
+
+/// The window-list entries of exactly these windows, whether on screen or
+/// not. A closed window has no entry. Order is not guaranteed.
+pub(crate) fn describe(ids: &[u32]) -> Vec<CgWindow> {
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    let values: Vec<*const c_void> = ids.iter().map(|&id| id as usize as *const c_void).collect();
+    let Ok(count) = CFIndex::try_from(values.len()) else {
+        return Vec::new();
+    };
+    // SAFETY: `values` holds `count` pointer-sized slots and outlives the
+    // call; with null callbacks CoreFoundation stores the values as they are
+    // (the documented way to build a `CGWindowID` array) and never
+    // dereferences them. The created array is owned by us and released by
+    // `Owned`.
+    let input =
+        unsafe { CFArrayCreate(std::ptr::null(), values.as_ptr(), count, std::ptr::null()) };
+    if input.is_null() {
+        return Vec::new();
+    }
+    let input = Owned(input);
+    // SAFETY: `input.0` is a live CFArray of window ids; the result follows
+    // the Create rule and is released by `Owned`.
+    let out = unsafe { CGWindowListCreateDescriptionFromArray(input.0) };
+    if out.is_null() {
+        return Vec::new();
+    }
+    let out = Owned(out);
+    // SAFETY: `out.0` is a live CFArray of window dictionaries, owned by
+    // `out` for the duration of the call.
+    unsafe { parse_descriptions(out.0) }
+}
+
+/// Reads the entries of a window-description array.
+///
+/// # Safety
+/// `array` must be a live CFArray of CFDictionary (as the `CGWindowList`
+/// functions return), alive for the duration of the call.
+unsafe fn parse_descriptions(array: CFTypeRef) -> Vec<CgWindow> {
+    // SAFETY: guaranteed by the caller for `array`. Values returned by the
+    // Get functions are borrowed from it and not used after it. The key
+    // statics are CFStrings exported by CoreGraphics and valid for the life
+    // of the process. Each value is null-checked before it is read into a
+    // correctly sized local; the bounds value is the dictionary
+    // `CGRectMakeWithDictionaryRepresentation` expects.
+    unsafe {
+        let count = CFArrayGetCount(array);
+        let mut out = Vec::with_capacity(usize::try_from(count).unwrap_or(0));
+        for i in 0..count {
+            let dict = CFArrayGetValueAtIndex(array, i);
             if dict.is_null() {
                 continue;
             }
@@ -246,15 +336,73 @@ fn window_list(option: u32, relative_to: u32) -> Vec<CgWindow> {
                 }
                 v
             };
+            let bounds = {
+                let b = CFDictionaryGetValue(dict, kCGWindowBounds);
+                let mut r = CGRect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 0.0,
+                    h: 0.0,
+                };
+                if !b.is_null() {
+                    CGRectMakeWithDictionaryRepresentation(b, &raw mut r);
+                }
+                Rect::new(r.x, r.y, r.w, r.h)
+            };
+            let on_screen = {
+                let b = CFDictionaryGetValue(dict, kCGWindowIsOnscreen);
+                !b.is_null() && CFBooleanGetValue(b) != 0
+            };
             out.push(CgWindow {
                 id: id.cast_unsigned(),
                 layer: int(kCGWindowLayer).unwrap_or(0),
                 pid: int(kCGWindowOwnerPID).unwrap_or(0),
                 alpha,
+                bounds,
+                on_screen,
             });
         }
         out
     }
+}
+
+#[link(name = "System", kind = "dylib")]
+unsafe extern "C" {
+    safe fn mach_absolute_time() -> u64;
+    fn mach_timebase_info(info: *mut MachTimebase) -> i32;
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct MachTimebase {
+    numer: u32,
+    denom: u32,
+}
+
+fn timebase() -> (u32, u32) {
+    static TB: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
+    *TB.get_or_init(|| {
+        let mut tb = MachTimebase::default();
+        // SAFETY: `tb` is a valid out pointer for the duration of the call.
+        let err = unsafe { mach_timebase_info(&raw mut tb) };
+        if err != 0 || tb.denom == 0 {
+            (1, 1)
+        } else {
+            (tb.numer, tb.denom)
+        }
+    })
+}
+
+/// Host ticks (`mach_absolute_time`) to nanoseconds.
+pub(crate) fn ticks_to_ns(ticks: u64) -> u64 {
+    let (numer, denom) = timebase();
+    let ns = u128::from(ticks) * u128::from(numer) / u128::from(denom);
+    u64::try_from(ns).unwrap_or(u64::MAX)
+}
+
+/// Host time in nanoseconds: the clock ScreenCaptureKit stamps frames with.
+pub(crate) fn host_ns() -> u64 {
+    ticks_to_ns(mach_absolute_time())
 }
 
 /// `NSScreen.localizedName` for every screen, keyed by display id.

@@ -15,10 +15,14 @@
 //! - windows of the current process are never in it;
 //! - a region is exact to the pixel at the display's scale.
 //!
+//! Live annotation (M6) adds [`window_at`], [`WindowWatch`] and
+//! [`LiveStream`]; see `docs/notes/20261201065826-2.md`.
+//!
 //! Every final binary that links this crate needs the link argument
 //! `-Wl,-rpath,/usr/lib/swift` (see `build.rs`).
 
 mod geometry;
+mod live;
 mod mac;
 mod surface;
 mod sys;
@@ -26,7 +30,11 @@ mod sys;
 use std::future::Future;
 use std::sync::OnceLock;
 
-pub use geometry::{PixelRect, Rect, snap_to_pixels};
+pub use geometry::{PixelRect, Point, Rect, snap_to_pixels};
+pub use live::{
+    LIVE_FPS, LiveFrame, LiveStats, LiveStream, MAX_APP_LAYER, WATCH_ACTIVE_FOR, WATCH_HZ,
+    WATCH_IDLE_HZ, WindowGeom, WindowInfo, WindowWatch, window_at,
+};
 pub use mac::MacBackend;
 pub use surface::Surface;
 
@@ -460,4 +468,11 @@ pub fn window_exists(window: u32) -> bool {
 #[must_use]
 pub fn display_online(display: u32) -> bool {
     sys::displays().contains(&display)
+}
+
+/// Host time (`mach_absolute_time`) in nanoseconds: the clock of
+/// [`LiveFrame::host_ns`] and of `showoff_record::host_time_ns`.
+#[must_use]
+pub fn host_time_ns() -> u64 {
+    sys::host_ns()
 }

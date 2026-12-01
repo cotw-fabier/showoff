@@ -29,6 +29,87 @@ impl Rect {
         let h = (self.y + self.h).min(other.y + other.h) - self.y.max(other.y);
         if w > 0.0 && h > 0.0 { w * h } else { 0.0 }
     }
+
+    /// Whether `p` lies inside (left and top edges inclusive, right and
+    /// bottom exclusive).
+    #[must_use]
+    pub fn contains(&self, p: Point) -> bool {
+        p.x >= self.x && p.x < self.x + self.w && p.y >= self.y && p.y < self.y + self.h
+    }
+
+    /// The overlap with `other`, `None` when they do not overlap.
+    #[must_use]
+    pub fn intersect(&self, other: &Self) -> Option<Self> {
+        let x0 = self.x.max(other.x);
+        let y0 = self.y.max(other.y);
+        let x1 = (self.x + self.w).min(other.x + other.w);
+        let y1 = (self.y + self.h).min(other.y + other.h);
+        (x1 > x0 && y1 > y0).then(|| Self::new(x0, y0, x1 - x0, y1 - y0))
+    }
+
+    /// The parts of `self` not covered by `other`: at most four
+    /// non-overlapping rectangles (full-width bands above and below, then
+    /// the pieces left and right of the overlap).
+    #[must_use]
+    pub fn subtract(&self, other: &Self) -> Vec<Self> {
+        let Some(cut) = self.intersect(other) else {
+            return vec![*self];
+        };
+        let mut out = Vec::with_capacity(4);
+        let (x1, y1) = (self.x + self.w, self.y + self.h);
+        let (cx1, cy1) = (cut.x + cut.w, cut.y + cut.h);
+        if cut.y > self.y {
+            out.push(Self::new(self.x, self.y, self.w, cut.y - self.y));
+        }
+        if cy1 < y1 {
+            out.push(Self::new(self.x, cy1, self.w, y1 - cy1));
+        }
+        if cut.x > self.x {
+            out.push(Self::new(self.x, cut.y, cut.x - self.x, cut.h));
+        }
+        if cx1 < x1 {
+            out.push(Self::new(cx1, cut.y, x1 - cx1, cut.h));
+        }
+        out
+    }
+}
+
+/// A point in global points, origin top-left of the main display, y down
+/// (the same space as [`Rect`] frames).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Point {
+    /// Horizontal position.
+    pub x: f64,
+    /// Vertical position.
+    pub y: f64,
+}
+
+impl Point {
+    /// A point from its coordinates.
+    #[must_use]
+    pub const fn new(x: f64, y: f64) -> Self {
+        Self { x, y }
+    }
+}
+
+/// Most rectangles a visible region is described with; past it the region
+/// is left as it is (a few slivers too many shown is better than a stall).
+pub(crate) const MAX_CLIP_RECTS: usize = 256;
+
+/// What is left of `frame` once every rectangle in `fronts` is taken away:
+/// non-overlapping rectangles, empty when it is fully covered.
+pub(crate) fn visible_parts(frame: Rect, fronts: impl IntoIterator<Item = Rect>) -> Vec<Rect> {
+    let mut parts = vec![frame];
+    for front in fronts {
+        if parts.is_empty() || parts.len() > MAX_CLIP_RECTS {
+            break;
+        }
+        if front.w <= 0.0 || front.h <= 0.0 {
+            continue;
+        }
+        parts = parts.iter().flat_map(|p| p.subtract(&front)).collect();
+    }
+    parts
 }
 
 /// A rectangle on a display's pixel grid, origin top-left of the display.
@@ -199,6 +280,59 @@ mod tests {
                 .abs()
                 < 1e-9
         );
+    }
+
+    fn area(rs: &[Rect]) -> f64 {
+        rs.iter().map(|r| r.w * r.h).sum()
+    }
+
+    #[test]
+    fn subtract_leaves_the_uncovered_parts() {
+        let a = Rect::new(0.0, 0.0, 100.0, 100.0);
+        // A hole in the middle: four pieces.
+        let parts = a.subtract(&Rect::new(25.0, 25.0, 50.0, 50.0));
+        assert_eq!(parts.len(), 4);
+        assert!((area(&parts) - 7500.0).abs() < 1e-9);
+        // A corner: two pieces.
+        let parts = a.subtract(&Rect::new(50.0, 50.0, 100.0, 100.0));
+        assert_eq!(parts.len(), 2);
+        assert!((area(&parts) - 7500.0).abs() < 1e-9);
+        // Disjoint: unchanged. Covering: nothing.
+        assert_eq!(a.subtract(&Rect::new(200.0, 0.0, 10.0, 10.0)), vec![a]);
+        assert!(a.subtract(&Rect::new(-1.0, -1.0, 200.0, 200.0)).is_empty());
+    }
+
+    #[test]
+    fn visible_parts_do_not_overlap_and_add_up() {
+        let frame = Rect::new(100.0, 100.0, 400.0, 300.0);
+        let fronts = [
+            Rect::new(50.0, 50.0, 200.0, 200.0),
+            Rect::new(300.0, 200.0, 400.0, 100.0),
+            Rect::new(150.0, 350.0, 50.0, 500.0),
+        ];
+        let parts = visible_parts(frame, fronts);
+        for (i, p) in parts.iter().enumerate() {
+            assert!(p.w > 0.0 && p.h > 0.0);
+            assert!(frame.intersect(p) == Some(*p), "inside the frame");
+            for f in &fronts {
+                assert!(p.intersect(f).is_none(), "{p:?} overlaps {f:?}");
+            }
+            for q in &parts[i + 1..] {
+                assert!(p.intersect(q).is_none(), "{p:?} overlaps {q:?}");
+            }
+        }
+        // 120000 - 150*150 (first) - 200*100 (second) - 50*50 (third)
+        assert!((area(&parts) - (120_000.0 - 22_500.0 - 20_000.0 - 2_500.0)).abs() < 1e-6);
+        assert!(visible_parts(frame, [Rect::new(0.0, 0.0, 1000.0, 1000.0)]).is_empty());
+    }
+
+    #[test]
+    fn contains_is_half_open() {
+        let a = Rect::new(0.0, 0.0, 10.0, 10.0);
+        assert!(a.contains(Point::new(0.0, 0.0)));
+        assert!(a.contains(Point::new(9.9, 9.9)));
+        assert!(!a.contains(Point::new(10.0, 5.0)));
+        assert!(!a.contains(Point::new(-0.1, 5.0)));
     }
 
     #[test]
