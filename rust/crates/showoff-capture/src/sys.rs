@@ -25,7 +25,9 @@ struct CGRect {
     h: f64,
 }
 
+const K_CG_WINDOW_LIST_OPTION_ALL: u32 = 0;
 const K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY: u32 = 1 << 0;
+const K_CG_WINDOW_LIST_OPTION_INCLUDING_WINDOW: u32 = 1 << 3;
 const K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS: u32 = 1 << 4;
 const K_CG_NULL_WINDOW_ID: u32 = 0;
 const K_CF_NUMBER_SINT32_TYPE: CFIndex = 3;
@@ -185,10 +187,30 @@ impl Drop for Owned {
 /// On-screen windows of every process, **front to back**, desktop elements
 /// left out. Needs no permission (titles are not read here).
 pub(crate) fn on_screen_windows() -> Vec<CgWindow> {
-    let array = CGWindowListCopyWindowInfo(
+    window_list(
         K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY | K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS,
         K_CG_NULL_WINDOW_ID,
-    );
+    )
+}
+
+/// Whether this process has any window at all, on screen or not.
+pub(crate) fn own_windows_exist() -> bool {
+    let pid = std::process::id().cast_signed();
+    window_list(K_CG_WINDOW_LIST_OPTION_ALL, K_CG_NULL_WINDOW_ID)
+        .iter()
+        .any(|w| w.pid == pid)
+}
+
+/// Whether a window with this id still exists (on screen, minimised, on
+/// another Space or hidden: anything but closed).
+pub(crate) fn window_exists(id: u32) -> bool {
+    window_list(K_CG_WINDOW_LIST_OPTION_INCLUDING_WINDOW, id)
+        .iter()
+        .any(|w| w.id == id)
+}
+
+fn window_list(option: u32, relative_to: u32) -> Vec<CgWindow> {
+    let array = CGWindowListCopyWindowInfo(option, relative_to);
     if array.is_null() {
         return Vec::new();
     }

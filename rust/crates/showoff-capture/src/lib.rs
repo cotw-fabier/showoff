@@ -234,6 +234,65 @@ impl Still {
     }
 }
 
+/// What a screen stream of a [`Target`] needs: the ScreenCaptureKit content
+/// filter and the geometry to configure the stream with.
+///
+/// Built by [`stream_filter`] with the same exclusions as a still: our own
+/// windows are never in it (a display or region filter excludes this whole
+/// application, so windows it opens later stay out too; a window filter
+/// shows only that window). `showoff-record` configures its stream from it.
+pub struct StreamFilter {
+    filter: screencapturekit::stream::content_filter::SCContentFilter,
+    /// The target this filter was built for.
+    pub target: Target,
+    /// Region targets: the part of the display to stream, in points
+    /// relative to the display's top-left corner, already snapped to the
+    /// pixel grid. `None` streams the whole filter content.
+    pub source_rect: Option<Rect>,
+    /// Width of the streamed frames in pixels (native, never scaled).
+    pub width_px: u32,
+    /// Height of the streamed frames in pixels.
+    pub height_px: u32,
+    /// Pixels per point of the source.
+    pub scale: f64,
+    /// The display streamed, or the display the window is mostly on.
+    pub display: u32,
+    /// Window targets: the window id.
+    pub window: Option<u32>,
+    /// Whether the filter has a handle on this process to exclude it. False
+    /// only for a display or region filter built while this process had no
+    /// window at all; a stream should rebuild its filter (with
+    /// [`stream_filter_blocking`]) once [`own_windows_exist`] turns true.
+    pub excludes_own_app: bool,
+    /// What is being captured, as for a still.
+    pub source: Source,
+}
+
+impl StreamFilter {
+    /// The ScreenCaptureKit content filter.
+    #[must_use]
+    pub const fn content_filter(
+        &self,
+    ) -> &screencapturekit::stream::content_filter::SCContentFilter {
+        &self.filter
+    }
+}
+
+impl std::fmt::Debug for StreamFilter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StreamFilter")
+            .field("target", &self.target)
+            .field("source_rect", &self.source_rect)
+            .field("width_px", &self.width_px)
+            .field("height_px", &self.height_px)
+            .field("scale", &self.scale)
+            .field("display", &self.display)
+            .field("window", &self.window)
+            .field("excludes_own_app", &self.excludes_own_app)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Why a capture call failed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CaptureError {
@@ -347,4 +406,52 @@ pub async fn still(target: &Target, opts: &StillOptions) -> Result<Still, Captur
 /// As [`still`] for a display target.
 pub async fn snapshot(display: u32) -> Result<Surface, CaptureError> {
     backend().snapshot(display).await
+}
+
+/// The content filter and geometry for a screen stream of `target`, with the
+/// same exclusions as [`still`]. Uses the shareable-content cache that
+/// [`content`] fills, so it costs nothing measurable when the cache is warm.
+///
+/// Geometry is read live. Region pixel sizes follow [`snap_to_pixels`];
+/// window sizes are the window's frame at its display's scale (no shadow).
+///
+/// # Errors
+/// [`CaptureError::PermissionDenied`] without Screen Recording;
+/// [`CaptureError::DisplayNotFound`], [`CaptureError::WindowNotFound`],
+/// [`CaptureError::OwnWindow`] or [`CaptureError::InvalidRegion`] for a bad
+/// target; [`CaptureError::DisplaysAsleep`]; [`CaptureError::Timeout`] or
+/// [`CaptureError::Backend`] if the system fails.
+pub async fn stream_filter(target: &Target) -> Result<StreamFilter, CaptureError> {
+    backend().stream_filter(target).await
+}
+
+/// [`stream_filter`] for a thread outside a tokio runtime. Always fetches
+/// shareable content, so it costs about 55 ms more.
+///
+/// # Errors
+/// As [`stream_filter`].
+pub fn stream_filter_blocking(target: &Target) -> Result<StreamFilter, CaptureError> {
+    backend().stream_filter_blocking(target)
+}
+
+/// Whether this process has any window, on screen or not. Needs no
+/// permission.
+#[must_use]
+pub fn own_windows_exist() -> bool {
+    sys::own_windows_exist()
+}
+
+/// Whether the window still exists: false once it is closed (minimised,
+/// hidden or on another Space still counts as existing). Needs no
+/// permission.
+#[must_use]
+pub fn window_exists(window: u32) -> bool {
+    sys::window_exists(window)
+}
+
+/// Whether the display is online and not a mirror. False once it is
+/// unplugged.
+#[must_use]
+pub fn display_online(display: u32) -> bool {
+    sys::displays().contains(&display)
 }

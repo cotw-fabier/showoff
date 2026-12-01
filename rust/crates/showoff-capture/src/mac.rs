@@ -9,7 +9,9 @@ use parking_lot::Mutex;
 use screencapturekit::async_api::{AsyncSCScreenshotManager, AsyncSCShareableContent};
 use screencapturekit::cg::CGRect;
 use screencapturekit::cm::CMSampleBufferExt;
-use screencapturekit::shareable_content::{SCDisplay, SCRunningApplication, SCWindow};
+use screencapturekit::shareable_content::{
+    SCDisplay, SCRunningApplication, SCShareableContent, SCWindow,
+};
 use screencapturekit::stream::configuration::pixel_format::PixelFormat;
 use screencapturekit::stream::configuration::{SCCaptureResolutionType, SCStreamConfiguration};
 use screencapturekit::stream::content_filter::SCContentFilter;
@@ -18,7 +20,7 @@ use crate::geometry::{PixelRect, points_to_pixels, snap_to_pixels};
 use crate::sys::{self, DisplayInfo};
 use crate::{
     CaptureBackend, CaptureError, ColorSpace, Content, Display, Permission, Rect, Source,
-    SourceKind, Still, StillOptions, Surface, Target, Window,
+    SourceKind, Still, StillOptions, StreamFilter, Surface, Target, Window,
 };
 
 /// Bound on one ScreenCaptureKit call. A still takes tens of milliseconds;
@@ -42,6 +44,26 @@ struct Cached {
 }
 
 impl Cached {
+    fn from_content(sc: &SCShareableContent) -> Self {
+        let pid = own_pid();
+        Self {
+            displays: sc
+                .displays()
+                .into_iter()
+                .map(|d| (d.display_id(), d))
+                .collect(),
+            windows: sc
+                .windows()
+                .into_iter()
+                .map(|w| (w.window_id(), w))
+                .collect(),
+            own_app: sc
+                .applications()
+                .into_iter()
+                .find(|a| a.process_id() == pid),
+        }
+    }
+
     fn display(&self, id: u32) -> Option<&SCDisplay> {
         self.displays.iter().find(|(i, _)| *i == id).map(|(_, d)| d)
     }
@@ -151,23 +173,21 @@ impl MacBackend {
             .await
             .map_err(|_| CaptureError::Timeout("listing shareable content"))?
             .map_err(|e| sc_error(&e))?;
-        let pid = own_pid();
-        let cached = Arc::new(Cached {
-            displays: sc
-                .displays()
-                .into_iter()
-                .map(|d| (d.display_id(), d))
-                .collect(),
-            windows: sc
-                .windows()
-                .into_iter()
-                .map(|w| (w.window_id(), w))
-                .collect(),
-            own_app: sc
-                .applications()
-                .into_iter()
-                .find(|a| a.process_id() == pid),
-        });
+        let cached = Arc::new(Cached::from_content(&sc));
+        *self.cache.lock() = Some(Arc::clone(&cached));
+        Ok(cached)
+    }
+
+    /// The blocking twin of [`Self::fetch`], for threads outside a runtime.
+    /// Bounded by the `screencapturekit` crate's own completion timeout.
+    fn fetch_blocking(&self) -> Result<Arc<Cached>, CaptureError> {
+        let _ = sys::main_display();
+        let sc = SCShareableContent::create()
+            .with_on_screen_windows_only(false)
+            .with_exclude_desktop_windows(false)
+            .get()
+            .map_err(|e| sc_error(&e))?;
+        let cached = Arc::new(Cached::from_content(&sc));
         *self.cache.lock() = Some(Arc::clone(&cached));
         Ok(cached)
     }
@@ -427,6 +447,147 @@ impl MacBackend {
             color_space: opts.color,
             source,
         })
+    }
+}
+
+impl MacBackend {
+    /// Whether `cached` can build a stream filter for `target`.
+    ///
+    /// Stricter than for stills: a stream lasts, so a display filter must
+    /// exclude this process if it has *any* window, shown or not (a panel
+    /// shown mid-recording must stay out of it).
+    fn usable_for_stream(c: &Cached, target: &Target) -> bool {
+        match *target {
+            Target::Window { window } => c.window(window).is_some(),
+            Target::Display { display } | Target::Region { display, .. } => {
+                c.display(display).is_some() && (c.own_app.is_some() || !sys::own_windows_exist())
+            }
+        }
+    }
+
+    /// The content filter and geometry of a stream of `target`; see
+    /// [`crate::stream_filter`].
+    ///
+    /// # Errors
+    /// As [`crate::stream_filter`].
+    pub async fn stream_filter(&self, target: &Target) -> Result<StreamFilter, CaptureError> {
+        if sys::displays_asleep() {
+            return Err(CaptureError::DisplaysAsleep);
+        }
+        let cached = self.cache.lock().clone();
+        let cached = match cached {
+            Some(c) if Self::usable_for_stream(&c, target) => c,
+            _ => self.fetch().await?,
+        };
+        match Self::build_stream_filter(&cached, target) {
+            Err(e) if worth_retrying(&e) => {
+                let fresh = self.fetch().await?;
+                Self::build_stream_filter(&fresh, target)
+            }
+            other => other,
+        }
+    }
+
+    /// [`Self::stream_filter`] for a thread outside a runtime; always
+    /// fetches shareable content (about 55 ms).
+    ///
+    /// # Errors
+    /// As [`crate::stream_filter`].
+    pub fn stream_filter_blocking(&self, target: &Target) -> Result<StreamFilter, CaptureError> {
+        if sys::displays_asleep() {
+            return Err(CaptureError::DisplaysAsleep);
+        }
+        let cached = self.fetch_blocking()?;
+        Self::build_stream_filter(&cached, target)
+    }
+
+    fn build_stream_filter(cached: &Cached, target: &Target) -> Result<StreamFilter, CaptureError> {
+        match *target {
+            Target::Display { display } | Target::Region { display, .. } => {
+                let info =
+                    sys::display_info(display).ok_or(CaptureError::DisplayNotFound(display))?;
+                let full = PixelRect {
+                    x: 0,
+                    y: 0,
+                    w: points_to_pixels(info.frame.w, info.scale),
+                    h: points_to_pixels(info.frame.h, info.scale),
+                };
+                let (px, source_rect, kind) = match target {
+                    Target::Region { rect, .. } => {
+                        let px = snap_to_pixels(rect, info.scale, full.w, full.h)
+                            .ok_or(CaptureError::InvalidRegion)?;
+                        let snapped = Rect::new(
+                            f64::from(px.x) / info.scale,
+                            f64::from(px.y) / info.scale,
+                            f64::from(px.w) / info.scale,
+                            f64::from(px.h) / info.scale,
+                        );
+                        (px, Some(snapped), SourceKind::Region)
+                    }
+                    _ => (full, None, SourceKind::Display),
+                };
+                let filter = Self::display_filter(cached, display)?;
+                Ok(StreamFilter {
+                    filter,
+                    target: *target,
+                    source_rect,
+                    width_px: px.w,
+                    height_px: px.h,
+                    scale: info.scale,
+                    display,
+                    window: None,
+                    excludes_own_app: cached.own_app.is_some(),
+                    source: Source {
+                        kind,
+                        app: None,
+                        window_title: None,
+                        display: Some(display),
+                    },
+                })
+            }
+            Target::Window { window } => {
+                let sc_window = cached
+                    .window(window)
+                    .ok_or(CaptureError::WindowNotFound(window))?;
+                let app = sc_window.owning_application();
+                if app.as_ref().is_some_and(|a| a.process_id() == own_pid()) {
+                    return Err(CaptureError::OwnWindow(window));
+                }
+                let filter = SCContentFilter::create()
+                    .with_window(sc_window)
+                    .build()
+                    .map_err(|e| CaptureError::Backend(e.to_string()))?;
+                let rect = filter.content_rect();
+                let scale = f64::from(filter.point_pixel_scale());
+                if rect.size.width <= 0.0 || rect.size.height <= 0.0 || scale <= 0.0 {
+                    return Err(CaptureError::WindowNotFound(window));
+                }
+                let displays: Vec<DisplayInfo> = sys::displays()
+                    .into_iter()
+                    .filter_map(sys::display_info)
+                    .collect();
+                let display = display_of(&to_rect(&sc_window.frame()), &displays);
+                Ok(StreamFilter {
+                    filter,
+                    target: *target,
+                    source_rect: None,
+                    width_px: points_to_pixels(rect.size.width, scale),
+                    height_px: points_to_pixels(rect.size.height, scale),
+                    scale,
+                    display,
+                    window: Some(window),
+                    // A single-window filter shows that window and nothing
+                    // else, so nothing of ours can appear in it.
+                    excludes_own_app: true,
+                    source: Source {
+                        kind: SourceKind::Window,
+                        app: app.map(|a| a.application_name()).filter(|s| !s.is_empty()),
+                        window_title: sc_window.title().filter(|s| !s.is_empty()),
+                        display: Some(display),
+                    },
+                })
+            }
+        }
     }
 }
 
