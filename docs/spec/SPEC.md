@@ -333,6 +333,14 @@ is compositor latency and is compensated at render time. The on-disk format
 is append-only, length-prefixed binary records that read back cleanly up to a
 truncation **[M0]**.
 
+The track also records the capture geometry, a `capture_frame` record (the
+global-point rect the whole frame shows and its pixels per point), written at
+video start and whenever a recorded window moves or resizes, so the editor
+can map points to video pixels. ScreenCaptureKit shrinks a window that grows
+past the recording size to fit, top-left aligned, and the record follows it.
+Recordings made before M3 lack it: a display recording falls back to the
+display's frame; otherwise cursor effects are off **[M3]**.
+
 ### 5.4 Annotations
 
 `showoff-annot` defines the objects once. For rendering they are lowered to
@@ -369,7 +377,20 @@ timeline, compositor and exporter, and **craft-libs** for codecs and formats.
   calls the texture's present function itself. Dart sends play, pause and
   seek only **[M0]**.
 - 4K preview is at the edge of 60 fps and scrubbing backward across a GOP
-  hitches. The recorder's GOP length and an edit proxy are M3 decisions.
+  hitches. The recorder keeps a 1 s key frame interval: 0.5 s cost 23 to
+  32 % more bitrate for a seek only about 10 % faster **[M3]**.
+- **Video editing [M3].** Our `VideoDocument` (`showoff-timeline`) is the
+  source of truth and holds the one undo stack; `showoff-craft` writes the
+  engine's track items directly (`Session::edit_sequence`, 0.3 to 0.8 ms an
+  edit) rather than replaying trim, razor and ripple commands, so a FilmCraft
+  revision bump must re-run its video tests. Eased keys are sampled into
+  linear keys every 1/60 s from the document's own evaluation, because the
+  engine's segment ease cannot express an outgoing ease exactly. The preview
+  plans tracks that do not change once per edit and only the moving ones
+  each frame, and pads every frame to a fixed layer count so the
+  compositor's upload cache holds one frame. A drawing with moving keys is
+  re-rasterised on the CPU each frame (about 0.3 to 2 ms); opacity keys are
+  free. The audio output's played frames are the master clock.
 - Where the engine lacks something we need (for example a cursor layer driven
   by the input track), the order of preference is: express it with existing
   engine features, then contribute upstream, then carry a small patch.
