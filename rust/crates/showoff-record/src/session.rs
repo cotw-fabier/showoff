@@ -1080,7 +1080,10 @@ impl Recording {
             let st = self.shared.state.lock();
             let left = st.timeline.start_after_ns.saturating_sub(now);
             (
-                st.timeline.origin_ns.is_none(),
+                // Only while countdown time is left: with no countdown (or
+                // once it ran out) the take is recording even if its first
+                // frame has not arrived yet.
+                st.timeline.origin_ns.is_none() && left > 0,
                 Duration::from_nanos(left),
                 st.timeline.is_paused(),
                 Duration::from_nanos(st.timeline.elapsed_at(now)),
