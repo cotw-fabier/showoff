@@ -99,7 +99,10 @@ struct Counts {
 /// State the tap callback, the poll thread and the caller share.
 pub(crate) struct Shared {
     options: InputOptions,
-    writer: Mutex<Option<Writer<File>>>,
+    /// One writer per track; `None` once that track is closed. The tap and
+    /// the poller write to every open track; per-track records
+    /// (`video_start`, `capture_frame`) go to one.
+    writers: Mutex<Vec<Option<Writer<File>>>>,
     first_error: Mutex<Option<String>>,
     counts: Counts,
     /// The tap's mach port, for re-enabling it from the callback.
@@ -111,10 +114,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Shared {
-    fn new(options: InputOptions, writer: Option<Writer<File>>) -> Self {
+    fn new(options: InputOptions, writers: Vec<Writer<File>>) -> Self {
         Self {
             options,
-            writer: Mutex::new(writer),
+            writers: Mutex::new(writers.into_iter().map(Some).collect()),
             first_error: Mutex::new(None),
             counts: Counts::default(),
             tap_port: AtomicPtr::new(std::ptr::null_mut()),
@@ -127,8 +130,22 @@ impl Shared {
         if event.is_keyboard() && !self.options.keys {
             return;
         }
-        let mut writer = lock(&self.writer);
-        let Some(writer) = writer.as_mut() else {
+        let record = Record::new(t_host_ns, event);
+        let mut writers = lock(&self.writers);
+        for writer in writers.iter_mut().flatten() {
+            if let Err(e) = writer.write(&record) {
+                self.note_error(&e);
+            }
+        }
+    }
+
+    /// Appends a record to track `index` only (a no-op once it is closed).
+    fn record_to(&self, index: usize, t_host_ns: u64, event: Event) {
+        if event.is_keyboard() && !self.options.keys {
+            return;
+        }
+        let mut writers = lock(&self.writers);
+        let Some(Some(writer)) = writers.get_mut(index) else {
             return;
         };
         if let Err(e) = writer.write(&Record::new(t_host_ns, event)) {
@@ -137,11 +154,17 @@ impl Shared {
     }
 
     fn flush(&self) {
-        if let Some(writer) = lock(&self.writer).as_mut()
-            && let Err(e) = writer.flush()
-        {
-            self.note_error(&e);
+        let mut writers = lock(&self.writers);
+        for writer in writers.iter_mut().flatten() {
+            if let Err(e) = writer.flush() {
+                self.note_error(&e);
+            }
         }
+    }
+
+    /// Takes track `index` out of the set: later records skip it.
+    fn take(&self, index: usize) -> Option<Writer<File>> {
+        lock(&self.writers).get_mut(index).and_then(Option::take)
     }
 
     fn note_error(&self, error: &std::io::Error) {
@@ -485,25 +508,17 @@ fn poll_cursor_image(shared: &Shared, t: u64, seen: &mut HashSet<u64>, last: &mu
     });
 }
 
-/// Records an input track until stopped. See the crate docs.
-pub struct InputRecorder {
-    path: PathBuf,
+/// The tap and poll threads and the writers they share: one or several
+/// tracks.
+struct Engine {
+    paths: Vec<PathBuf>,
     shared: Arc<Shared>,
     tap: Option<TapThread>,
     poller: Option<(Sender<()>, JoinHandle<()>)>,
     tap_ran: bool,
     started: Instant,
-    stopped: bool,
-}
-
-impl std::fmt::Debug for InputRecorder {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("InputRecorder")
-            .field("path", &self.path)
-            .field("options", &self.shared.options)
-            .field("tap", &self.tap_ran)
-            .finish_non_exhaustive()
-    }
+    /// Summaries of tracks closed early, by index.
+    closed: Vec<Option<InputSummary>>,
 }
 
 fn unix_ms() -> u64 {
@@ -513,35 +528,18 @@ fn unix_ms() -> u64 {
         .unwrap_or(0)
 }
 
-impl InputRecorder {
-    /// Creates the track at `path` (replacing any file there) and starts
-    /// recording.
-    ///
-    /// The event tap is created only when Input Monitoring is already
-    /// granted, so this never shows a permission prompt; without it the
-    /// position is polled and clicks, scrolls and keys are not recorded.
-    pub fn start(path: impl AsRef<Path>, options: InputOptions) -> Result<Self, InputError> {
-        let use_tap = permission_status() == Permission::Granted;
-        Self::start_inner(path.as_ref(), options, use_tap)
-    }
-
-    /// Like [`InputRecorder::start`] but never creates the event tap: the
-    /// cursor only, as a process without Input Monitoring records. For tests
-    /// and diagnostics.
-    pub fn start_without_tap(
-        path: impl AsRef<Path>,
-        options: InputOptions,
-    ) -> Result<Self, InputError> {
-        Self::start_inner(path.as_ref(), options, false)
-    }
-
-    fn start_inner(path: &Path, options: InputOptions, use_tap: bool) -> Result<Self, InputError> {
+impl Engine {
+    fn start(paths: &[PathBuf], options: InputOptions, use_tap: bool) -> Result<Self, InputError> {
         let tb = sys::timebase();
         let header = Header::new(sys::host_ns(), (tb.numer, tb.denom), unix_ms());
-        let writer = File::create(path)
-            .and_then(|file| Writer::new(file, &header))
-            .map_err(|e| InputError::io(path, e))?;
-        let shared = Arc::new(Shared::new(options, Some(writer)));
+        let mut writers = Vec::with_capacity(paths.len());
+        for path in paths {
+            let writer = File::create(path)
+                .and_then(|file| Writer::new(file, &header))
+                .map_err(|e| InputError::io(path, e))?;
+            writers.push(writer);
+        }
+        let shared = Arc::new(Shared::new(options, writers));
         // Where the pointer is at the start, before any move.
         if let Some(p) = sys::cursor_position() {
             shared.counts.moves.fetch_add(1, Ordering::Relaxed);
@@ -575,82 +573,40 @@ impl InputRecorder {
             }
         };
         Ok(Self {
-            path: path.to_owned(),
+            paths: paths.to_vec(),
             shared,
             tap,
             poller: Some(poller),
             tap_ran,
             started: Instant::now(),
-            stopped: false,
+            closed: vec![None; paths.len()],
         })
     }
 
-    /// The options it records with.
-    pub fn options(&self) -> InputOptions {
-        self.shared.options
-    }
-
-    /// Whether the event tap is running (false: cursor only).
-    pub fn has_tap(&self) -> bool {
-        self.tap_ran
-    }
-
-    /// Writes where video time zero is: the first video frame's timestamp
-    /// on the host clock.
-    pub fn video_start(&self, first_pts_host_ns: u64) {
-        self.shared
-            .record(first_pts_host_ns, Event::VideoStart { first_pts_host_ns });
-    }
-
-    /// Writes a mark now.
-    pub fn mark(&self, mark: Mark) {
-        self.mark_at(mark, sys::host_ns());
-    }
-
-    /// Writes a mark at a given host time (the recorder's own pause point,
-    /// for instance).
-    pub fn mark_at(&self, mark: Mark, t_host_ns: u64) {
-        self.shared.record(t_host_ns, Event::Mark(mark));
-    }
-
-    /// Writes what part of the screen the video shows from `t_host_ns` on
-    /// (a frame's timestamp): at video start and whenever a recorded window
-    /// moves or is resized. `showoff-record` reports it through
-    /// `RecordEvents::capture_frame`.
-    pub fn capture_frame(&self, t_host_ns: u64, frame: CaptureFrame) {
-        self.shared.record(t_host_ns, Event::CaptureFrame(frame));
-    }
-
-    /// Stops both threads, flushes and syncs the file, and says what was
-    /// recorded. Fails only if the final flush or sync fails.
-    pub fn stop(mut self) -> Result<InputSummary, InputError> {
-        self.shutdown()
-    }
-
-    fn shutdown(&mut self) -> Result<InputSummary, InputError> {
-        self.stopped = true;
-        if let Some(tap) = self.tap.take() {
-            tap.stop();
+    /// Flushes, syncs and closes one track.
+    fn close(&mut self, index: usize) -> Result<InputSummary, InputError> {
+        if let Some(Some(done)) = self.closed.get(index) {
+            return Ok(done.clone());
         }
-        if let Some((stop, join)) = self.poller.take() {
-            drop(stop);
-            let _ = join.join();
-        }
-        let writer = lock(&self.shared.writer).take();
-        let (records, bytes) = match writer {
+        let path = self
+            .paths
+            .get(index)
+            .cloned()
+            .ok_or_else(|| InputError::Start(format!("no input track {index}")))?;
+        let (records, bytes) = match self.shared.take(index) {
             Some(mut writer) => {
                 writer
                     .flush()
                     .and_then(|()| writer.get_ref().sync_all())
-                    .map_err(|e| InputError::io(&self.path, e))?;
+                    .map_err(|e| InputError::io(&path, e))?;
                 (writer.records(), writer.bytes())
             }
             None => (0, 0),
         };
         let c = &self.shared.counts;
         let get = |a: &AtomicU64| a.load(Ordering::Relaxed);
-        Ok(InputSummary {
-            path: self.path.clone(),
+        let summary = InputSummary {
+            path,
             records,
             bytes,
             moves: get(&c.moves),
@@ -663,7 +619,135 @@ impl InputRecorder {
             tap_disabled: get(&c.tap_disabled),
             write_error: lock(&self.shared.first_error).clone(),
             duration: self.started.elapsed(),
+        };
+        if let Some(slot) = self.closed.get_mut(index) {
+            *slot = Some(summary.clone());
+        }
+        Ok(summary)
+    }
+
+    /// Stops both threads, then closes every track still open. The first
+    /// error is returned after every track was tried.
+    fn stop(&mut self) -> Result<Vec<InputSummary>, InputError> {
+        if let Some(tap) = self.tap.take() {
+            tap.stop();
+        }
+        if let Some((stop, join)) = self.poller.take() {
+            drop(stop);
+            let _ = join.join();
+        }
+        let mut out = Vec::with_capacity(self.paths.len());
+        let mut first_err = None;
+        for i in 0..self.paths.len() {
+            match self.close(i) {
+                Ok(s) => out.push(s),
+                Err(e) => {
+                    first_err.get_or_insert(e);
+                }
+            }
+        }
+        match first_err {
+            Some(e) => Err(e),
+            None => Ok(out),
+        }
+    }
+}
+
+/// Records an input track until stopped. See the crate docs.
+pub struct InputRecorder {
+    engine: Engine,
+    stopped: bool,
+}
+
+impl std::fmt::Debug for InputRecorder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InputRecorder")
+            .field("path", &self.engine.paths.first())
+            .field("options", &self.engine.shared.options)
+            .field("tap", &self.engine.tap_ran)
+            .finish_non_exhaustive()
+    }
+}
+
+impl InputRecorder {
+    /// Creates the track at `path` (replacing any file there) and starts
+    /// recording.
+    ///
+    /// The event tap is created only when Input Monitoring is already
+    /// granted, so this never shows a permission prompt; without it the
+    /// position is polled and clicks, scrolls and keys are not recorded.
+    pub fn start(path: impl AsRef<Path>, options: InputOptions) -> Result<Self, InputError> {
+        let use_tap = permission_status() == Permission::Granted;
+        Self::start_inner(path.as_ref(), options, use_tap)
+    }
+
+    /// Like [`InputRecorder::start`] but never creates the event tap: the
+    /// cursor only, as a process without Input Monitoring records. For tests
+    /// and diagnostics.
+    pub fn start_without_tap(
+        path: impl AsRef<Path>,
+        options: InputOptions,
+    ) -> Result<Self, InputError> {
+        Self::start_inner(path.as_ref(), options, false)
+    }
+
+    fn start_inner(path: &Path, options: InputOptions, use_tap: bool) -> Result<Self, InputError> {
+        Ok(Self {
+            engine: Engine::start(&[path.to_owned()], options, use_tap)?,
+            stopped: false,
         })
+    }
+
+    /// The options it records with.
+    pub fn options(&self) -> InputOptions {
+        self.engine.shared.options
+    }
+
+    /// Whether the event tap is running (false: cursor only).
+    pub fn has_tap(&self) -> bool {
+        self.engine.tap_ran
+    }
+
+    /// Writes where video time zero is: the first video frame's timestamp
+    /// on the host clock.
+    pub fn video_start(&self, first_pts_host_ns: u64) {
+        self.engine
+            .shared
+            .record(first_pts_host_ns, Event::VideoStart { first_pts_host_ns });
+    }
+
+    /// Writes a mark now.
+    pub fn mark(&self, mark: Mark) {
+        self.mark_at(mark, sys::host_ns());
+    }
+
+    /// Writes a mark at a given host time (the recorder's own pause point,
+    /// for instance).
+    pub fn mark_at(&self, mark: Mark, t_host_ns: u64) {
+        self.engine.shared.record(t_host_ns, Event::Mark(mark));
+    }
+
+    /// Writes what part of the screen the video shows from `t_host_ns` on
+    /// (a frame's timestamp): at video start and whenever a recorded window
+    /// moves or is resized. `showoff-record` reports it through
+    /// `RecordEvents::capture_frame`.
+    pub fn capture_frame(&self, t_host_ns: u64, frame: CaptureFrame) {
+        self.engine
+            .shared
+            .record(t_host_ns, Event::CaptureFrame(frame));
+    }
+
+    /// Stops both threads, flushes and syncs the file, and says what was
+    /// recorded. Fails only if the final flush or sync fails.
+    pub fn stop(mut self) -> Result<InputSummary, InputError> {
+        self.shutdown()
+    }
+
+    fn shutdown(&mut self) -> Result<InputSummary, InputError> {
+        self.stopped = true;
+        let mut all = self.engine.stop()?;
+        all.pop()
+            .ok_or_else(|| InputError::Start("no input track".into()))
     }
 }
 
@@ -673,6 +757,138 @@ impl Drop for InputRecorder {
             && let Err(e) = self.shutdown()
         {
             log::warn!("input track not closed cleanly: {e}");
+        }
+    }
+}
+
+/// One event tap and cursor poller feeding several input tracks: one per
+/// live source of a show (wave 20261201054417 decision 4).
+///
+/// Pointer, click, scroll, key and cursor-image records go to every open
+/// track, so each is a complete M2/M3 input track. `video_start` and
+/// `capture_frame` go to one track: each source has its own first frame and
+/// its own geometry. Marks ([`MultiInputRecorder::mark_at`]) go to all,
+/// since a show pauses every source at once.
+pub struct MultiInputRecorder {
+    engine: Engine,
+    stopped: bool,
+}
+
+impl std::fmt::Debug for MultiInputRecorder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MultiInputRecorder")
+            .field("paths", &self.engine.paths)
+            .field("options", &self.engine.shared.options)
+            .field("tap", &self.engine.tap_ran)
+            .finish_non_exhaustive()
+    }
+}
+
+impl MultiInputRecorder {
+    /// Creates one track per path (replacing any file there) and starts
+    /// recording into all of them. Tap rules as [`InputRecorder::start`]:
+    /// created only when Input Monitoring is already granted.
+    pub fn start(paths: &[PathBuf], options: InputOptions) -> Result<Self, InputError> {
+        let use_tap = permission_status() == Permission::Granted;
+        Self::start_inner(paths, options, use_tap)
+    }
+
+    /// Like [`MultiInputRecorder::start`] but never creates the event tap
+    /// (cursor only).
+    pub fn start_without_tap(paths: &[PathBuf], options: InputOptions) -> Result<Self, InputError> {
+        Self::start_inner(paths, options, false)
+    }
+
+    fn start_inner(
+        paths: &[PathBuf],
+        options: InputOptions,
+        use_tap: bool,
+    ) -> Result<Self, InputError> {
+        if paths.is_empty() {
+            return Err(InputError::Start("no input track to record".into()));
+        }
+        Ok(Self {
+            engine: Engine::start(paths, options, use_tap)?,
+            stopped: false,
+        })
+    }
+
+    /// Number of tracks (open or closed).
+    pub fn len(&self) -> usize {
+        self.engine.paths.len()
+    }
+
+    /// Always false: a recorder has at least one track.
+    pub fn is_empty(&self) -> bool {
+        self.engine.paths.is_empty()
+    }
+
+    /// The options it records with.
+    pub fn options(&self) -> InputOptions {
+        self.engine.shared.options
+    }
+
+    /// Whether the event tap is running (false: cursor only).
+    pub fn has_tap(&self) -> bool {
+        self.engine.tap_ran
+    }
+
+    /// Video time zero of track `index`'s source.
+    pub fn video_start(&self, index: usize, first_pts_host_ns: u64) {
+        self.engine.shared.record_to(
+            index,
+            first_pts_host_ns,
+            Event::VideoStart { first_pts_host_ns },
+        );
+    }
+
+    /// The capture geometry of track `index`'s source from `t_host_ns` on.
+    pub fn capture_frame(&self, index: usize, t_host_ns: u64, frame: CaptureFrame) {
+        self.engine
+            .shared
+            .record_to(index, t_host_ns, Event::CaptureFrame(frame));
+    }
+
+    /// Writes a mark at `t_host_ns` on every open track.
+    pub fn mark_at(&self, mark: Mark, t_host_ns: u64) {
+        self.engine.shared.record(t_host_ns, Event::Mark(mark));
+    }
+
+    /// Writes a mark now on every open track.
+    pub fn mark(&self, mark: Mark) {
+        self.mark_at(mark, sys::host_ns());
+    }
+
+    /// Writes a mark on track `index` only.
+    pub fn mark_to(&self, index: usize, mark: Mark, t_host_ns: u64) {
+        self.engine
+            .shared
+            .record_to(index, t_host_ns, Event::Mark(mark));
+    }
+
+    /// Closes track `index` early (its source ended): flushed, synced, and
+    /// left out of later records. Calling it again returns the same summary.
+    pub fn close(&mut self, index: usize) -> Result<InputSummary, InputError> {
+        self.engine.close(index)
+    }
+
+    /// Stops the tap and poller and closes every track. Summaries are in
+    /// track order (a track closed early keeps its summary from then). The
+    /// counts (`moves`, `buttons`, …) are of the shared tap, the same in
+    /// every summary; `records` and `bytes` are per track.
+    pub fn stop(mut self) -> Result<Vec<InputSummary>, InputError> {
+        self.stopped = true;
+        self.engine.stop()
+    }
+}
+
+impl Drop for MultiInputRecorder {
+    fn drop(&mut self) {
+        if !self.stopped {
+            self.stopped = true;
+            if let Err(e) = self.engine.stop() {
+                log::warn!("input tracks not closed cleanly: {e}");
+            }
         }
     }
 }
@@ -687,11 +903,11 @@ mod tests {
     fn shared_into(path: &Path, options: InputOptions) -> Shared {
         let header = Header::new(sys::host_ns(), (125, 3), 0);
         let writer = Writer::new(File::create(path).unwrap(), &header).unwrap();
-        Shared::new(options, Some(writer))
+        Shared::new(options, vec![writer])
     }
 
     fn finish(shared: Shared, path: &Path) -> format::Track {
-        lock(&shared.writer).take().unwrap().flush().unwrap();
+        shared.take(0).unwrap().flush().unwrap();
         format::read(path).unwrap()
     }
 

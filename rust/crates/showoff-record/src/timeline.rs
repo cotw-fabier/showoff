@@ -18,6 +18,9 @@ pub(crate) struct Timeline {
     pauses: Vec<(u64, u64)>,
     /// Host time the current pause began.
     paused_since: Option<u64>,
+    /// Samples stamped at or after this host time are not recorded (the
+    /// stop time, set when stopping).
+    pub end_ns: Option<u64>,
 }
 
 impl Timeline {
@@ -57,6 +60,9 @@ impl Timeline {
         if pts < origin {
             return None;
         }
+        if self.end_ns.is_some_and(|end| pts >= end) {
+            return None;
+        }
         if self.paused_since.is_some_and(|from| pts >= from) {
             return None;
         }
@@ -68,9 +74,21 @@ impl Timeline {
             if pts < to {
                 return None;
             }
-            paused += to - from;
+            // Only the part after the origin counts: a source of a show
+            // can open during or after a pause of the show's clock.
+            paused += to - from.max(origin).min(to);
         }
         i64::try_from(pts - origin - paused).ok()
+    }
+
+    /// Closed pauses, host time `[from, to)`.
+    pub(crate) fn pauses(&self) -> &[(u64, u64)] {
+        &self.pauses
+    }
+
+    /// Host time the current pause began, if paused.
+    pub(crate) const fn paused_since(&self) -> Option<u64> {
+        self.paused_since
     }
 
     /// File time at host time `now`: what has been recorded so far,
@@ -87,9 +105,12 @@ impl Timeline {
             .pauses
             .iter()
             .filter(|(from, _)| *from < now)
-            .map(|&(from, to)| to.min(now) - from)
+            .map(|&(from, to)| {
+                let to = to.min(now);
+                to - from.max(origin).min(to)
+            })
             .sum();
-        now - origin - paused
+        now.saturating_sub(origin).saturating_sub(paused)
     }
 }
 
@@ -231,6 +252,33 @@ mod tests {
         t.resume(5000 * MS);
         assert_eq!(t.elapsed_at(4000 * MS), 2000 * MS);
         assert_eq!(t.elapsed_at(6000 * MS), 3000 * MS);
+    }
+
+    #[test]
+    fn an_origin_inside_or_after_a_pause_counts_only_the_rest() {
+        // The show's clock paused 2..4 s; a source whose first frame came at
+        // 3 s (inside the pause) starts its file at the resume.
+        let mut t = Timeline::new(0);
+        t.pause(2000 * MS);
+        t.resume(4000 * MS);
+        t.origin_ns = Some(3000 * MS);
+        assert_eq!(t.place(3500 * MS), None);
+        assert_eq!(t.place(4000 * MS), Some(0));
+        assert_eq!(t.place(4500 * MS), Some(500 * MS as i64));
+        assert_eq!(t.elapsed_at(5000 * MS), 1000 * MS);
+        // A source that opened after the pause is not shifted by it.
+        t.origin_ns = Some(4200 * MS);
+        assert_eq!(t.place(4300 * MS), Some(100 * MS as i64));
+        assert_eq!(t.elapsed_at(5200 * MS), 1000 * MS);
+    }
+
+    #[test]
+    fn nothing_is_placed_after_the_end() {
+        let mut t = Timeline::new(0);
+        t.origin_ns = Some(0);
+        t.end_ns = Some(1000 * MS);
+        assert_eq!(t.place(999 * MS), Some(999 * MS as i64));
+        assert_eq!(t.place(1000 * MS), None);
     }
 
     #[test]

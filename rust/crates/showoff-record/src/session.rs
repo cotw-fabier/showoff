@@ -134,6 +134,16 @@ impl Recorder {
     /// # Errors
     /// As [`Recorder::prepare`].
     pub fn prepare_tuned(opts: RecordOptions, tuning: Tuning) -> Result<Prepared, RecordError> {
+        Self::prepare_with(opts, tuning, true)
+    }
+
+    /// The writer for one recording; `audio_tracks` false makes a video-only
+    /// file (a show's sources after the first, which carries the audio).
+    pub(crate) fn prepare_with(
+        opts: RecordOptions,
+        tuning: Tuning,
+        audio_tracks: bool,
+    ) -> Result<Prepared, RecordError> {
         let f = &opts.filter;
         let g = geometry(f);
         if g.width == 0 || g.height == 0 {
@@ -149,8 +159,8 @@ impl Recorder {
             fps: opts.fps,
             codec: opts.codec,
             bitrate: bitrate(g.width, g.height, opts.fps, opts.codec),
-            system_audio: opts.system_audio,
-            mic: true,
+            system_audio: audio_tracks && opts.system_audio,
+            mic: audio_tracks,
             fragment_s: FRAGMENT_S,
             initial_fragment_s: INITIAL_FRAGMENT_S,
             key_interval_s: tuning.key_frame_interval.as_secs_f64().max(0.05),
@@ -222,6 +232,26 @@ impl Drop for Prepared {
 }
 
 impl Prepared {
+    /// Starts like [`Prepared::start`], but samples are kept from host time
+    /// `start_after_ns` (the end of a show's countdown, shared by all its
+    /// sources) instead of the call plus this recording's own countdown.
+    pub(crate) fn start_after(
+        mut self,
+        events: Arc<dyn RecordEvents>,
+        start_after_ns: u64,
+    ) -> Result<Recording, RecordError> {
+        let (Some(opts), Some(writer)) = (self.opts.take(), self.writer.take()) else {
+            return Err(RecordError::NotNow("already started"));
+        };
+        match start_recording(opts, writer, events, Some(start_after_ns)) {
+            Ok(r) => Ok(r),
+            Err((e, path)) => {
+                let _ = std::fs::remove_file(path);
+                Err(e)
+            }
+        }
+    }
+
     /// Where the file is being written.
     #[must_use]
     pub fn path(&self) -> Option<&Path> {
@@ -265,7 +295,7 @@ impl Prepared {
         let (Some(opts), Some(writer)) = (self.opts.take(), self.writer.take()) else {
             return Err(RecordError::NotNow("already started"));
         };
-        match start_recording(opts, writer, Arc::new(events)) {
+        match start_recording(opts, writer, Arc::new(events), None) {
             Ok(r) => Ok(r),
             Err((e, path)) => {
                 let _ = std::fs::remove_file(path);
@@ -1015,14 +1045,16 @@ fn start_recording(
     opts: RecordOptions,
     writer: LiveWriter,
     events: Arc<dyn RecordEvents>,
+    start_after: Option<u64>,
 ) -> Result<Recording, (RecordError, PathBuf)> {
     let t_call = host_ns();
     let countdown_ns = u64::try_from(opts.countdown.as_nanos()).unwrap_or(u64::MAX);
+    let start_after = start_after.unwrap_or_else(|| t_call.saturating_add(countdown_ns));
     let mic_on = opts.mic != MicChoice::Off;
     let shared = Arc::new(Shared {
         state: Mutex::new(State {
             writer: Some(writer),
-            timeline: Timeline::new(t_call.saturating_add(countdown_ns)),
+            timeline: Timeline::new(start_after),
             held: None,
             last_video_t: None,
             last_complete_pts: None,
@@ -1097,7 +1129,7 @@ fn start_recording(
         width_px: geometry(&opts.filter).width,
         height_px: geometry(&opts.filter).height,
         started_host_ns: t_call,
-        countdown: opts.countdown,
+        countdown: Duration::from_nanos(start_after.saturating_sub(t_call)),
         mic: opts.mic,
         finished: false,
     })
@@ -1307,6 +1339,61 @@ impl Recording {
         Ok(Duration::from_nanos(st.timeline.elapsed_at(now)))
     }
 
+    /// Pauses at host time `host_ns` (which may be a little in the past,
+    /// e.g. the key event that asked for it). Samples stamped from then on
+    /// are dropped until [`Recording::resume_at`]. Samples already written
+    /// past `host_ns` stay; later ones that would land on them are dropped,
+    /// so the file has no hole either way.
+    ///
+    /// # Errors
+    /// [`RecordError::NotNow`] during the countdown or when already paused.
+    pub fn pause_at(&self, host_ns: u64) -> Result<Duration, RecordError> {
+        let mut st = self.shared.state.lock();
+        if st.timeline.origin_ns.is_none() {
+            return Err(RecordError::NotNow("counting down"));
+        }
+        if !st.timeline.pause(host_ns) {
+            return Err(RecordError::NotNow("already paused"));
+        }
+        Ok(Duration::from_nanos(st.timeline.elapsed_at(host_ns)))
+    }
+
+    /// Resumes at host time `host_ns` after [`Recording::pause_at`].
+    ///
+    /// # Errors
+    /// [`RecordError::NotNow`] when not paused.
+    pub fn resume_at(&self, host_ns: u64) -> Result<Duration, RecordError> {
+        let mut st = self.shared.state.lock();
+        if !st.timeline.resume(host_ns) {
+            return Err(RecordError::NotNow("not paused"));
+        }
+        Ok(Duration::from_nanos(st.timeline.elapsed_at(host_ns)))
+    }
+
+    /// A show's pause: applied to this source's clock whether or not its
+    /// first frame came yet, so all sources share the same pauses.
+    pub(crate) fn clock_pause(&self, host_ns: u64) -> bool {
+        self.shared.state.lock().timeline.pause(host_ns)
+    }
+
+    /// A show's resume (see [`Recording::clock_pause`]).
+    pub(crate) fn clock_resume(&self, host_ns: u64) -> bool {
+        self.shared.state.lock().timeline.resume(host_ns)
+    }
+
+    /// Video frames delivered complete by ScreenCaptureKit, written, and
+    /// dropped in our pipeline.
+    pub(crate) fn frame_counts(&self) -> (u64, u64, u64) {
+        let s = self.shared.state.lock().stats;
+        (s.complete, s.appended, s.dropped)
+    }
+
+    /// Stops like [`Recording::stop`], with the file ending at host time
+    /// `stop_at` (a show stops every source at one time).
+    pub(crate) fn stop_at(mut self, stop_at: u64) -> Result<Finished, RecordError> {
+        self.finish_at(stop_at)
+    }
+
     /// Drops a marker at the current file time and returns it.
     pub fn marker(&self) -> Duration {
         let now = host_ns();
@@ -1391,8 +1478,14 @@ impl Recording {
     }
 
     fn finish_now(&mut self) -> Result<Finished, RecordError> {
-        let stop_at = host_ns();
+        self.finish_at(host_ns())
+    }
+
+    fn finish_at(&mut self, stop_at: u64) -> Result<Finished, RecordError> {
         self.finished = true;
+        // Nothing stamped after the stop goes in, even while the stream
+        // takes its time to stop.
+        self.shared.state.lock().timeline.end_ns = Some(stop_at);
         self.stop_stream();
         let mut st = self.shared.state.lock();
         st.done = true;

@@ -119,3 +119,68 @@ fn an_unwritable_path_is_an_error() {
     let path = dir.path().join("no/such/dir/input.soit");
     assert!(InputRecorder::start_without_tap(&path, InputOptions::default()).is_err());
 }
+
+#[test]
+fn one_tap_fans_out_to_one_track_per_source() {
+    use showoff_input::{CaptureFrame, MultiInputRecorder};
+    let dir = tempfile::tempdir().unwrap();
+    let paths: Vec<_> = (0..3)
+        .map(|i| dir.path().join(format!("{i}.soit")))
+        .collect();
+    let mut rec = MultiInputRecorder::start_without_tap(&paths, InputOptions::default()).unwrap();
+    assert_eq!(rec.len(), 3);
+    assert!(!rec.has_tap());
+    let t = host_ns();
+    let frame = |x: f64| CaptureFrame {
+        x,
+        y: 20.0,
+        w: 640.0,
+        h: 360.0,
+        scale: 2.0,
+    };
+    for i in 0..3 {
+        rec.video_start(i, t + i as u64);
+        rec.capture_frame(i, t + i as u64, frame(i as f64 * 100.0));
+    }
+    rec.mark_at(Mark::Pause, t + 10);
+    rec.mark_at(Mark::Resume, t + 20);
+    // Source 1 ends early: its track is closed and gets nothing more.
+    let early = rec.close(1).unwrap();
+    rec.mark_at(Mark::Marker(Some("after".into())), t + 30);
+    rec.capture_frame(1, t + 40, frame(999.0));
+    std::thread::sleep(Duration::from_millis(100));
+    let all = rec.stop().unwrap();
+    assert_eq!(all.len(), 3);
+    assert_eq!(all[1], early);
+    for (i, s) in all.iter().enumerate() {
+        let track = read(&paths[i]).unwrap();
+        assert_eq!(track.trailing_bytes, 0);
+        assert_eq!(track.records.len() as u64, s.records);
+        assert_eq!(track.video_start(), Some(t + i as u64));
+        let frames = track.capture_frames();
+        assert_eq!(frames.len(), 1, "track {i} has only its own geometry");
+        assert_eq!(frames[0].1.x, i as f64 * 100.0);
+        let marks: Vec<Mark> = track
+            .records
+            .iter()
+            .filter_map(|r| match &r.event {
+                Event::Mark(m) => Some(m.clone()),
+                _ => None,
+            })
+            .collect();
+        let mut want = vec![Mark::Pause, Mark::Resume];
+        if i != 1 {
+            want.push(Mark::Marker(Some("after".into())));
+        }
+        assert_eq!(marks, want, "track {i}");
+        // Every track starts with the shared starting position.
+        assert!(matches!(track.records[0].event, Event::Move { .. }));
+        assert!(track.records.iter().all(|r| !r.event.is_keyboard()));
+    }
+}
+
+#[test]
+fn a_multi_recorder_needs_a_track() {
+    use showoff_input::MultiInputRecorder;
+    assert!(MultiInputRecorder::start_without_tap(&[], InputOptions::default()).is_err());
+}

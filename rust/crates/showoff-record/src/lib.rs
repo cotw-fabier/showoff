@@ -28,6 +28,8 @@
 
 mod av;
 #[deny(unsafe_code)]
+mod multi;
+#[deny(unsafe_code)]
 mod recover;
 #[deny(unsafe_code)]
 mod session;
@@ -38,10 +40,17 @@ mod timeline;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub use multi::{
+    AudioOptions, DEFAULT_SHOW_FPS, MAX_SOURCES, MultiRecorder, PreparedShow, RecoveredSource,
+    SHOW_PIXELS_AT_60, SOURCE_INPUT_FILE, SOURCE_VIDEO_FILE, ShowEvents, ShowFinished, ShowOptions,
+    ShowRecording, ShowStartError, ShowStatus, SourceFinished, SourceOptions, SourceStatus,
+    recover_dir, show_fps_for, show_time_us,
+};
 pub use recover::{Recovered, poster, poster_sized, recover, verify};
 pub use session::{Prepared, Recorder, Recording, RecordingStatus};
 pub use showoff_capture::StreamFilter;
 pub use showoff_input::CaptureFrame;
+pub use showoff_input::{InputOptions, InputSummary};
 
 /// Video codec. Both use the hardware encoder; recording fails rather than
 /// fall back to software.

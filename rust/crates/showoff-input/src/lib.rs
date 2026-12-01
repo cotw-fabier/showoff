@@ -38,7 +38,8 @@ pub use format::{
 };
 pub use permission::{Permission, permission_status, request_permission};
 pub use recorder::{
-    CURSOR_POLL_HZ, FLUSH_INTERVAL, InputOptions, InputRecorder, InputSummary, POSITION_POLL_HZ,
+    CURSOR_POLL_HZ, FLUSH_INTERVAL, InputOptions, InputRecorder, InputSummary, MultiInputRecorder,
+    POSITION_POLL_HZ,
 };
 
 /// Host time now (`mach_absolute_time` in ns): the clock of every record,
