@@ -5,7 +5,9 @@
 pub(crate) mod audio;
 pub(crate) mod fx;
 pub(crate) mod lower;
+pub(crate) mod presenter;
 pub(crate) mod preview;
+pub(crate) mod probe;
 pub(crate) mod project;
 pub(crate) mod scene;
 pub(crate) mod strip;

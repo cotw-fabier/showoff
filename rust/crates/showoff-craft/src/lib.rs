@@ -60,9 +60,11 @@ pub use preview::{Backdrop, StillPreview, UpdateStats};
 pub use surface::Surface;
 pub use text::{EngineText, hit_test, measured_bounds};
 pub use video::fx::{ClickMark, CursorImage, CursorTrack, FxLayers, KeyCaption};
+pub use video::presenter::{Presenter, PresenterOptions, PresenterState};
 pub use video::preview::{
     AudioMode, PlaybackState, PlayheadSink, Present, PreviewOptions, PreviewStats, VideoPreview,
 };
+pub use video::probe::{MediaProbe, ProbeKind, probe_media};
 pub use video::project::{SyncStats, VideoProject};
 pub use video::strip::{FilmstripFrame, FilmstripJob};
 pub use webp::{AnimatedWebp, WebpError};

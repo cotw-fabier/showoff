@@ -6,12 +6,12 @@ use std::sync::Arc;
 
 use showoff_annot::lower::{Drawing, Hole, Layer, Plate, TextLayer, TextPlacement};
 use showoff_annot::{Color, Key, ObjectId, Point, Rect};
-use showoff_timeline::{Ease, StreamKind, TrackKind, VideoDocument};
+use showoff_timeline::{Ease, MediaKind, StreamKind, TrackKind, VideoDocument};
 
 use super::fx::FxLayers;
 use super::scene::{
-    AudioTrack, EKey, Look, MediaClip, Motion, ParamKeys, ParamSet, Scene, Unit, Val, hash_bytes,
-    sample_keys,
+    AudioTrack, EKey, Lane, Look, MediaClip, Motion, ParamKeys, ParamSet, Scene, Unit, Val,
+    hash_bytes, sample_keys,
 };
 use super::time::Segment;
 use crate::project::{spotlight_grey, whole_pixels};
@@ -36,6 +36,75 @@ const RING_START_SCALE: f64 = 30.0;
 /// Largest sequence side; a camera range larger than this is drawn smaller.
 const MAX_FRAME_SIDE: f64 = 8192.0;
 
+/// Where a media's pixels go in the frame: `frame = offset + scale * px`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Place {
+    /// Frame pixels per media pixel.
+    pub scale: f64,
+    /// Frame position of the media's top left corner.
+    pub offset: (f64, f64),
+}
+
+impl Place {
+    fn rect(&self, r: Rect) -> Rect {
+        Rect::new(
+            self.offset.0 + self.scale * r.x,
+            self.offset.1 + self.scale * r.y,
+            r.w * self.scale,
+            r.h * self.scale,
+        )
+    }
+
+    /// Whether media pixels are frame pixels (only moved).
+    fn unscaled(&self) -> bool {
+        (self.scale - 1.0).abs() < 1e-9
+    }
+}
+
+/// A picture of `size` fitted inside `frame` (or, with `fill`, covering
+/// it), centred.
+pub(crate) fn fit(size: (u32, u32), frame: (u32, u32), fill: bool) -> Place {
+    let (w, h) = (f64::from(size.0.max(1)), f64::from(size.1.max(1)));
+    let (fw, fh) = (f64::from(frame.0), f64::from(frame.1));
+    let s = if fill {
+        (fw / w).max(fh / h)
+    } else {
+        (fw / w).min(fh / h)
+    };
+    // A slide of the frame's own size is placed exactly, unscaled.
+    let s = if (s - 1.0).abs() < 1e-6 { 1.0 } else { s };
+    Place {
+        scale: s,
+        offset: ((fw - w * s) / 2.0, (fh - h * s) / 2.0),
+    }
+}
+
+/// How long a clip of `media` plays before it reaches the end of its file
+/// and holds the last frame, and the time of that frame. `None`: it never
+/// holds (an image, or a clip that ends inside its file).
+fn hold_split(
+    c: &showoff_timeline::Clip,
+    media: Option<&showoff_timeline::Media>,
+    fps: Option<(i64, i64)>,
+) -> Option<(i64, i64)> {
+    let m = media?;
+    if m.kind != MediaKind::Video
+        || m.duration_us <= 0
+        || (c.source_out_us <= m.duration_us && !compat::hold(c))
+    {
+        return None;
+    }
+    let (n, d) = fps.unwrap_or((60, 1));
+    let frame_us = (1_000_000 * d.max(1) + n.max(1) - 1) / n.max(1);
+    let last = (m.duration_us - frame_us).max(0);
+    let played = if c.source_in_us >= m.duration_us {
+        0
+    } else {
+        showoff_timeline::timeline_len(m.duration_us - c.source_in_us, c.speed).min(c.len_us())
+    };
+    Some((played, last))
+}
+
 /// The scene of `doc`, with media paths resolved against `bundle`.
 ///
 /// `facts` holds what the engine knows of each media id (size, rate); the
@@ -46,8 +115,8 @@ pub(crate) fn scene_for(
     fx: &FxLayers,
     facts: &dyn Fn(&str) -> Option<Facts>,
 ) -> Scene {
-    let primary = doc.primary.clone();
-    let primary_facts = facts(&primary);
+    let primary: Option<String> = compat::primary(doc).map(str::to_owned);
+    let storyboard = compat::is_storyboard(doc) || primary.is_none();
     let media_size = |id: &str| -> (u32, u32) {
         facts(id)
             .and_then(|f| f.size)
@@ -57,33 +126,80 @@ pub(crate) fn scene_for(
             })
             .unwrap_or((1920, 1080))
     };
-    let source = media_size(&primary);
-    let fps = primary_facts.and_then(|f| f.fps).unwrap_or((60, 1));
 
-    // The frame covers every view the camera takes, at source pixel scale,
-    // with the output's aspect.
-    let aspect = doc.output.aspect().max(1e-3);
-    let mut range = doc.camera.base;
-    for k in &doc.camera.keys {
-        range = range.union(k.rect);
-    }
-    if range.is_empty() {
-        range = Rect::new(0.0, 0.0, f64::from(source.0), f64::from(source.1));
-    }
-    let mut fw = range.w.max(range.h * aspect);
-    let mut fh = fw / aspect;
-    let fit = (MAX_FRAME_SIDE / fw).min(MAX_FRAME_SIDE / fh).min(1.0);
-    fw *= fit;
-    fh *= fit;
-    let frame = (even(fw), even(fh));
-    // At fit < 1 the content would have to be scaled too; frames that
-    // large are not made by the recorder, so the range is centred unscaled
-    // and the camera crops it.
-    let offset = (
-        (f64::from(frame.0) - range.w) / 2.0 - range.x,
-        (f64::from(frame.1) - range.h) / 2.0 - range.y,
-    );
-    let place = |p: Point| Point::new(p.x + offset.0, p.y + offset.1);
+    // The frame, and where the primary recording sits in it.
+    let (frame, fps, primary_place) = match (&primary, storyboard) {
+        (Some(primary), false) => {
+            let source = media_size(primary);
+            let fps = facts(primary).and_then(|f| f.fps).unwrap_or((60, 1));
+            // The frame covers every view the camera takes, at source pixel
+            // scale, with the output's aspect.
+            let aspect = doc.output.aspect().max(1e-3);
+            let mut range = doc.camera.base;
+            for k in &doc.camera.keys {
+                range = range.union(k.rect);
+            }
+            if range.is_empty() {
+                range = Rect::new(0.0, 0.0, f64::from(source.0), f64::from(source.1));
+            }
+            let mut fw = range.w.max(range.h * aspect);
+            let mut fh = fw / aspect;
+            let fit = (MAX_FRAME_SIDE / fw).min(MAX_FRAME_SIDE / fh).min(1.0);
+            fw *= fit;
+            fh *= fit;
+            let frame = (even(fw), even(fh));
+            // At fit < 1 the content would have to be scaled too; frames that
+            // large are not made by the recorder, so the range is centred
+            // unscaled and the camera crops it.
+            let offset = (
+                (f64::from(frame.0) - range.w) / 2.0 - range.x,
+                (f64::from(frame.1) - range.h) / 2.0 - range.y,
+            );
+            (frame, fps, Some(Place { scale: 1.0, offset }))
+        }
+        _ => {
+            // A storyboard: the output frame, at the fastest video slide's
+            // rate (30 when there is none), at most 60.
+            let frame = (
+                even(f64::from(doc.output.width_px.clamp(2, 8192))),
+                even(f64::from(doc.output.height_px.clamp(2, 8192))),
+            );
+            let fps = doc
+                .media
+                .iter()
+                .filter(|m| m.kind == MediaKind::Video)
+                .filter_map(|m| facts(&m.id).and_then(|f| f.fps))
+                .filter(|f| f.0 > 0 && f.1 > 0 && f.0 <= 60 * f.1)
+                .max_by(|a, b| (a.0 * b.1).cmp(&(b.0 * a.1)))
+                .unwrap_or((30, 1));
+            (frame, fps, None)
+        }
+    };
+    // The frame's origin in document frame coordinates (`frame_rect`).
+    let origin = primary_place.map_or((0.0, 0.0), |p| p.offset);
+    let place_of = |c: &showoff_timeline::Clip| -> Place {
+        if let Some(p) = primary_place
+            && Some(&c.media) == primary.as_ref()
+        {
+            return p;
+        }
+        // Where the document says the picture lands (the editor maps points
+        // with the same rectangle), else fitted by the engine's size.
+        let known = doc
+            .media(&c.media)
+            .and_then(|m| Some((m.width_px?, m.height_px?)))
+            .filter(|s| s.0 > 0 && s.1 > 0);
+        match (known, doc.media_rect(&c.media, compat::fill(c))) {
+            (Some((w, _)), Some(r)) => {
+                let k = r.w / f64::from(w);
+                Place {
+                    scale: if (k - 1.0).abs() < 1e-6 { 1.0 } else { k },
+                    offset: (r.x + origin.0, r.y + origin.1),
+                }
+            }
+            _ => fit(media_size(&c.media), frame, compat::fill(c)),
+        }
+    };
 
     let media = doc
         .media
@@ -110,32 +226,85 @@ pub(crate) fn scene_for(
                 .count(),
         )
     };
-    let clip_of = |c: &showoff_timeline::Clip, audio: bool| {
+    let fps_of = |id: &str| facts(id).and_then(|f| f.fps);
+    let video_clips = |c: &showoff_timeline::Clip| -> Vec<MediaClip> {
+        let place = place_of(c);
         let size = media_size(&c.media);
-        MediaClip {
+        let whole = MediaClip {
             media: c.media.clone(),
-            audio_stream: if audio {
-                audio_index(&c.media, c.stream)
-            } else {
-                None
-            },
+            audio_stream: None,
             start_us: c.start_us,
             len_us: c.len_us(),
             source_in_us: c.source_in_us,
             speed: c.speed,
             gain_db: f64::from(c.gain_db),
             centre: (
-                offset.0 + f64::from(size.0) / 2.0,
-                offset.1 + f64::from(size.1) / 2.0,
+                place.offset.0 + f64::from(size.0) * place.scale / 2.0,
+                place.offset.1 + f64::from(size.1) * place.scale / 2.0,
             ),
+            scale: place.scale,
+            hold_us: None,
+        };
+        let Some((played, last)) = hold_split(c, doc.media(&c.media), fps_of(&c.media)) else {
+            return vec![whole];
+        };
+        if compat::hold(c) {
+            // A hold clip: the last frame for its whole length.
+            return vec![MediaClip {
+                hold_us: Some(last),
+                ..whole
+            }];
         }
+        let mut out = Vec::with_capacity(2);
+        if played > 0 {
+            out.push(MediaClip {
+                len_us: played,
+                ..whole.clone()
+            });
+        }
+        if whole.len_us > played {
+            out.push(MediaClip {
+                start_us: whole.start_us + played,
+                len_us: whole.len_us - played,
+                source_in_us: c.source_in_us.max(last),
+                hold_us: Some(last),
+                ..whole
+            });
+        }
+        out
+    };
+    let audio_clip = |c: &showoff_timeline::Clip| -> Option<MediaClip> {
+        let mut len = c.len_us();
+        if let Some(m) = doc.media(&c.media)
+            && m.duration_us > 0
+            && c.source_out_us > m.duration_us
+        {
+            // Past the end of the file there is no sound (a held picture).
+            len = if c.source_in_us >= m.duration_us {
+                0
+            } else {
+                showoff_timeline::timeline_len(m.duration_us - c.source_in_us, c.speed).min(len)
+            };
+        }
+        (len > 0).then(|| MediaClip {
+            media: c.media.clone(),
+            audio_stream: audio_index(&c.media, c.stream),
+            start_us: c.start_us,
+            len_us: len,
+            source_in_us: c.source_in_us,
+            speed: c.speed,
+            gain_db: f64::from(c.gain_db),
+            centre: (0.0, 0.0),
+            scale: 1.0,
+            hold_us: None,
+        })
     };
     let video: Vec<Vec<MediaClip>> = doc
         .tracks
         .iter()
         .rev()
         .filter(|t| t.kind == TrackKind::Video)
-        .map(|t| t.clips.iter().map(|c| clip_of(c, false)).collect())
+        .map(|t| t.clips.iter().flat_map(video_clips).collect())
         .collect();
     let audio: Vec<AudioTrack> = doc
         .tracks
@@ -144,90 +313,247 @@ pub(crate) fn scene_for(
         .map(|t| AudioTrack {
             muted: t.muted,
             gain_db: f64::from(t.gain_db),
-            clips: t.clips.iter().map(|c| clip_of(c, true)).collect(),
+            clips: t.clips.iter().filter_map(audio_clip).collect(),
+        })
+        .collect();
+    let duration = video
+        .iter()
+        .flatten()
+        .chain(audio.iter().flat_map(|a| &a.clips))
+        .map(|c| c.start_us + c.len_us)
+        .max()
+        .unwrap_or(0);
+
+    // Runs of one media placed one way (topmost track wins an overlap).
+    let segments_of = |media: &str, place: Place| -> Vec<Segment> {
+        let mut segments: Vec<Segment> = Vec::new();
+        for t in doc.tracks.iter().filter(|t| t.kind == TrackKind::Video) {
+            for c in t
+                .clips
+                .iter()
+                .filter(|c| c.media == media && place_of(c) == place)
+            {
+                let s = Segment {
+                    start_us: c.start_us,
+                    len_us: c.len_us(),
+                    source_in_us: c.source_in_us,
+                    speed: c.speed,
+                };
+                let overlaps = segments.iter().any(|o| {
+                    s.start_us < o.start_us + o.len_us && o.start_us < s.start_us + s.len_us
+                });
+                if !overlaps && s.len_us > 0 {
+                    segments.push(s);
+                }
+            }
+        }
+        segments.sort_by_key(|s| s.start_us);
+        segments
+    };
+    // Every way a media is placed (one, unless its clips differ in `fill`).
+    let places_of = |media: &str| -> Vec<Place> {
+        let mut out: Vec<Place> = Vec::new();
+        for t in doc.tracks.iter().filter(|t| t.kind == TrackKind::Video) {
+            for c in t.clips.iter().filter(|c| c.media == media) {
+                let p = place_of(c);
+                if !out.contains(&p) {
+                    out.push(p);
+                }
+            }
+        }
+        out
+    };
+
+    let mut under: Vec<Lane> = Vec::new();
+    let primary_segments = match (&primary, primary_place) {
+        (Some(id), Some(place)) => segments_of(id, place),
+        _ => Vec::new(),
+    };
+    if let Some(place) = primary_place {
+        let lane = |units: Vec<Unit>| Lane {
+            units,
+            segments: primary_segments.clone(),
+        };
+        if let Some(cursor) = &fx.cursor {
+            under.extend(
+                cursor_units(cursor, place.offset)
+                    .into_iter()
+                    .map(|u| lane(vec![u])),
+            );
+        }
+        under.extend(ring_lanes(&fx.clicks, place.offset).into_iter().map(lane));
+    }
+
+    // Annotations, media by media: blur and pixelate, then spotlights, then
+    // drawings (the still editor's order), each object with its own span.
+    let mut by_media: Vec<(String, Vec<showoff_annot::Object>)> = Vec::new();
+    for o in &doc.annotations.objects {
+        let Some(m) = compat::object_media(o).or(primary.as_deref()) else {
+            continue;
+        };
+        match by_media.iter_mut().find(|(id, _)| id == m) {
+            Some((_, objects)) => objects.push(o.clone()),
+            None => by_media.push((m.to_owned(), vec![o.clone()])),
+        }
+    }
+    for (media_id, objects) in by_media {
+        let places = places_of(&media_id);
+        if places.is_empty() {
+            continue;
+        }
+        let size = media_size(&media_id);
+        let base = if Some(&media_id) == primary.as_ref() {
+            doc.annotations.base
+        } else {
+            showoff_annot::BaseImage {
+                width_px: size.0,
+                height_px: size.1,
+                scale: 1.0,
+            }
+        };
+        let sub = showoff_annot::Document {
+            version: doc.annotations.version,
+            base,
+            crop: None,
+            objects,
+            next_id: doc.annotations.next_id,
+        };
+        let lowered = showoff_annot::lower_with(&sub, &crate::text::EngineText);
+        let objects: BTreeMap<ObjectId, &showoff_annot::Object> =
+            sub.objects.iter().map(|o| (o.id, o)).collect();
+        let pivots: BTreeMap<ObjectId, Point> = crate::measured_bounds(&sub)
+            .into_iter()
+            .map(|(id, r)| (id, r.center()))
+            .collect();
+        for place in places {
+            let segments = segments_of(&media_id, place);
+            annotation_lanes(
+                &mut under, &lowered, &objects, &pivots, &media_id, size, place, &segments,
+            );
+        }
+    }
+
+    // The camera: a Transform that brings the view to the whole frame.
+    let full = Rect::new(0.0, 0.0, f64::from(frame.0), f64::from(frame.1));
+    let camera = match primary_place {
+        Some(place) => {
+            let base_view = doc.camera.base.translate(place.offset.0, place.offset.1);
+            if doc.camera.keys.is_empty() && near(base_view, full) {
+                None
+            } else {
+                Some((
+                    camera_keys(doc, frame, place.offset),
+                    primary_segments.clone(),
+                ))
+            }
+        }
+        None => {
+            // A storyboard's camera: output pixels, keys in timeline time,
+            // over the whole timeline.
+            let base = doc.camera.base;
+            if (doc.camera.keys.is_empty() && (base.is_empty() || near(base, full)))
+                || duration <= 0
+            {
+                None
+            } else {
+                Some((
+                    camera_keys(doc, frame, (0.0, 0.0)),
+                    vec![Segment {
+                        start_us: 0,
+                        len_us: duration,
+                        source_in_us: 0,
+                        speed: 1.0,
+                    }],
+                ))
+            }
+        }
+    };
+
+    let over = keystroke_lanes(&fx.keystrokes, frame)
+        .into_iter()
+        .map(|units| Lane {
+            units,
+            segments: primary_segments.clone(),
         })
         .collect();
 
-    // Runs of the primary recording (topmost track wins an overlap).
-    let mut segments: Vec<Segment> = Vec::new();
-    for t in doc.tracks.iter().filter(|t| t.kind == TrackKind::Video) {
-        for c in t.clips.iter().filter(|c| c.media == primary) {
-            let s = Segment {
-                start_us: c.start_us,
-                len_us: c.len_us(),
-                source_in_us: c.source_in_us,
-                speed: c.speed,
-            };
-            let overlaps = segments
-                .iter()
-                .any(|o| s.start_us < o.start_us + o.len_us && o.start_us < s.start_us + s.len_us);
-            if !overlaps && s.len_us > 0 {
-                segments.push(s);
-            }
-        }
+    Scene {
+        frame,
+        fps,
+        background: storyboard.then(|| (compat::background(doc), duration)),
+        media,
+        video,
+        audio,
+        under,
+        camera,
+        over,
     }
-    segments.sort_by_key(|s| s.start_us);
+}
 
-    let picture = vec![
-        ParamSet {
-            effect: "motion",
-            param: "position",
-            value: Val::V(
-                offset.0 + f64::from(source.0) / 2.0,
-                offset.1 + f64::from(source.1) / 2.0,
-            ),
-        },
-        ParamSet {
-            effect: "motion",
-            param: "scale",
-            value: Val::F(100.0),
-        },
-    ];
-
-    let mut under: Vec<Vec<Unit>> = Vec::new();
-    if let Some(cursor) = &fx.cursor {
-        under.extend(cursor_units(cursor, offset).into_iter().map(|u| vec![u]));
-    }
-    under.extend(ring_lanes(&fx.clicks, offset));
-
-    // Annotations: blur and pixelate, then spotlights, then drawings (the
-    // still editor's order), each object with its own span.
-    let annots = &doc.annotations;
-    let scene = showoff_annot::lower_with(annots, &crate::text::EngineText);
-    let objects: BTreeMap<ObjectId, &showoff_annot::Object> =
-        annots.objects.iter().map(|o| (o.id, o)).collect();
+/// The lanes of one media's lowered annotations, placed by `place` and laid
+/// over `segments`.
+#[allow(clippy::too_many_arguments)]
+fn annotation_lanes(
+    under: &mut Vec<Lane>,
+    lowered: &showoff_annot::lower::Scene,
+    objects: &BTreeMap<ObjectId, &showoff_annot::Object>,
+    pivots: &BTreeMap<ObjectId, Point>,
+    media: &str,
+    size: (u32, u32),
+    place: Place,
+    segments: &[Segment],
+) {
+    let lane = |unit: Unit| Lane {
+        units: vec![unit],
+        segments: segments.to_vec(),
+    };
     let span_of = |id: ObjectId| {
         objects
             .get(&id)
             .map_or((None, None), |o| (o.in_us, o.out_us))
     };
-    for r in &scene.regions {
+    let picture = vec![
+        ParamSet {
+            effect: "motion",
+            param: "position",
+            value: Val::V(
+                place.offset.0 + f64::from(size.0) * place.scale / 2.0,
+                place.offset.1 + f64::from(size.1) * place.scale / 2.0,
+            ),
+        },
+        ParamSet {
+            effect: "motion",
+            param: "scale",
+            value: Val::F(100.0 * place.scale),
+        },
+    ];
+    for r in &lowered.regions {
         let Some(rect) = whole_pixels(r.rect) else {
             continue;
         };
         let look = match r.effect {
             showoff_annot::lower::RegionEffect::Blur { radius, feather } => Look::Blur {
-                media: primary.clone(),
+                media: media.to_owned(),
                 rect,
                 radius,
                 feather,
-                size: source,
+                size,
             },
             showoff_annot::lower::RegionEffect::Pixelate { cell_size } => Look::Pixelate {
-                media: primary.clone(),
+                media: media.to_owned(),
                 cell: cell_size,
                 rect,
-                size: source,
+                size,
             },
         };
-        under.push(vec![Unit {
+        under.push(lane(Unit {
             look,
             span: span_of(r.object),
             statics: picture.clone(),
             keys: Vec::new(),
-        }]);
+        }));
     }
-    if let Some(s) = &scene.spotlight {
+    if let Some(s) = &lowered.spotlight {
         let grey = spotlight_grey(s.dim);
         if grey < 255 {
             let mut ids: Vec<ObjectId> = s.holes.iter().map(|h| h.object).collect();
@@ -238,71 +564,107 @@ pub(crate) fn scene_for(
                     .iter()
                     .filter(|h| h.object == id)
                     .map(|h| Hole {
-                        rect: h.rect.translate(offset.0, offset.1),
+                        rect: place.rect(h.rect),
+                        corner_radius: h.corner_radius * place.scale,
                         ..h.clone()
                     })
                     .collect();
-                under.push(vec![Unit {
+                under.push(lane(Unit {
                     look: Look::Dim { grey },
                     span: span_of(id),
                     statics: Vec::new(),
                     keys: Vec::new(),
-                }]);
-                under.push(vec![Unit {
+                }));
+                under.push(lane(Unit {
                     look: Look::Holes { grey, holes },
                     span: span_of(id),
                     statics: Vec::new(),
                     keys: Vec::new(),
-                }]);
+                }));
             }
         }
     }
-    let pivots: BTreeMap<ObjectId, Point> = crate::measured_bounds(annots)
-        .into_iter()
-        .map(|(id, r)| (id, r.center()))
-        .collect();
-    for d in &scene.drawings {
+    for d in &lowered.drawings {
         let object = objects.get(&d.object);
+        let pivot = pivots.get(&d.object).copied().unwrap_or_default();
+        let keys = object.map(|o| &o.keys).filter(|k| !k.is_empty());
         let mut unit = Unit {
             look: Look::Drawing(Drawing {
-                layers: d.layers.iter().map(|l| translate(l, offset)).collect(),
+                layers: if place.unscaled() {
+                    d.layers
+                        .iter()
+                        .map(|l| translate(l, place.offset))
+                        .collect()
+                } else {
+                    d.layers.clone()
+                },
                 ..d.clone()
             }),
             span: span_of(d.object),
             statics: Vec::new(),
             keys: Vec::new(),
         };
-        if let Some(o) = object
-            && !o.keys.is_empty()
-        {
-            let pivot = place(pivots.get(&d.object).copied().unwrap_or_default());
-            animate(&mut unit, &o.keys, pivot, d.opacity);
+        if place.unscaled() {
+            // Layers are in frame pixels: Motion pivots on the frame point.
+            if let Some(keys) = keys {
+                let p = Point::new(pivot.x + place.offset.0, pivot.y + place.offset.1);
+                animate(&mut unit, keys, p, p, 1.0, d.opacity);
+            }
+        } else {
+            // Layers are in media pixels: Motion scales them into the frame.
+            let at = Point::new(
+                place.offset.0 + place.scale * pivot.x,
+                place.offset.1 + place.scale * pivot.y,
+            );
+            let none = BTreeMap::new();
+            animate(
+                &mut unit,
+                keys.unwrap_or(&none),
+                pivot,
+                at,
+                place.scale,
+                d.opacity,
+            );
         }
-        under.push(vec![unit]);
+        under.push(lane(unit));
+    }
+}
+
+/// What this crate reads of the document that the M4 contract added, in
+/// one place.
+mod compat {
+    use showoff_timeline::{Clip, VideoDocument};
+
+    /// The primary recording's media id, if the document has one.
+    pub(super) fn primary(doc: &VideoDocument) -> Option<&str> {
+        doc.primary_id()
     }
 
-    // The camera: a Transform that brings the view to the whole frame.
-    let full = Rect::new(0.0, 0.0, f64::from(frame.0), f64::from(frame.1));
-    let base_view = doc.camera.base.translate(offset.0, offset.1);
-    let camera = if doc.camera.keys.is_empty() && near(base_view, full) {
-        None
-    } else {
-        Some(camera_keys(doc, frame, offset))
-    };
+    /// Whether the document is a storyboard.
+    pub(super) fn is_storyboard(doc: &VideoDocument) -> bool {
+        doc.is_storyboard()
+    }
 
-    let over = keystroke_lanes(&fx.keystrokes, frame);
+    /// The colour behind fitted slides (opaque: alpha is ignored, the
+    /// frame is always opaque).
+    pub(super) fn background(doc: &VideoDocument) -> [u8; 3] {
+        let c = doc.background;
+        [c.r, c.g, c.b]
+    }
 
-    Scene {
-        frame,
-        fps,
-        offset,
-        media,
-        video,
-        audio,
-        segments,
-        under,
-        camera,
-        over,
+    /// Whether a clip covers the frame (cropped) instead of fitting in it.
+    pub(super) fn fill(clip: &Clip) -> bool {
+        clip.fill
+    }
+
+    /// Whether a clip shows its media's last frame for its whole length.
+    pub(super) fn hold(clip: &Clip) -> bool {
+        clip.hold
+    }
+
+    /// The media an annotation sits on (`None`: the primary).
+    pub(super) fn object_media(o: &showoff_annot::Object) -> Option<&str> {
+        o.media.as_deref()
     }
 }
 
@@ -400,9 +762,18 @@ fn merged_breaks(props: &[&[Key]]) -> Vec<(i64, Motion)> {
         .collect()
 }
 
-/// Keyframes on a drawing's Motion and Opacity for its animated props.
-/// Scale and rotation pivot on `pivot` (frame pixels).
-fn animate(unit: &mut Unit, keys: &BTreeMap<String, Vec<Key>>, pivot: Point, own_opacity: f64) {
+/// Motion and Opacity of a drawing: `anchor` (in the drawing's own
+/// coordinates) goes to `at` (frame pixels) and the drawing is scaled by
+/// `scale` (media to frame), with its animated props on top. Scale and
+/// rotation pivot on the anchor.
+fn animate(
+    unit: &mut Unit,
+    keys: &BTreeMap<String, Vec<Key>>,
+    anchor: Point,
+    at: Point,
+    scale: f64,
+    own_opacity: f64,
+) {
     let get = |name: &str| keys.get(name).map(Vec::as_slice).filter(|k| !k.is_empty());
     let eval = |k: Option<&[Key]>, t: i64, rest: f64| {
         k.and_then(|k| showoff_annot::evaluate(k, t))
@@ -411,12 +782,12 @@ fn animate(unit: &mut Unit, keys: &BTreeMap<String, Vec<Key>>, pivot: Point, own
     unit.statics.push(ParamSet {
         effect: "motion",
         param: "anchor",
-        value: Val::V(pivot.x, pivot.y),
+        value: Val::V(anchor.x, anchor.y),
     });
     unit.statics.push(ParamSet {
         effect: "motion",
         param: "position",
-        value: Val::V(pivot.x, pivot.y),
+        value: Val::V(at.x, at.y),
     });
     let (x, y) = (get("x"), get("y"));
     if x.is_some() || y.is_some() {
@@ -425,18 +796,27 @@ fn animate(unit: &mut Unit, keys: &BTreeMap<String, Vec<Key>>, pivot: Point, own
             effect: "motion",
             param: "position",
             keys: sample_keys(&merged_breaks(&parts), |t| {
-                Val::V(pivot.x + eval(x, t, 0.0), pivot.y + eval(y, t, 0.0))
+                Val::V(
+                    at.x + scale * eval(x, t, 0.0),
+                    at.y + scale * eval(y, t, 0.0),
+                )
             }),
         });
     }
-    if let Some(s) = get("scale") {
-        unit.keys.push(ParamKeys {
+    match get("scale") {
+        Some(s) => unit.keys.push(ParamKeys {
             effect: "motion",
             param: "scale",
             keys: sample_keys(&merged_breaks(&[s]), |t| {
-                Val::F(eval(Some(s), t, 1.0) * 100.0)
+                Val::F(eval(Some(s), t, 1.0) * scale * 100.0)
             }),
-        });
+        }),
+        None if (scale - 1.0).abs() > 1e-9 => unit.statics.push(ParamSet {
+            effect: "motion",
+            param: "scale",
+            value: Val::F(scale * 100.0),
+        }),
+        None => {}
     }
     if let Some(r) = get("rotation") {
         unit.keys.push(ParamKeys {

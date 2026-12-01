@@ -58,6 +58,8 @@ struct MediaEntry {
 /// What an engine video track was last built from.
 #[derive(Debug, Clone, PartialEq)]
 enum Built {
+    /// A storyboard's background: a colour matte this long.
+    Background([u8; 3], i64),
     Media(Vec<MediaClip>),
     Lane(Vec<Unit>, Vec<Segment>),
     Camera(Vec<super::scene::ParamKeys>, Vec<Segment>),
@@ -111,6 +113,8 @@ pub(crate) struct Shared {
     pub services: Arc<dyn filmcraft_engine::Services>,
     /// Called after every publish (the preview redraws when paused).
     notify: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// Publish without calling `notify` (the caller draws itself next).
+    quiet: std::sync::atomic::AtomicBool,
 }
 
 impl Shared {
@@ -137,11 +141,20 @@ impl Shared {
         *self.notify.lock().unwrap_or_else(|e| e.into_inner()) = f;
     }
 
+    /// While set, publishing does not wake the preview: the caller draws
+    /// next itself (a seek), so the frame is not drawn twice.
+    pub(crate) fn set_quiet(&self, quiet: bool) {
+        self.quiet.store(quiet, Ordering::Release);
+    }
+
     fn publish(&self, mut s: Snapshot) {
         let rev = self.revision.load(Ordering::Acquire) + 1;
         s.revision = rev;
         *self.snapshot.lock().unwrap_or_else(|e| e.into_inner()) = s;
         self.revision.store(rev, Ordering::Release);
+        if self.quiet.load(Ordering::Acquire) {
+            return;
+        }
         let notify = self
             .notify
             .lock()
@@ -188,8 +201,8 @@ pub struct VideoProject {
     templates: Vec<Template>,
     /// Imported pictures, by hash of their bytes.
     images: Vec<(u64, u64)>,
-    /// Colour mattes for the current frame, by grey.
-    mattes: Vec<(u8, u64)>,
+    /// Colour mattes for the current frame, by colour.
+    mattes: Vec<([u8; 3], u64)>,
     /// The adjustment layer clip template for the current frame.
     adjustment: Option<TrackItem>,
     scene: Option<Scene>,
@@ -248,6 +261,7 @@ impl VideoProject {
             media: Arc::clone(&session.media),
             services: Arc::clone(&session.services),
             notify: Mutex::new(None),
+            quiet: std::sync::atomic::AtomicBool::new(false),
         });
         let scratch = scratch_dir()?;
         let mut p = Self {
@@ -432,7 +446,7 @@ impl VideoProject {
             .under
             .iter()
             .chain(&scene.over)
-            .flatten()
+            .flat_map(|l| &l.units)
             .map(|u| &u.look)
             .collect();
         for look in looks {
@@ -681,17 +695,7 @@ impl VideoProject {
                 Ok(item)
             }
             Look::Dim { grey } => {
-                let matte = match self.mattes.iter().find(|m| m.0 == *grey) {
-                    Some(m) => m.1,
-                    None => {
-                        let r = self.exec("file.newColorMatte", json!({"width": frame.0, "height": frame.1, "color": format!("#{grey:02x}{grey:02x}{grey:02x}"), "seconds": 1.0}))?;
-                        let item = u64_field(&r, "file.newColorMatte", "item")?;
-                        self.mattes.push((*grey, item));
-                        item
-                    }
-                };
-                let (track, clip) = self.place_scratch(matte)?;
-                let mut item = self.take(track, clip)?;
+                let mut item = self.matte_template([*grey; 3], frame)?;
                 set_choice(&mut item, "opacity", "blend", "Multiply");
                 Ok(item)
             }
@@ -814,6 +818,22 @@ impl VideoProject {
         }
     }
 
+    /// A clip of a colour matte the size of `frame`.
+    fn matte_template(&mut self, rgb: [u8; 3], frame: (u32, u32)) -> Result<TrackItem, CraftError> {
+        let matte = match self.mattes.iter().find(|m| m.0 == rgb) {
+            Some(m) => m.1,
+            None => {
+                let [r, g, b] = rgb;
+                let reply = self.exec("file.newColorMatte", json!({"width": frame.0, "height": frame.1, "color": format!("#{r:02x}{g:02x}{b:02x}"), "seconds": 1.0}))?;
+                let item = u64_field(&reply, "file.newColorMatte", "item")?;
+                self.mattes.push((rgb, item));
+                item
+            }
+        };
+        let (track, clip) = self.place_scratch(matte)?;
+        self.take(track, clip)
+    }
+
     /// A clean clip of a media file's picture.
     fn media_video_template(&self, media: &str) -> Result<TrackItem, CraftError> {
         let mut item = self
@@ -883,25 +903,25 @@ impl VideoProject {
     /// for. Returns (tracks written, clips written).
     fn write(&mut self, scene: &Scene) -> Result<(u32, u32), CraftError> {
         // What each video track should hold.
-        let mut want: Vec<Built> = scene
-            .video
-            .iter()
-            .map(|clips| Built::Media(clips.clone()))
-            .collect();
+        let mut want: Vec<Built> = Vec::new();
+        if let Some((rgb, len)) = scene.background {
+            want.push(Built::Background(rgb, len));
+        }
+        want.extend(scene.video.iter().map(|clips| Built::Media(clips.clone())));
         want.extend(
             scene
                 .under
                 .iter()
-                .map(|lane| Built::Lane(lane.clone(), scene.segments.clone())),
+                .map(|lane| Built::Lane(lane.units.clone(), lane.segments.clone())),
         );
-        if let Some(keys) = &scene.camera {
-            want.push(Built::Camera(keys.clone(), scene.segments.clone()));
+        if let Some((keys, segments)) = &scene.camera {
+            want.push(Built::Camera(keys.clone(), segments.clone()));
         }
         want.extend(
             scene
                 .over
                 .iter()
-                .map(|lane| Built::Lane(lane.clone(), scene.segments.clone())),
+                .map(|lane| Built::Lane(lane.units.clone(), lane.segments.clone())),
         );
         // Build the items of every changed track (templates are all made).
         let mut video_items: Vec<Option<Vec<TrackItem>>> = Vec::with_capacity(want.len());
@@ -998,6 +1018,18 @@ impl VideoProject {
     /// The clips of one video track.
     fn items_for(&mut self, w: &Built, scene: &Scene) -> Result<Vec<TrackItem>, CraftError> {
         match w {
+            Built::Background(rgb, len) => {
+                if *len <= 0 {
+                    return Ok(Vec::new());
+                }
+                let mut it = self.matte_template(*rgb, scene.frame)?;
+                it.start = tick(0);
+                it.duration = tick(*len);
+                it.source_in = tick(0);
+                it.link = None;
+                it.enabled = true;
+                Ok(vec![it])
+            }
             Built::Media(clips) => {
                 let mut out = Vec::with_capacity(clips.len());
                 for c in clips {
@@ -1070,6 +1102,7 @@ fn media_item(template: &TrackItem, c: &MediaClip, picture: bool) -> TrackItem {
     it.link = None;
     it.gain_db = c.gain_db;
     it.enabled = true;
+    it.frame_hold = c.hold_us.map(tick);
     if picture {
         it.scale_to_frame = false;
         set_static(
@@ -1078,7 +1111,7 @@ fn media_item(template: &TrackItem, c: &MediaClip, picture: bool) -> TrackItem {
             "position",
             Val::V(c.centre.0, c.centre.1),
         );
-        set_static(&mut it, "motion", "scale", Val::F(100.0));
+        set_static(&mut it, "motion", "scale", Val::F(100.0 * c.scale));
     }
     it
 }

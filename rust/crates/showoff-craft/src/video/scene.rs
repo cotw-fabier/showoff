@@ -5,6 +5,7 @@
 //!
 //! Layout of the engine sequence, video tracks bottom to top:
 //!
+//! 0. a storyboard's background, a colour matte under everything;
 //! 1. the document's video tracks (its first video track is the top one);
 //! 2. [`Scene::under`]: cursor images, click ring lanes, blur, pixelate and
 //!    spotlight areas, drawings, in that order;
@@ -13,10 +14,13 @@
 //! 4. [`Scene::over`]: keystroke captions, fixed to the frame;
 //! 5. one empty track the adapter builds templates on.
 //!
-//! Every unit of 2 to 4 is laid over each run of the primary recording
-//! ([`Segment`]) that its visible span reaches, with the run's source in
-//! point and speed, so its keyframes (in source time, as the engine stores
-//! them) stay on the content through every timeline edit.
+//! Every unit of 2 to 4 is laid over each run ([`Segment`]) of the media
+//! it belongs to (an annotation's own media, the primary recording for the
+//! cursor and keystrokes) that its visible span reaches, with the run's
+//! source in point and speed, so its keyframes (in source time, as the
+//! engine stores them) stay on the content through every timeline edit. A
+//! storyboard's camera is laid over one run of the whole timeline (its
+//! keys are in timeline time).
 
 use std::sync::Arc;
 
@@ -33,23 +37,33 @@ pub(crate) struct Scene {
     pub frame: (u32, u32),
     /// Sequence frame rate as a fraction.
     pub fps: (i64, i64),
-    /// Added to a source pixel position to give its frame position.
-    pub offset: (f64, f64),
+    /// A storyboard's background colour (under every slide), with the
+    /// length it covers.
+    pub background: Option<([u8; 3], i64)>,
     /// Media files: id, absolute path.
     pub media: Vec<(String, std::path::PathBuf)>,
     /// Video tracks, bottom first.
     pub video: Vec<Vec<MediaClip>>,
     /// Audio tracks, in document order.
     pub audio: Vec<AudioTrack>,
-    /// Runs of the primary recording, by timeline start, never overlapping.
-    pub segments: Vec<Segment>,
-    /// Overlay tracks under the camera, bottom first. Each track (lane)
-    /// holds units whose spans do not overlap; most hold one.
-    pub under: Vec<Vec<Unit>>,
-    /// The camera's keys, `None` when the view is the whole frame always.
-    pub camera: Option<Vec<ParamKeys>>,
+    /// Overlay tracks under the camera, bottom first.
+    pub under: Vec<Lane>,
+    /// The camera's keys and the runs they are laid over, `None` when the
+    /// view is the whole frame always.
+    pub camera: Option<(Vec<ParamKeys>, Vec<Segment>)>,
     /// Overlay tracks over the camera, bottom first.
-    pub over: Vec<Vec<Unit>>,
+    pub over: Vec<Lane>,
+}
+
+/// One overlay track: units whose spans do not overlap (most lanes hold
+/// one), laid over the runs of the media they belong to.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Lane {
+    /// What the track shows.
+    pub units: Vec<Unit>,
+    /// Runs of the media the units are on, by timeline start, never
+    /// overlapping.
+    pub segments: Vec<Segment>,
 }
 
 /// One clip of a media file on a media track.
@@ -71,6 +85,11 @@ pub(crate) struct MediaClip {
     pub gain_db: f64,
     /// Where the centre of the picture goes in the frame (video only).
     pub centre: (f64, f64),
+    /// Scale of the picture, 1 = its own pixels (video only).
+    pub scale: f64,
+    /// Show this one source frame for the whole clip (the hold of a video
+    /// slide past its end).
+    pub hold_us: Option<i64>,
 }
 
 /// One audio track.

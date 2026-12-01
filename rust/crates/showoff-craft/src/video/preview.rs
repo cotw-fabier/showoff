@@ -121,6 +121,7 @@ enum Cmd {
     Changed,
     Stats(bool, Sender<PreviewStats>),
     Surface(Sender<Option<Surface>>),
+    HostNs(i64, Sender<Option<u64>>),
     Quit,
 }
 
@@ -257,6 +258,16 @@ impl VideoPreview {
     /// The surface holding the frame on screen.
     pub fn surface(&self) -> Option<Surface> {
         self.ask(Cmd::Surface).ok().flatten()
+    }
+
+    /// The host time (mach clock, ns: `showoff_audio::host_time_ns`) at
+    /// which the program sound for timeline time `timeline_us` is (or was)
+    /// heard, from the output's clock (its latency included). `None` while
+    /// paused, at rates other than 1 (silent), or before the output's first
+    /// callback. Extrapolated at the sample rate, so it holds while playback
+    /// runs on without a pause, seek or underrun until then.
+    pub fn host_ns_at(&self, timeline_us: i64) -> Option<u64> {
+        self.ask(|tx| Cmd::HostNs(timeline_us, tx)).ok().flatten()
     }
 
     /// Render loop counters.
@@ -476,7 +487,14 @@ impl Loop {
                     let _ = at;
                     let _ = reply.send(Ok(self.public_state()));
                 }
-                cmd => self.handle(cmd),
+                cmd => {
+                    // A command that draws uses the newest snapshot: a
+                    // change notice before it needs no second drawing.
+                    if matches!(cmd, Cmd::Seek(..) | Cmd::Step(..) | Cmd::Refresh(..)) {
+                        redraw = false;
+                    }
+                    self.handle(cmd);
+                }
             }
         }
         if redraw && !self.playing() {
@@ -536,6 +554,9 @@ impl Loop {
             }
             Cmd::Surface(reply) => {
                 let _ = reply.send(self.current.clone());
+            }
+            Cmd::HostNs(t, reply) => {
+                let _ = reply.send(self.host_ns_at(t));
             }
             Cmd::Changed | Cmd::Quit => {}
         }
@@ -624,6 +645,21 @@ impl Loop {
                 rate,
             } => base_us + (since.elapsed().as_secs_f64() * 1e6 * rate) as i64,
         }
+    }
+
+    /// See [`VideoPreview::host_ns_at`].
+    fn host_ns_at(&self, t_us: i64) -> Option<u64> {
+        let Clock::Audio {
+            base_us,
+            base_frames,
+        } = self.clock
+        else {
+            return None;
+        };
+        let o = self.output.as_ref()?;
+        let rate = i128::from(o.sample_rate().max(1));
+        let frame = i128::from(base_frames) + i128::from(t_us - base_us) * rate / 1_000_000;
+        o.host_ns_of_frame(u64::try_from(frame).ok()?)
     }
 
     fn until_next_frame(&self) -> Duration {
