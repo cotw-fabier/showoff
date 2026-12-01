@@ -1,8 +1,8 @@
 # ShowOff: product and architecture spec
 
-Status: DRAFT 0.5, 2026-11-30. Not yet approved. Revised after M0, M1 and
-M2; items marked **[M0]**, **[M1]** or **[M2]** were measured there, with
-evidence in `docs/notes/M0.md`, `docs/notes/M1.md` and `docs/notes/M2.md`.
+Status: DRAFT 0.6, 2026-12-01. Not yet approved. Revised after M0 to M3;
+items marked **[M0]** to **[M3]** were measured there, with evidence in
+`docs/notes/M0.md` to `docs/notes/M3.md`.
 
 ## 1. What ShowOff is
 
@@ -438,7 +438,7 @@ practical.
 | Open a capture in the editor (warm) | 1 s |
 | Frames dropped in our pipeline, plus frames a full interval late | under 0.5 % |
 | Idle footprint with no window open | under 150 MB, near 0 % CPU |
-| Editor open, one 4K clip | to be set in M3 (measured 1.6 GB in M0) |
+| Editor open, one 4K clip | 1.5 GB, playing with the camera zoomed **[M3]** |
 
 Measured in M0 under load from parallel builds, so as upper bounds: overlay
 26 to 38 ms median (pre-created panels); recording start 266 ms median, stop
@@ -465,6 +465,16 @@ including poster and thumbnail; 57.3 fps, 0 pipeline drops, 0.17 % late;
 recording a display with both audio tracks about 7 % of a core in the
 recorder and 5 to 9 % for the whole app; a `kill -9` loses 0.05 to 1 s and
 the next launch recovers the rest. Idle 40 MB.
+
+Measured in M3 **[M3]**, under load (load average 7 to 27), so as upper
+bounds: a 1080p recording opens to its first picture in 218 ms; exact seek
+65 ms median (106 max), scrub 2 ms, frame step 1.6 ms; playback 59.6 fps
+with 1 frame dropped and 2 late in 298; 4K seeks at worst 221 ms and plays
+with 0 to 0.33 % dropped; an edit is on screen in 6 to 11 ms while paused,
+synced to the engine in 0.3 to 0.8 ms. Editor memory with one 4K recording
+playing 1.1 GB, 1.38 GB with the camera zoomed. Export of a 30 s 1080p edit:
+HEVC 6.8 s, H.264 1080p 6.9 s, 720p 10.3 s, GIF 720p 4.3 s, WebP 720p
+3.6 s, M4A 0.4 s.
 
 ## 7. Milestones
 
@@ -593,5 +603,21 @@ Taken in M2 (`docs/notes/WAVE_20261130195709.md`, decisions 1 to 14):
 11. A recording stops and saves itself when its window closes, its display
     goes away, the stream fails, or free disk falls under 1 GB; start is
     refused under 2 GB.
-12. Until the video editor (M3), opening a recording opens it in the
-    default player.
+12. Opening a recording opens the video editor (M3; until then it opened
+    in the default player, which stays in the library's menu).
+
+Taken in M3 (`docs/notes/WAVE_20261130221546.md`, decisions 1 to 14):
+
+13. The core owns the video document (`project.json` in the bundle) and its
+    one undo stack; the engine is synced from it. Annotation in and out
+    points and all keyframes are in the recording's source time, so timeline
+    edits never move them.
+14. Crop and zoom are one camera: a static crop plus keyframed views of the
+    same aspect. Auto zoom writes ordinary camera keys marked `auto`.
+15. Exports run one at a time from a render queue in the core, with seven
+    built-in presets (HEVC source, H.264 1080p and 720p, GIF 720p and 480p,
+    WebP 720p, M4A) and user presets. GIF and animated WebP use our own
+    writers (changed regions only; permissive crates).
+16. Copying or dragging an edited video uses its latest export when that is
+    newer than the last edit; otherwise copying renders with the default
+    preset first.
