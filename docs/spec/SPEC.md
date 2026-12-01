@@ -69,7 +69,8 @@ capture, Linux, Windows, iOS, Android.
 
 All three are the same project with different amounts decided in advance.
 
-1. **Narrate a storyboard (M4).** Arrange screenshots and clips as slides,
+1. **Narrate a storyboard (M4).** Arrange screenshots and clips (captured,
+   or imported from disk: images and videos) as slides,
    then record one live pass of narration and annotation over them. Advancing
    is by key. The result is an editable timeline, not a flat video.
 2. **Live show (M5).** Arrange scenes ahead of time (slides, clips, a live
@@ -459,7 +460,7 @@ exit criteria.
 | **M1** | Screenshots end to end | Tray, hotkeys, region / window / display capture, annotate, crop, clipboard and file export, library v1 |
 | **M2** | Recording | Video with mic and system audio, device switching, HUD, pause / resume, input track, crash recovery |
 | **M3** | Video editor | Timeline, trim / split / ripple, keyframed annotations, cursor effects, auto zoom, keyframed crop, export presets and render queue |
-| **M4** | Narration and storyboard | Voiceover with punch-in; arrange slides, then record live narration and annotation over them |
+| **M4** | Narration and storyboard | Voiceover with punch-in; import images and videos from disk into the library and onto the timeline; arrange slides, then record live narration and annotation over them |
 | **M5** | Live show | Pre-arranged scenes switched by hotkey during recording, with every source kept editable |
 | **M6** | Webcam module | Its own capture, track, live flow and editing, built for later background removal |
 | **M7** | Linux | X11, then Wayland (portal + PipeWire); overlays rewritten for the platform |
