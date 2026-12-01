@@ -9,11 +9,13 @@ use crate::model::{
     AudioRole, Camera, CameraKey, Clip, ClipId, CursorSettings, MAX_SPEED, MIN_SPEED, Marker,
     Media, MediaKind, Output, RecordingTracks, StreamKind, Track, TrackId, TrackKind,
 };
+use crate::show::{Angle, SceneInfo};
 
 /// The version written into every document. Readers refuse a newer one;
 /// older ones need no migration (new fields have defaults). 1 was M3's; 2
-/// adds storyboards, instances, annotation media, voice tracks.
-pub const DOCUMENT_VERSION: u32 = 2;
+/// adds storyboards, instances, annotation media, voice tracks; 3 adds
+/// shows (angles, scenes, show offsets).
+pub const DOCUMENT_VERSION: u32 = 3;
 
 /// The document's `kind`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -24,6 +26,8 @@ pub enum DocKind {
     Video,
     /// Slides from the library: no primary.
     Storyboard,
+    /// A live show's take (M5): no primary; live sources as angles.
+    Show,
 }
 
 fn black() -> Color {
@@ -65,6 +69,12 @@ pub struct VideoDocument {
     pub markers: Vec<Marker>,
     /// The next id for a track, clip, link group or annotation. Only grows.
     pub next_id: u64,
+    /// Shows: every recorded live source.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub angles: Vec<Angle>,
+    /// Shows: the plan's scenes as the take saw them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scenes: Vec<SceneInfo>,
 }
 
 /// Why a document read from JSON was refused.
@@ -187,6 +197,8 @@ impl VideoDocument {
             cursor: defaults,
             markers,
             next_id,
+            angles: vec![],
+            scenes: vec![],
         }
     }
 
@@ -247,6 +259,7 @@ impl VideoDocument {
             (DocKind::Storyboard, Some(_)) => {
                 return Err("a storyboard has no primary".into());
             }
+            (DocKind::Show, Some(_)) => return Err("a show has no primary".into()),
             (_, Some(p)) if self.media(p).is_none() => {
                 return Err(format!("primary media {p} is not in media"));
             }
@@ -295,7 +308,12 @@ impl VideoDocument {
                 if !(c.speed.is_finite() && (MIN_SPEED..=MAX_SPEED).contains(&c.speed)) {
                     return Err(format!("clip {} speed {} is out of range", c.id, c.speed));
                 }
-                if c.source_in_us < 0 || c.source_out_us <= c.source_in_us || c.len_us() <= 0 {
+                // A hold's source range is free; before a live source's
+                // first frame it is negative (shows: show time - offset).
+                if (c.source_in_us < 0 && !c.hold)
+                    || c.source_out_us <= c.source_in_us
+                    || c.len_us() <= 0
+                {
                     return Err(format!(
                         "clip {} has an empty or negative source range",
                         c.id
@@ -352,12 +370,25 @@ impl VideoDocument {
         if self.output.width_px == 0 || self.output.height_px == 0 {
             return Err("output is empty".into());
         }
+        self.check_show()?;
         Ok(())
     }
 
     /// Whether this is a storyboard.
     pub fn is_storyboard(&self) -> bool {
         self.kind == DocKind::Storyboard
+    }
+
+    /// Whether this is a live show's take.
+    pub fn is_show(&self) -> bool {
+        self.kind == DocKind::Show
+    }
+
+    /// Whether the document has a primary recording (kind video). Without
+    /// one, the frame is the output and camera keys and markers are
+    /// timeline time.
+    pub fn has_primary(&self) -> bool {
+        self.kind == DocKind::Video
     }
 
     /// The primary media's id, if there is one.
@@ -385,9 +416,9 @@ impl VideoDocument {
     }
 
     /// The frame the camera works in: the primary video's full frame
-    /// (source pixels), or the output frame in a storyboard.
+    /// (source pixels), or the output frame in a storyboard or show.
     pub fn frame_rect(&self) -> Rect {
-        if self.is_storyboard() {
+        if !self.has_primary() {
             Rect::new(
                 0.0,
                 0.0,
@@ -645,9 +676,10 @@ impl VideoDocument {
     }
 
     /// The time camera keys are in at timeline time `t_us`: the primary's
-    /// source time (`None` in a gap), or `t_us` itself in a storyboard.
+    /// source time (`None` in a gap), or `t_us` itself in a storyboard or
+    /// show.
     pub fn camera_time(&self, t_us: i64) -> Option<i64> {
-        if self.is_storyboard() {
+        if !self.has_primary() {
             Some(t_us)
         } else {
             self.timeline_to_source(t_us)

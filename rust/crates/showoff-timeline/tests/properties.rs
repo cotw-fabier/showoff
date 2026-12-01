@@ -2,7 +2,8 @@
 //! aligned, ripple closes exactly the gap, keyframes untouched, time maps
 //! round-trip. Every M3 property runs on a one-recording document and on one
 //! with several media (a recording, an image and a video slide with sound,
-//! a voice take, annotations on three media). M4 properties follow.
+//! a voice take, annotations on three media), and on M5's sample show. M4
+//! and M5 properties follow.
 
 #![allow(clippy::unwrap_used, clippy::type_complexity)]
 
@@ -81,8 +82,14 @@ fn tolerance(d: &VideoDocument, media: &str, t: i64) -> i64 {
         .unwrap()
 }
 
+/// M5's sample show: slides, a clip scene with sound and holds, three live
+/// angles, unlinked mic and system tracks, annotations on three media.
+fn show_doc() -> VideoDocument {
+    VideoDocument::from_json(include_str!("samples/show.json")).unwrap()
+}
+
 fn docs() -> impl Strategy<Value = VideoDocument> {
-    prop_oneof![Just(doc()), Just(doc_many())]
+    prop_oneof![Just(doc()), Just(doc_many()), Just(show_doc())]
 }
 
 /// A timeline edit with clip choices as indexes into the current clips.
@@ -222,7 +229,9 @@ fn no_overlaps(d: &VideoDocument) -> Result<(), TestCaseError> {
         for c in &t.clips {
             let m = d.media(&c.media).unwrap();
             let end_ok = m.kind == MediaKind::Image || c.hold || c.source_out_us <= m.duration_us;
-            prop_assert!(c.start_us >= 0 && c.len_us() >= 1 && c.source_in_us >= 0 && end_ok);
+            prop_assert!(
+                c.start_us >= 0 && c.len_us() >= 1 && (c.source_in_us >= 0 || c.hold) && end_ok
+            );
         }
     }
     Ok(())
@@ -350,7 +359,9 @@ proptest! {
                     let s = if rippled.contains(&tb.id) {
                         shift[&c.id]
                     } else if follow {
-                        before.linked(c.id).iter().find_map(|p| shift.get(p).copied()).unwrap_or(0)
+                        // (A partner that did not move carries nothing: in a group
+                        // pulled apart by unlinked edits, the moved one leads.)
+                        before.linked(c.id).iter().find_map(|p| shift.get(p).copied().filter(|s| *s != 0)).unwrap_or(0)
                     } else {
                         0
                     };
@@ -359,15 +370,33 @@ proptest! {
             }
             m
         };
+        // M5 sync lock: in a show, locked tracks the delete did not touch
+        // follow the program's ripple (checked below); M3's rule holds for
+        // every other track.
+        let program_cut: Vec<(i64, i64)> = before
+            .program()
+            .map(|t| t.clips.iter().filter(|c| gone.contains(&c.id)).map(|c| (c.start_us, c.end_us())).collect())
+            .unwrap_or_default();
+        let locked: Vec<TrackId> = before
+            .locked_tracks()
+            .into_iter()
+            .filter(|t| !rippled.contains(t) && !program_cut.is_empty())
+            .collect();
+        let on_locked = |id: &ClipId| before.tracks.iter().chain(&d.tracks).any(|t| locked.contains(&t.id) && t.clips.iter().any(|c| c.id == *id));
         let got: BTreeMap<ClipId, (i64, i64, i64)> = d
             .tracks
             .iter()
+            .filter(|t| !locked.contains(&t.id))
             .flat_map(|t| t.clips.iter().map(|c| (c.id, (c.start_us, c.source_in_us, c.source_out_us))))
             .collect();
+        let expect = |follow: bool| -> BTreeMap<ClipId, (i64, i64, i64)> {
+            expect(follow).into_iter().filter(|(k, _)| !on_locked(k)).collect()
+        };
         let diff = |e: &BTreeMap<ClipId, (i64, i64, i64)>| -> Vec<(ClipId, (i64, i64, i64), (i64, i64, i64))> {
             got.iter().filter(|(k, v)| e.get(k) != Some(v)).map(|(k, v)| (*k, *v, e.get(k).copied().unwrap_or_default())).collect()
         };
         prop_assert!(got == expect(linked) || got == expect(false), "ripple moved the wrong clips: deleted {:?}, {:?} / {:?}", gone, diff(&expect(linked)), diff(&expect(false)));
+        locked_follow(&before, &d, &locked, &program_cut)?;
     }
 
     /// Splitting keeps every source microsecond exactly once and never grows
@@ -455,6 +484,62 @@ proptest! {
         while h.redo() {}
         prop_assert_eq!(&h.document().tracks, &end.tracks);
     }
+}
+
+/// Sync lock: each locked track after the edit plays, at every timeline
+/// time `t`, what it played before at the time `t` came from once the
+/// program ranges `cut` (before the edit) were removed.
+fn locked_follow(
+    before: &VideoDocument,
+    after: &VideoDocument,
+    locked: &[TrackId],
+    cut: &[(i64, i64)],
+) -> Result<(), TestCaseError> {
+    let mut cut = cut.to_vec();
+    cut.sort_unstable();
+    let back = |t: i64| {
+        let mut t0 = t;
+        for &(a, b) in &cut {
+            if t0 >= a {
+                t0 += b - a;
+            }
+        }
+        t0
+    };
+    for &id in locked {
+        let (tb, ta) = (before.track(id).unwrap(), after.track(id).unwrap());
+        let end = tb.end_us().max(ta.end_us());
+        for t in (0..end).step_by(97_003) {
+            let was = sample(tb, back(t));
+            let is = sample(ta, t);
+            if let (Some(w), Some(i)) = (&was, &is) {
+                prop_assert!(
+                    w.0 == i.0 && (w.1 - i.1).abs() <= 1,
+                    "track {} at {}: {:?} was {:?}",
+                    id,
+                    t,
+                    is,
+                    was
+                );
+            } else if was.is_some() != is.is_some() {
+                // Only rounding at a piece's edge may differ.
+                let near = |tr: &Track, x: i64| {
+                    tr.clips
+                        .iter()
+                        .any(|c| (c.start_us - x).abs() <= 2 || (c.end_us() - x).abs() <= 2)
+                };
+                prop_assert!(
+                    near(ta, t) || near(tb, back(t)),
+                    "track {} at {}: {:?} was {:?}",
+                    id,
+                    t,
+                    is,
+                    was
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------- M4
@@ -830,5 +915,635 @@ proptest! {
         prop_assert!(!h.can_undo());
         prop_assert_eq!(&h.document().tracks, &plan.tracks);
         prop_assert_eq!(&h.document().annotations.objects, &plan.annotations.objects);
+    }
+}
+
+// ---------------------------------------------------------------- M5
+
+const SCENES: [&str; 6] = ["s-a", "s-b", "c", "d", "w", "r"];
+
+/// A plan of two slides, a clip scene (3 s with sound, in 0.5 s, out
+/// 2.5 s), a display, a window and a region.
+fn show_plan() -> ShowPlan {
+    let mut plan = ShowPlan::new("P", (1920, 1080), vec![]);
+    let scene = |id: &str, key: u8, source: SceneSource| Scene {
+        id: id.into(),
+        label: id.into(),
+        key: Some(key),
+        notes: None,
+        fill: key.is_multiple_of(2),
+        source,
+    };
+    plan.scenes = vec![
+        scene(
+            "s-a",
+            1,
+            SceneSource::Slide {
+                media: Media::image("ma", "media/a.png", 1920, 1080),
+            },
+        ),
+        scene(
+            "s-b",
+            2,
+            SceneSource::Slide {
+                media: Media::image("mb", "media/b.png", 800, 600),
+            },
+        ),
+        scene(
+            "c",
+            3,
+            SceneSource::Clip {
+                media: Media::video("mc", "media/c.mp4", 3_000_000, 1280, 720, &[2]),
+                in_us: Some(500_000),
+                out_us: Some(2_500_000),
+            },
+        ),
+        scene("d", 4, SceneSource::Display { display: 1 }),
+        scene(
+            "w",
+            5,
+            SceneSource::Window {
+                window: 7,
+                app_bundle_id: None,
+                app_name: None,
+                title: None,
+            },
+        ),
+        scene(
+            "r",
+            6,
+            SceneSource::Region {
+                display: 1,
+                rect: Rect::new(0.0, 0.0, 640.0, 360.0),
+            },
+        ),
+    ];
+    plan.check().unwrap();
+    plan
+}
+
+/// A random take: (duration, per source (offset, shortfall), switches as
+/// (gap, scene index), annotations as (scene index, visit, in fraction,
+/// length fraction)).
+fn take_parts() -> impl Strategy<
+    Value = (
+        i64,
+        Vec<(i64, i64)>,
+        Vec<(i64, usize)>,
+        Vec<(usize, u32, f64, f64)>,
+    ),
+> {
+    (
+        1_000i64..30_000_000,
+        proptest::collection::vec(
+            (
+                0i64..40_000,
+                prop_oneof![3 => Just(0i64), 1 => 0i64..5_000_000],
+            ),
+            3,
+        ),
+        proptest::collection::vec(
+            (
+                prop_oneof![3 => 0i64..4_000_000, 1 => 0i64..2_000],
+                0usize..6,
+            ),
+            1..14,
+        ),
+        proptest::collection::vec((0usize..3, 0u32..3, 0.0f64..1.0, 0.0f64..0.5), 0..6),
+    )
+}
+
+fn make_take(
+    duration: i64,
+    sources: &[(i64, i64)],
+    switches: &[(i64, usize)],
+    annots: &[(usize, u32, f64, f64)],
+) -> ShowTake {
+    let plan = show_plan();
+    let mut t = 0;
+    let switches: Vec<Switch> = switches
+        .iter()
+        .map(|&(gap, i)| {
+            t += gap;
+            Switch {
+                at_us: t,
+                scene: SCENES[i].into(),
+            }
+        })
+        .collect();
+    let object = showoff_timeline::annot::Object::new(
+        ObjectId(1),
+        serde_json::from_str(r#"{"kind":"step","center":{"x":5,"y":5}}"#).unwrap(),
+    );
+    ShowTake {
+        duration_us: duration,
+        sources: ["d", "w", "r"]
+            .iter()
+            .zip(sources)
+            .enumerate()
+            .map(|(i, (scene, &(off, short)))| {
+                let mut m = Media::recording(
+                    "x",
+                    (duration - off - short).max(1),
+                    1920,
+                    1080,
+                    i == 0,
+                    i == 0,
+                );
+                m.id = format!("src-{i}");
+                m.path = format!("sources/{i}/recording.mp4");
+                m.show_offset_us = Some(off);
+                TakeSource {
+                    angle: format!("a{i}"),
+                    scenes: vec![scene.to_string()],
+                    media: m,
+                }
+            })
+            .collect(),
+        audio_from: Some("src-0".into()),
+        voice: None,
+        switches,
+        pauses_removed: true,
+        annotations: annots
+            .iter()
+            .map(|&(i, at_visit, a, b)| {
+                let in_us = (duration as f64 * a) as i64;
+                ShowAnnotation {
+                    scene: SCENES[i].into(),
+                    at_visit,
+                    object: object.clone(),
+                    in_us,
+                    out_us: in_us + 1 + (duration as f64 * b) as i64,
+                }
+            })
+            .collect(),
+        markers: vec![],
+        plan,
+    }
+}
+
+/// The visits a take should produce (a model of the rules, written apart
+/// from the builder): (scene, start, end).
+fn model_visits(take: &ShowTake) -> Vec<(String, i64, i64)> {
+    let mut raw: Vec<(String, i64, i64)> = vec![];
+    for s in &take.switches {
+        if raw.last().is_some_and(|v| v.0 == s.scene) {
+            continue;
+        }
+        let at = s.at_us.clamp(0, take.duration_us);
+        if let Some(l) = raw.last_mut() {
+            l.2 = at;
+        }
+        raw.push((s.scene.clone(), at, take.duration_us));
+    }
+    raw[0].1 = 0;
+    let mut out: Vec<(String, i64, i64)> = vec![];
+    let mut carry = None;
+    for mut v in raw {
+        if v.2 - v.1 < MIN_CLIP_US {
+            match out.last_mut() {
+                Some(l) => l.2 = v.2,
+                None => carry = carry.or(Some(v.1)),
+            }
+            continue;
+        }
+        if let Some(c) = carry.take() {
+            v.1 = c;
+        }
+        match out.last_mut() {
+            Some(l) if l.0 == v.0 => l.2 = v.2,
+            _ => out.push(v),
+        }
+    }
+    out
+}
+
+/// The program covers `[0, len)` end to end.
+fn covers(d: &VideoDocument, len: i64) -> Result<(), TestCaseError> {
+    let clips = &d.program().unwrap().clips;
+    prop_assert_eq!(clips.first().map(|c| c.start_us), Some(0));
+    for w in clips.windows(2) {
+        prop_assert_eq!(w[0].end_us(), w[1].start_us, "gap or overlap {:?}", w);
+    }
+    prop_assert_eq!(clips.last().unwrap().end_us(), len);
+    Ok(())
+}
+
+/// Every live clip of the program plays its source at show time (`show`
+/// maps timeline to show time) within `tol` (holds aside: before a
+/// source's first frame and after its end).
+fn live_in_sync(
+    d: &VideoDocument,
+    show: &dyn Fn(i64) -> i64,
+    tol: i64,
+) -> Result<(), TestCaseError> {
+    for c in &d.program().unwrap().clips {
+        let m = d.media(&c.media).unwrap();
+        if m.angle.is_none() || c.hold || c.speed != 1.0 {
+            continue;
+        }
+        for t in [c.start_us, (c.start_us + c.end_us()) / 2, c.end_us() - 1] {
+            let want = show(t) - m.show_offset();
+            prop_assert!(
+                (c.source_at(t) - want).abs() <= tol,
+                "clip {} at {}: {} for {}",
+                c.id,
+                t,
+                c.source_at(t),
+                want
+            );
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone)]
+enum AngleOp {
+    Switch { pick: usize, to: usize },
+    Cut { at: i64, to: usize },
+    Roll { pick: usize, by: i64 },
+    Speed { pick: usize, speed: f64 },
+}
+
+fn angle_op() -> impl Strategy<Value = AngleOp> {
+    prop_oneof![
+        3 => (any::<usize>(), 0usize..9).prop_map(|(pick, to)| AngleOp::Switch { pick, to }),
+        3 => (0i64..30_000_000, 0usize..9).prop_map(|(at, to)| AngleOp::Cut { at, to }),
+        3 => (any::<usize>(), -6_000_000i64..6_000_000).prop_map(|(pick, by)| AngleOp::Roll { pick, by }),
+        1 => (any::<usize>(), prop_oneof![Just(0.25), Just(0.5), Just(2.0), Just(3.0), 0.25f64..4.0])
+            .prop_map(|(pick, speed)| AngleOp::Speed { pick, speed }),
+    ]
+}
+
+/// Targets: the six scenes, then the three angles.
+fn angle_ref(i: usize) -> AngleRef {
+    if i < 6 {
+        AngleRef::Scene {
+            scene: SCENES[i].into(),
+        }
+    } else {
+        AngleRef::Angle {
+            angle: format!("a{}", i - 6),
+        }
+    }
+}
+
+fn angle_command(d: &VideoDocument, op: &AngleOp) -> VideoCommand {
+    let clips = &d.program().unwrap().clips;
+    let pick = |i: usize| &clips[i % clips.len()];
+    match *op {
+        AngleOp::Switch { pick: p, to } => VideoCommand::SwitchAngle {
+            clip: pick(p).id,
+            to: angle_ref(to),
+        },
+        AngleOp::Cut { at, to } => VideoCommand::Cut {
+            at_us: at % d.duration_us().max(1),
+            to: angle_ref(to),
+        },
+        AngleOp::Roll { pick: p, by } => {
+            let c = pick(p);
+            VideoCommand::Roll {
+                clip: c.id,
+                edge_us: c.end_us() + by,
+            }
+        }
+        AngleOp::Speed { pick: p, speed } => VideoCommand::Speed {
+            clips: vec![pick(p).id],
+            speed,
+            ripple: true,
+            linked: true,
+        },
+    }
+}
+
+fn program_spans(d: &VideoDocument) -> Vec<(ClipId, i64, i64)> {
+    d.program()
+        .unwrap()
+        .clips
+        .iter()
+        .map(|c| (c.id, c.start_us, c.end_us()))
+        .collect()
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 1000, ..ProptestConfig::default() })]
+
+    /// The take builder: the program covers the show end to end; every kept
+    /// switch is a cut at its time and each visit shows its scene; live
+    /// clips are in sync with show time; each slide or clip visit has its
+    /// own media (revisits are instances of the scene's media); clip visits
+    /// start at their in point; annotations land on a visit of their scene
+    /// inside it; mic and system span the show unlinked; one undo step.
+    #[test]
+    fn take_builder_coverage_and_sync((duration, sources, switches, annots) in take_parts()) {
+        let take = make_take(duration, &sources, &switches, &annots);
+        let shown: std::collections::HashSet<String> = model_visits(&take).into_iter().map(|v| v.0).collect();
+        let annotations_ok = take.annotations.iter().all(|a| shown.contains(&a.scene));
+        let built = VideoDocument::new_show(&take, CursorSettings::default());
+        if !annotations_ok {
+            prop_assert!(built.is_err());
+            return Ok(());
+        }
+        let d = built.unwrap();
+        d.check().map_err(TestCaseError::fail)?;
+        covers(&d, duration)?;
+        let visits = model_visits(&take);
+        let clips = &d.program().unwrap().clips;
+        let mut media_seen = std::collections::HashSet::new();
+        for (scene, a, b) in &visits {
+            let mine: Vec<&Clip> = clips.iter().filter(|c| c.start_us >= *a && c.start_us < *b).collect();
+            prop_assert!(!mine.is_empty());
+            prop_assert_eq!(mine[0].start_us, *a, "no cut at {}", a);
+            prop_assert_eq!(mine.last().unwrap().end_us(), *b);
+            prop_assert!(mine.iter().all(|c| c.scene.as_deref() == Some(scene.as_str())));
+            let info = d.scene_info(scene).unwrap();
+            let m = d.media(&mine[0].media).unwrap();
+            if info.kind.is_live() {
+                prop_assert_eq!(Some(&mine[0].media), info.media.as_ref());
+            } else {
+                prop_assert!(media_seen.insert(mine[0].media.clone()), "media {} reused", mine[0].media);
+                prop_assert_eq!(m.root(), info.media.as_deref().unwrap());
+                if info.kind == SceneKind::Clip {
+                    prop_assert_eq!(mine[0].source_in_us, 500_000);
+                    prop_assert_eq!(m.show_offset() + 500_000, *a);
+                    let plays = (b - a).min(2_000_000);
+                    prop_assert_eq!(mine[0].len_us(), plays);
+                    prop_assert_eq!(mine.len(), if b - a > 2_000_000 { 2 } else { 1 });
+                } else {
+                    prop_assert_eq!(mine[0].source_in_us, *a);
+                }
+            }
+        }
+        for t in [0, duration / 3, duration / 2, duration - 1] {
+            prop_assert_eq!(d.show_time_at(t).map(|s| (s - t).abs() <= 40_000), Some(true));
+        }
+        live_in_sync(&d, &|t| t, 0)?;
+        for o in &d.annotations.objects {
+            let media = o.media.as_deref().unwrap();
+            let span = d.annotation_span(o.id);
+            prop_assert_eq!(span.len(), 1, "annotation on {} shows {:?}", media, span);
+            let (s, e) = span[0];
+            prop_assert!(visits.iter().any(|(_, a, b)| *a <= s && e <= *b));
+        }
+        for t in d.tracks.iter().filter(|t| t.role.is_some()) {
+            prop_assert!(t.clips.len() <= 1);
+            for c in &t.clips {
+                prop_assert_eq!(c.link, None);
+                prop_assert_eq!(c.start_us, sources[0].0);
+            }
+        }
+        // As a re-take on a show: one undo step.
+        let mut h = History::new(show_doc());
+        h.apply(&VideoCommand::ShowTake { take: Box::new(take) }).unwrap();
+        covers(h.document(), duration)?;
+        prop_assert_eq!(h.undo_len(), 1);
+        prop_assert!(h.undo());
+        prop_assert_eq!(&h.document().tracks, &show_doc().tracks);
+    }
+
+    /// Angle edits on a built take: the program stays whole and as long as
+    /// before; `switch_angle` keeps the clip's span and changes nothing
+    /// outside it; `roll` never changes the program's length or any clip but
+    /// the two at the cut (and their partners); `cut` then undo is the
+    /// identity; live clips stay in sync with show time throughout.
+    #[test]
+    fn angle_edits_keep_the_program_whole(
+        (duration, sources, switches) in take_parts().prop_map(|(d, s, w, _)| (d, s, w)),
+        ops in proptest::collection::vec(angle_op(), 1..20),
+    ) {
+        let take = make_take(duration, &sources, &switches, &[]);
+        let start = VideoDocument::new_show(&take, CursorSettings::default()).unwrap();
+        let mut h = History::new(start.clone());
+        let mut len = duration;
+        let mut synced = true;
+        for op in &ops {
+            let d = h.document().clone();
+            let c = angle_command(&d, op);
+            let res = h.apply(&c);
+            let after = h.document().clone();
+            after.check().map_err(TestCaseError::fail)?;
+            if matches!(c, VideoCommand::Speed { .. }) && res.is_ok() {
+                // A rippled speed change keeps the program whole; show time
+                // and timeline time part from here on.
+                len = after.program().unwrap().end_us();
+                synced = false;
+            }
+            covers(&after, len)?;
+            if synced {
+                live_in_sync(&after, &|t| t, 0)?;
+            }
+            prop_assert_eq!(&after.annotations, &d.annotations);
+            if res.is_err() {
+                prop_assert_eq!(&after, &d);
+                continue;
+            }
+            match (&c, op) {
+                (VideoCommand::SwitchAngle { clip, .. }, _) => {
+                    let (_, old) = d.clip(*clip).unwrap();
+                    let span = (old.start_us, old.end_us());
+                    let outside = |x: &VideoDocument| -> Vec<(ClipId, i64, i64)> {
+                        program_spans(x).into_iter().filter(|&(_, a, _)| a < span.0 || a >= span.1).collect()
+                    };
+                    prop_assert_eq!(outside(&after), outside(&d));
+                    let inside: Vec<(ClipId, i64, i64)> = program_spans(&after).into_iter().filter(|&(_, a, _)| a >= span.0 && a < span.1).collect();
+                    prop_assert_eq!(inside.first().map(|x| x.1), Some(span.0));
+                    prop_assert_eq!(inside.last().map(|x| x.2), Some(span.1));
+                    prop_assert_eq!(after.clip(*clip).map(|(_, c)| c.start_us), Some(span.0));
+                }
+                (VideoCommand::Roll { clip, .. }, _) => {
+                    let before = program_spans(&d);
+                    let now = program_spans(&after);
+                    prop_assert_eq!(before.len(), now.len());
+                    prop_assert_eq!(before.last().map(|x| x.2), now.last().map(|x| x.2));
+                    let i = before.iter().position(|x| x.0 == *clip).unwrap();
+                    for (k, (b, n)) in before.iter().zip(&now).enumerate() {
+                        if k != i && k != i + 1 {
+                            prop_assert_eq!(b, n);
+                        }
+                    }
+                    if before != now {
+                        prop_assert_eq!(now[i].2, now[i + 1].1);
+                        prop_assert_eq!(now[i].1, before[i].1);
+                        prop_assert_eq!(now[i + 1].2, before[i + 1].2);
+                    }
+                }
+                (VideoCommand::Cut { .. }, _) => {
+                    // Cut then undo is the identity.
+                    let mut probe = History::new(d.clone());
+                    probe.apply(&c).unwrap();
+                    prop_assert!(probe.undo() || probe.document() == &d);
+                    let mut back = d.clone();
+                    back.next_id = probe.document().next_id;
+                    back.annotations.next_id = probe.document().annotations.next_id;
+                    prop_assert_eq!(probe.document(), &back);
+                }
+                _ => {}
+            }
+        }
+        // Everything undoes back to the take.
+        while h.undo() {}
+        let mut s = start.clone();
+        s.next_id = h.document().next_id;
+        s.annotations.next_id = h.document().annotations.next_id;
+        prop_assert_eq!(h.document(), &s);
+    }
+}
+
+#[derive(Debug, Clone)]
+enum RippleOp {
+    Trim { pick: usize, out: bool, by: i64 },
+    Delete { pick: usize, linked: bool },
+    Speed { pick: usize, speed: f64 },
+    Duration { pick: usize, us: i64 },
+    Remove { pick: usize },
+    Lift { pick: usize },
+    Angle(AngleOp),
+}
+
+fn ripple_op() -> impl Strategy<Value = RippleOp> {
+    prop_oneof![
+        3 => (any::<usize>(), any::<bool>(), -3_000_000i64..3_000_000)
+            .prop_map(|(pick, out, by)| RippleOp::Trim { pick, out, by }),
+        2 => (any::<usize>(), any::<bool>()).prop_map(|(pick, linked)| RippleOp::Delete { pick, linked }),
+        2 => (any::<usize>(), prop_oneof![Just(0.5), Just(2.0), 0.25f64..4.0])
+            .prop_map(|(pick, speed)| RippleOp::Speed { pick, speed }),
+        1 => (any::<usize>(), 1_000i64..5_000_000).prop_map(|(pick, us)| RippleOp::Duration { pick, us }),
+        1 => any::<usize>().prop_map(|pick| RippleOp::Remove { pick }),
+        1 => any::<usize>().prop_map(|pick| RippleOp::Lift { pick }),
+        2 => angle_op().prop_map(RippleOp::Angle),
+    ]
+}
+
+fn ripple_command(d: &VideoDocument, op: &RippleOp) -> Option<VideoCommand> {
+    let clips = &d.program()?.clips;
+    let pick = |i: usize| clips.get(i % clips.len().max(1));
+    Some(match *op {
+        RippleOp::Trim { pick: p, out, by } => {
+            let c = pick(p)?;
+            VideoCommand::Trim {
+                clip: c.id,
+                edge: if out { Edge::Out } else { Edge::In },
+                to_us: if out {
+                    c.end_us() + by
+                } else {
+                    c.start_us + by
+                },
+                ripple: true,
+                linked: true,
+            }
+        }
+        RippleOp::Delete { pick: p, linked } => VideoCommand::Delete {
+            clips: vec![pick(p)?.id],
+            ripple: true,
+            linked,
+        },
+        RippleOp::Speed { pick: p, speed } => VideoCommand::Speed {
+            clips: vec![pick(p)?.id],
+            speed,
+            ripple: true,
+            linked: true,
+        },
+        RippleOp::Duration { pick: p, us } => VideoCommand::SlideDuration {
+            clip: pick(p)?.id,
+            duration_us: us,
+        },
+        RippleOp::Remove { pick: p } => VideoCommand::RemoveSlide { clip: pick(p)?.id },
+        RippleOp::Lift { pick: p } => VideoCommand::Delete {
+            clips: vec![pick(p)?.id],
+            ripple: false,
+            linked: true,
+        },
+        RippleOp::Angle(ref a) => angle_command(d, a),
+    })
+}
+
+/// Every piece of locked audio plays the show time of the live picture
+/// above it (live angles at speed 1, holds aside), within `tol`.
+fn audio_in_sync(d: &VideoDocument, tol: i64) -> Result<(), TestCaseError> {
+    let program = d.program().unwrap();
+    for id in d.locked_tracks() {
+        for a in &d.track(id).unwrap().clips {
+            let am = d.media(&a.media).unwrap();
+            for t in [a.start_us, (a.start_us + a.end_us()) / 2, a.end_us() - 1] {
+                let Some(v) = program.clip_at(t) else {
+                    continue;
+                };
+                let vm = d.media(&v.media).unwrap();
+                if vm.angle.is_none() || v.hold || v.speed != 1.0 || a.speed != 1.0 {
+                    continue;
+                }
+                let audio = a.source_at(t) + am.show_offset();
+                let video = d.clip_show_time(v, t);
+                prop_assert!(
+                    (audio - video).abs() <= tol,
+                    "audio clip {} under clip {} at {}: {} vs {}",
+                    a.id,
+                    v.id,
+                    t,
+                    audio,
+                    video
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 1000, ..ProptestConfig::default() })]
+
+    /// Sync lock: after any sequence of rippling program edits (trim,
+    /// delete, speed, slide duration, remove), every surviving piece of mic
+    /// and system audio sits at the show time of the live picture above it;
+    /// lifts and angle edits leave the locked tracks untouched.
+    #[test]
+    fn locked_audio_stays_in_sync(
+        (duration, sources, switches) in take_parts().prop_map(|(d, s, w, _)| (d, s, w)),
+        ops in proptest::collection::vec(ripple_op(), 1..20),
+    ) {
+        let take = make_take(duration, &sources, &switches, &[]);
+        let mut d = VideoDocument::new_show(&take, CursorSettings::default()).unwrap();
+        audio_in_sync(&d, 0)?;
+        // Under a clip at another speed the audio is not stretched, so the
+        // picture there runs at its own pace by design; an angle edit made
+        // inside it would inherit that, so angle edits stop once one exists.
+        let mut slowed = false;
+        // A roll after a ripple edit can meet two stretches of show time
+        // that the edit joined: the extended clip shows its own, the audio
+        // under it the other's (rolls never touch audio). So rolls only run
+        // before the first ripple edit.
+        let mut rippled = false;
+        for op in &ops {
+            if slowed && matches!(op, RippleOp::Angle(_)) {
+                continue;
+            }
+            if rippled && matches!(op, RippleOp::Angle(AngleOp::Roll { .. })) {
+                continue;
+            }
+            let Some(c) = ripple_command(&d, op) else { break };
+            let before = d.clone();
+            let lift = matches!(
+                op,
+                RippleOp::Lift { .. }
+                    | RippleOp::Angle(AngleOp::Switch { .. } | AngleOp::Cut { .. } | AngleOp::Roll { .. })
+            );
+            if d.apply(&c).is_err() {
+                prop_assert_eq!(&d, &before);
+                continue;
+            }
+            d.check().map_err(TestCaseError::fail)?;
+            no_overlaps(&d)?;
+            slowed |= d.program().unwrap().clips.iter().any(|v| v.speed != 1.0);
+            rippled |= !lift && d.program() != before.program();
+            if lift {
+                for id in d.locked_tracks() {
+                    prop_assert_eq!(&d.track(id).unwrap().clips, &before.track(id).unwrap().clips, "{:?} moved locked audio", c);
+                }
+            }
+            audio_in_sync(&d, 0)?;
+            if d.program().is_none_or(|t| t.clips.is_empty()) {
+                break;
+            }
+        }
     }
 }

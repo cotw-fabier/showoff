@@ -1,0 +1,434 @@
+{
+  "version": 3,
+  "kind": "show",
+  "media": [
+    {
+      "id": "m-title",
+      "path": "media/3f2a9c.png",
+      "kind": "image",
+      "duration_us": 0,
+      "width_px": 2880,
+      "height_px": 1800,
+      "streams": [],
+      "original_name": "title.png"
+    },
+    {
+      "id": "m-teaser",
+      "path": "media/9c1d07.mp4",
+      "kind": "video",
+      "duration_us": 6000000,
+      "width_px": 1920,
+      "height_px": 1080,
+      "streams": [
+        {
+          "index": 0,
+          "kind": "video"
+        },
+        {
+          "index": 1,
+          "kind": "audio",
+          "channels": 2
+        }
+      ],
+      "original_name": "teaser.mov",
+      "show_offset_us": 6000000
+    },
+    {
+      "id": "src-1",
+      "path": "sources/1/recording.mp4",
+      "kind": "video",
+      "duration_us": 19990000,
+      "width_px": 3456,
+      "height_px": 2234,
+      "streams": [
+        {
+          "index": 0,
+          "kind": "video"
+        },
+        {
+          "index": 1,
+          "kind": "audio",
+          "role": "system",
+          "channels": 2
+        },
+        {
+          "index": 2,
+          "kind": "audio",
+          "role": "mic",
+          "channels": 1
+        }
+      ],
+      "show_offset_us": 8000,
+      "angle": "a1"
+    },
+    {
+      "id": "src-2",
+      "path": "sources/2/recording.mp4",
+      "kind": "video",
+      "duration_us": 19995000,
+      "width_px": 2400,
+      "height_px": 1500,
+      "streams": [
+        {
+          "index": 0,
+          "kind": "video"
+        }
+      ],
+      "show_offset_us": 12000,
+      "angle": "a2"
+    },
+    {
+      "id": "src-3",
+      "path": "sources/3/recording.mp4",
+      "kind": "video",
+      "duration_us": 19990000,
+      "width_px": 1920,
+      "height_px": 1080,
+      "streams": [
+        {
+          "index": 0,
+          "kind": "video"
+        }
+      ],
+      "show_offset_us": 10000,
+      "angle": "a3"
+    },
+    {
+      "id": "m-title#2",
+      "path": "media/3f2a9c.png",
+      "kind": "image",
+      "duration_us": 0,
+      "width_px": 2880,
+      "height_px": 1800,
+      "streams": [],
+      "instance_of": "m-title",
+      "original_name": "title.png"
+    }
+  ],
+  "background": "#101014ff",
+  "tracks": [
+    {
+      "id": 1,
+      "kind": "video",
+      "muted": false,
+      "gain_db": 0.0,
+      "clips": [
+        {
+          "id": 4,
+          "media": "m-title",
+          "start_us": 0,
+          "source_in_us": 0,
+          "source_out_us": 3000000,
+          "speed": 1.0,
+          "gain_db": 0.0,
+          "notes": "Welcome everyone.",
+          "scene": "scene-1"
+        },
+        {
+          "id": 5,
+          "media": "src-1",
+          "start_us": 3000000,
+          "source_in_us": 2992000,
+          "source_out_us": 6992000,
+          "speed": 1.0,
+          "gain_db": 0.0,
+          "scene": "scene-3"
+        },
+        {
+          "id": 7,
+          "media": "m-teaser",
+          "start_us": 7000000,
+          "source_in_us": 1000000,
+          "source_out_us": 4000000,
+          "speed": 1.0,
+          "gain_db": 0.0,
+          "link": 7,
+          "fill": true,
+          "scene": "scene-2"
+        },
+        {
+          "id": 9,
+          "media": "m-teaser",
+          "start_us": 10000000,
+          "source_in_us": 4000000,
+          "source_out_us": 5000000,
+          "speed": 1.0,
+          "gain_db": 0.0,
+          "fill": true,
+          "hold": true,
+          "scene": "scene-2"
+        },
+        {
+          "id": 10,
+          "media": "src-2",
+          "start_us": 11000000,
+          "source_in_us": 10988000,
+          "source_out_us": 14988000,
+          "speed": 1.0,
+          "gain_db": 0.0,
+          "scene": "scene-4"
+        },
+        {
+          "id": 11,
+          "media": "m-title#2",
+          "start_us": 15000000,
+          "source_in_us": 15000000,
+          "source_out_us": 17000000,
+          "speed": 1.0,
+          "gain_db": 0.0,
+          "notes": "Welcome everyone.",
+          "scene": "scene-1"
+        },
+        {
+          "id": 12,
+          "media": "src-1",
+          "start_us": 17000000,
+          "source_in_us": 16992000,
+          "source_out_us": 19990000,
+          "speed": 1.0,
+          "gain_db": 0.0,
+          "scene": "scene-3"
+        },
+        {
+          "id": 13,
+          "media": "src-1",
+          "start_us": 19998000,
+          "source_in_us": 19990000,
+          "source_out_us": 19992000,
+          "speed": 1.0,
+          "gain_db": 0.0,
+          "hold": true,
+          "scene": "scene-3"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "kind": "audio",
+      "role": "system",
+      "muted": false,
+      "gain_db": 0.0,
+      "clips": [
+        {
+          "id": 14,
+          "media": "src-1",
+          "stream": 1,
+          "start_us": 8000,
+          "source_in_us": 0,
+          "source_out_us": 19990000,
+          "speed": 1.0,
+          "gain_db": 0.0
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "kind": "audio",
+      "role": "mic",
+      "muted": false,
+      "gain_db": 0.0,
+      "clips": [
+        {
+          "id": 15,
+          "media": "src-1",
+          "stream": 2,
+          "start_us": 8000,
+          "source_in_us": 0,
+          "source_out_us": 19990000,
+          "speed": 1.0,
+          "gain_db": 0.0
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "kind": "audio",
+      "muted": false,
+      "gain_db": 0.0,
+      "clips": [
+        {
+          "id": 8,
+          "media": "m-teaser",
+          "stream": 1,
+          "start_us": 7000000,
+          "source_in_us": 1000000,
+          "source_out_us": 4000000,
+          "speed": 1.0,
+          "gain_db": 0.0,
+          "link": 7
+        }
+      ]
+    }
+  ],
+  "annotations": {
+    "version": 1,
+    "base": {
+      "width_px": 1920,
+      "height_px": 1080,
+      "scale": 1.0
+    },
+    "crop": null,
+    "objects": [
+      {
+        "id": 16,
+        "media": "m-title",
+        "in_us": 1000000,
+        "out_us": 3000000,
+        "kind": "arrow",
+        "from": {
+          "x": 400.0,
+          "y": 300.0
+        },
+        "to": {
+          "x": 1300.0,
+          "y": 900.0
+        },
+        "stroke": {
+          "color": "#ff3b30ff",
+          "width": 6.0
+        },
+        "head": "triangle",
+        "opacity": 1.0
+      },
+      {
+        "id": 17,
+        "media": "m-teaser",
+        "in_us": 2000000,
+        "out_us": 5000000,
+        "kind": "rectangle",
+        "rect": {
+          "x": 200.0,
+          "y": 120.0,
+          "w": 600.0,
+          "h": 300.0
+        },
+        "stroke": {
+          "color": "#ff3b30ff",
+          "width": 6.0
+        },
+        "fill": null,
+        "corner_radius": 0.0,
+        "opacity": 1.0
+      },
+      {
+        "id": 18,
+        "media": "m-title#2",
+        "in_us": 15500000,
+        "out_us": 17000000,
+        "kind": "text",
+        "origin": {
+          "x": 200.0,
+          "y": 200.0
+        },
+        "text": "Questions?",
+        "font_size": 32.0,
+        "color": "#ff3b30ff",
+        "background": null,
+        "opacity": 1.0
+      }
+    ],
+    "next_id": 19
+  },
+  "camera": {
+    "base": {
+      "x": 0.0,
+      "y": 0.0,
+      "w": 1920.0,
+      "h": 1080.0
+    },
+    "keys": []
+  },
+  "output": {
+    "width_px": 1920,
+    "height_px": 1080
+  },
+  "cursor": {
+    "show": true,
+    "size": 1.0,
+    "smoothing": 0.5,
+    "click_rings": true,
+    "click_sound": false,
+    "keystrokes": false
+  },
+  "markers": [
+    {
+      "t_us": 12000000,
+      "label": "good bit"
+    }
+  ],
+  "next_id": 19,
+  "angles": [
+    {
+      "id": "a1",
+      "media": "src-1",
+      "label": "Main display",
+      "scenes": [
+        "scene-3"
+      ]
+    },
+    {
+      "id": "a2",
+      "media": "src-2",
+      "label": "Xcode",
+      "scenes": [
+        "scene-4"
+      ]
+    },
+    {
+      "id": "a3",
+      "media": "src-3",
+      "label": "Zoomed corner",
+      "scenes": [
+        "scene-5"
+      ]
+    }
+  ],
+  "scenes": [
+    {
+      "id": "scene-1",
+      "label": "Title",
+      "key": 1,
+      "kind": "slide",
+      "media": "m-title",
+      "fill": false,
+      "notes": "Welcome everyone."
+    },
+    {
+      "id": "scene-2",
+      "label": "Teaser",
+      "key": 2,
+      "kind": "clip",
+      "media": "m-teaser",
+      "fill": true,
+      "in_us": 1000000,
+      "out_us": 4000000
+    },
+    {
+      "id": "scene-3",
+      "label": "Main display",
+      "key": 3,
+      "kind": "display",
+      "media": "src-1",
+      "angle": "a1",
+      "fill": false
+    },
+    {
+      "id": "scene-4",
+      "label": "Xcode",
+      "key": 4,
+      "kind": "window",
+      "media": "src-2",
+      "angle": "a2",
+      "fill": false
+    },
+    {
+      "id": "scene-5",
+      "label": "Zoomed corner",
+      "key": 5,
+      "kind": "region",
+      "media": "src-3",
+      "angle": "a3",
+      "fill": false
+    }
+  ]
+}

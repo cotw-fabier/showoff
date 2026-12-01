@@ -102,6 +102,8 @@ impl VideoDocument {
             cursor: defaults.cursor,
             markers: vec![],
             next_id: 2,
+            angles: vec![],
+            scenes: vec![],
         };
         let usable: Vec<Media> = slides
             .into_iter()

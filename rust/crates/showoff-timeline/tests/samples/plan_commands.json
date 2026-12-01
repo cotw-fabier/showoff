@@ -1,0 +1,17 @@
+[
+  {"op": "add_scenes", "media": [{"id": "m-chart", "path": "media/77ab01.png", "kind": "image", "duration_us": 0,
+                                  "width_px": 1600, "height_px": 1200, "original_name": "chart.png"}]},
+  {"op": "add_scenes", "at_index": 1, "live": [{"kind": "display", "display": 2},
+                                              {"kind": "window", "window": 99, "app_name": "Safari", "title": "Docs"}]},
+  {"op": "remove", "scene": "scene-5"},
+  {"op": "reorder", "scene": "scene-3", "index": 0},
+  {"op": "source", "scene": "scene-3", "source": {"kind": "region", "display": 1, "rect": {"x": 100, "y": 100, "w": 1280, "h": 720}}},
+  {"op": "set", "scene": "scene-1", "label": "Opening", "key": 9, "notes": "Smile.", "fill": true},
+  {"op": "set", "scene": "scene-1", "key": 2},
+  {"op": "set", "scene": "scene-1", "key": null, "notes": null},
+  {"op": "title", "title": "Q4 demo"},
+  {"op": "output", "width": 2560, "height": 1440},
+  {"op": "background", "color": "#000000"},
+  {"op": "stage_display", "display": 1},
+  {"op": "stage_display"}
+]

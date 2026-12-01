@@ -313,7 +313,7 @@ impl VideoDocument {
         id
     }
 
-    fn push_clip(&mut self, track: u64, clip: Clip) -> Result<()> {
+    pub(crate) fn push_clip(&mut self, track: u64, clip: Clip) -> Result<()> {
         let t = self
             .tracks
             .iter_mut()

@@ -5,8 +5,10 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Deserializer, Serialize};
 use showoff_annot::{Color, Command as AnnotCommand, CommandError, Ease, Key, ObjectId, Rect};
 
+use crate::angles::AngleRef;
 use crate::model::{CameraKey, ClipId, Media, TrackId, ZoomOptions};
 use crate::narration::NarrationTake;
+use crate::take::ShowTake;
 
 fn yes() -> bool {
     true
@@ -341,6 +343,35 @@ pub enum VideoCommand {
     Narration {
         /// The pass.
         take: NarrationTake,
+    },
+    /// Switch a program clip to another angle or scene, keeping its span
+    /// (shows).
+    SwitchAngle {
+        /// The program clip.
+        clip: ClipId,
+        /// What it shows from now on.
+        to: AngleRef,
+    },
+    /// Split the program clip under `at_us` there and switch the right part
+    /// (shows).
+    Cut {
+        /// Timeline time.
+        at_us: i64,
+        /// What the right part shows.
+        to: AngleRef,
+    },
+    /// Move the cut after a program clip to `edge_us`; both neighbours
+    /// adjust, nothing ripples (shows).
+    Roll {
+        /// The clip before the cut.
+        clip: ClipId,
+        /// Where the cut goes, timeline time. Clamped to what fits.
+        edge_us: i64,
+    },
+    /// Replace the timeline with a recorded take (shows).
+    ShowTake {
+        /// The take.
+        take: Box<ShowTake>,
     },
     /// Several commands as one step: all apply or none.
     Batch {

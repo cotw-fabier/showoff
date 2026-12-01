@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "title": "Quarterly demo",
+  "output": {"width": 1920, "height": 1080},
+  "background": "#101014ff",
+  "stage_display": 2,
+  "scenes": [
+    {"id": "scene-1", "label": "Title", "key": 1, "notes": "Welcome everyone.", "fill": false,
+     "source": {"kind": "slide", "media": {"id": "m-title", "path": "media/3f2a9c.png", "kind": "image", "duration_us": 0,
+                "width_px": 2880, "height_px": 1800, "original_name": "title.png"}}},
+    {"id": "scene-2", "label": "Teaser", "key": 2, "fill": true,
+     "source": {"kind": "clip", "in_us": 1000000, "out_us": 4000000,
+                "media": {"id": "m-teaser", "path": "media/9c1d07.mp4", "kind": "video", "duration_us": 6000000,
+                "width_px": 1920, "height_px": 1080, "original_name": "teaser.mov",
+                "streams": [{"index": 0, "kind": "video"}, {"index": 1, "kind": "audio", "channels": 2}]}}},
+    {"id": "scene-3", "label": "Main display", "key": 3, "fill": false,
+     "source": {"kind": "display", "display": 1}},
+    {"id": "scene-4", "label": "Xcode", "key": 4, "fill": false,
+     "source": {"kind": "window", "window": 4711, "app_bundle_id": "com.apple.dt.Xcode", "app_name": "Xcode", "title": "main.swift"}},
+    {"id": "scene-5", "label": "Zoomed corner", "key": 5, "fill": false,
+     "source": {"kind": "region", "display": 1, "rect": {"x": 0.0, "y": 0.0, "w": 960.0, "h": 540.0}}}
+  ],
+  "next_scene": 6
+}

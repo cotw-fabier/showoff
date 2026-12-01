@@ -103,6 +103,13 @@ pub struct Media {
     /// The file's name before it was imported (display only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original_name: Option<String>,
+    /// Shows: the show time of this media's source time 0 (a live source's
+    /// first frame; a clip visit's placement). Absent: 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_offset_us: Option<i64>,
+    /// Shows: the angle this live source is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub angle: Option<String>,
 }
 
 /// The media id [`Media::recording`] gives the recording.
@@ -150,6 +157,8 @@ impl Media {
             streams,
             instance_of: None,
             original_name: None,
+            show_offset_us: None,
+            angle: None,
         }
     }
 
@@ -165,6 +174,8 @@ impl Media {
             streams: vec![],
             instance_of: None,
             original_name: None,
+            show_offset_us: None,
+            angle: None,
         }
     }
 
@@ -202,6 +213,8 @@ impl Media {
             streams,
             instance_of: None,
             original_name: None,
+            show_offset_us: None,
+            angle: None,
         }
     }
 
@@ -223,12 +236,19 @@ impl Media {
             }],
             instance_of: None,
             original_name: None,
+            show_offset_us: None,
+            angle: None,
         }
     }
 
     /// The id of the media whose file this is: `instance_of`, or its own.
     pub fn root(&self) -> &str {
         self.instance_of.as_deref().unwrap_or(&self.id)
+    }
+
+    /// [`show_offset_us`](Self::show_offset_us), 0 when absent.
+    pub fn show_offset(&self) -> i64 {
+        self.show_offset_us.unwrap_or(0)
     }
 
     /// The audio streams, in container order.
@@ -330,6 +350,9 @@ pub struct Clip {
     /// image's: source time runs on through the hold.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hold: bool,
+    /// Shows: the plan scene this program clip shows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene: Option<String>,
 }
 
 /// Slack for float noise in `floor` of a length.
@@ -343,7 +366,7 @@ pub fn timeline_len(source_us: i64, speed: f64) -> i64 {
 }
 
 impl Clip {
-    /// A clip at speed 1 with no gain, link, notes, fill or hold.
+    /// A clip at speed 1 with no gain, link, notes, fill, hold or scene.
     pub fn new(
         id: ClipId,
         media: &str,
@@ -365,6 +388,7 @@ impl Clip {
             notes: None,
             fill: false,
             hold: false,
+            scene: None,
         }
     }
 

@@ -1,0 +1,10 @@
+[
+  {"op": "switch_angle", "clip": 5, "to": {"angle": "a2"}},
+  {"op": "switch_angle", "clip": 10, "to": {"scene": "scene-1"}},
+  {"op": "switch_angle", "clip": 4, "to": {"scene": "scene-3"}},
+  {"op": "switch_angle", "clip": 12, "to": {"scene": "scene-2"}},
+  {"op": "cut", "at_us": 5000000, "to": {"angle": "a3"}},
+  {"op": "cut", "at_us": 12000000, "to": {"scene": "scene-2"}},
+  {"op": "roll", "clip": 4, "edge_us": 2500000},
+  {"op": "roll", "clip": 5, "edge_us": 6000000}
+]

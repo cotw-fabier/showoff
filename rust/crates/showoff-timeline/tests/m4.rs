@@ -83,7 +83,9 @@ fn m3_documents_still_load_with_primary_annotations() {
     assert!(!json.contains("\"media\":\"recording\",\"kind\""));
     let clips = serde_json::to_string(&doc.tracks).unwrap();
     assert!(!clips.contains("notes") && !clips.contains("hold") && !clips.contains("fill"));
-    assert!(json.contains("\"version\":2"));
+    assert!(!clips.contains("scene") && !json.contains("angles") && !json.contains("show_offset"));
+    // Written back as the current version (M5: 3).
+    assert!(json.contains(&format!("\"version\":{DOCUMENT_VERSION}")));
     // Kind and primary must agree.
     let broken = M3.replacen("\"kind\": \"video\"", "\"kind\": \"storyboard\"", 1);
     assert!(VideoDocument::from_json(&broken).is_err());

@@ -588,10 +588,10 @@ fn cursor_markers_tracks_and_gains() {
 
 #[test]
 fn newer_documents_and_broken_ones_are_refused() {
-    let newer = SAMPLE.replacen("\"version\": 1", "\"version\": 3", 1);
+    let newer = SAMPLE.replacen("\"version\": 1", "\"version\": 4", 1);
     assert!(matches!(
         VideoDocument::from_json(&newer),
-        Err(DocumentError::Version(3))
+        Err(DocumentError::Version(4))
     ));
     let overlap = SAMPLE.replacen("\"start_us\": 5000000", "\"start_us\": 4000000", 1);
     assert!(matches!(

@@ -214,7 +214,7 @@ impl VideoDocument {
 
     /// Source time a clip may not go past: the file's end, unbounded for an
     /// image or a hold.
-    fn source_end(&self, clip: &crate::model::Clip) -> i64 {
+    pub(crate) fn source_end(&self, clip: &crate::model::Clip) -> i64 {
         match self.media(&clip.media) {
             _ if clip.hold => i64::MAX / 4,
             Some(m) if m.kind == MediaKind::Image || m.duration_us <= 0 => i64::MAX / 4,
@@ -237,6 +237,16 @@ impl VideoDocument {
     }
 
     fn exec(&mut self, cmd: &VideoCommand, fx: &dyn Effects, out: &mut Applied) -> Result<()> {
+        if !self.ripples_program(cmd) {
+            return self.exec_one(cmd, fx, out);
+        }
+        let before = self.clone();
+        self.exec_one(cmd, fx, out)?;
+        self.sync_lock(cmd, &before, out);
+        Ok(())
+    }
+
+    fn exec_one(&mut self, cmd: &VideoCommand, fx: &dyn Effects, out: &mut Applied) -> Result<()> {
         match cmd {
             VideoCommand::Trim {
                 clip,
@@ -490,6 +500,19 @@ impl VideoDocument {
                 }
                 Ok(())
             }
+            VideoCommand::SwitchAngle { clip, to } => self.switch_angle(*clip, to, out),
+            VideoCommand::Cut { at_us, to } => self.cut(*at_us, to, out),
+            VideoCommand::Roll { clip, edge_us } => self.roll(*clip, *edge_us, out),
+            VideoCommand::ShowTake { take } => {
+                *self = self.build_show_take(take)?;
+                for c in self.tracks.iter().flat_map(|t| t.clips.iter()) {
+                    out.touch(c.id);
+                }
+                for o in &self.annotations.objects {
+                    out.touch(o.id.0);
+                }
+                Ok(())
+            }
             VideoCommand::Batch { commands } => {
                 for c in commands {
                     self.exec(c, fx, out)?;
@@ -633,6 +656,16 @@ impl VideoDocument {
         }
         self.sort_clips();
         Ok(())
+    }
+
+    /// Split `clips` (and their linked partners) at `at_us`.
+    pub(crate) fn exec_split(
+        &mut self,
+        at_us: i64,
+        clips: &[ClipId],
+        out: &mut Applied,
+    ) -> Result<()> {
+        self.split(at_us, Some(clips), true, out)
     }
 
     fn split(
@@ -1032,7 +1065,7 @@ impl VideoDocument {
             .intersect(self.frame_rect())
             .filter(|b| b.w >= 1.0 && b.h >= 1.0)
             .ok_or_else(|| TimelineError::invalid("the crop does not overlap the frame"))?;
-        if self.is_storyboard() {
+        if !self.has_primary() {
             // The output stays; the crop takes its aspect.
             self.camera.base = fit_view(base, self.output.aspect(), self.frame_rect())
                 .ok_or_else(|| TimelineError::invalid("the crop is empty"))?;
@@ -1085,7 +1118,7 @@ impl VideoDocument {
     }
 
     fn set_output(&mut self, width: Option<u32>, height: Option<u32>) -> Result<()> {
-        if self.is_storyboard() {
+        if !self.has_primary() {
             return self.set_storyboard_output(width, height);
         }
         let base = self.camera.base;
