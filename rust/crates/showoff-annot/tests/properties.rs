@@ -164,7 +164,34 @@ fn shape() -> impl Strategy<Value = Shape> {
         }
         .into()),
         (rect(), 0.0..60.0f64).prop_map(|(rect, cell_size)| Pixelate { rect, cell_size }.into()),
+        laser(),
     ]
+}
+
+fn laser() -> impl Strategy<Value = Shape> {
+    (
+        proptest::collection::vec((point(), 0i64..40_000), 0..40),
+        color(),
+        0.0..40.0f64,
+        0u32..1500,
+    )
+        .prop_map(|(pts, color, width, trail_ms)| {
+            let mut t = 0;
+            let points = pts
+                .into_iter()
+                .map(|(p, dt)| {
+                    t += dt;
+                    LaserPoint::new(p.x, p.y, t)
+                })
+                .collect();
+            Laser {
+                points,
+                color,
+                width,
+                trail_ms,
+            }
+            .into()
+        })
 }
 
 /// A step of a random editing session. Ids and indices are picked relative
@@ -380,6 +407,49 @@ proptest! {
             // The arrow head and the callout tail reach a little past the
             // plain bounds; one stroke width of slack covers both.
             prop_assert!(s.bounds().inflate(tol + 45.0).contains(p), "{:?} hit at {:?} outside {:?}", s.kind(), p, s.bounds());
+        }
+    }
+
+    /// A laser at any time draws finite polygons inside its bounds, with
+    /// at most `LASER_BANDS` bands, alphas rising towards the dot; and the
+    /// display list of every object of a random document has exactly the
+    /// lowering's polygons.
+    #[test]
+    fn laser_frames_and_outlines_agree_with_the_lowering(
+        shapes in proptest::collection::vec(shape(), 0..12),
+        t in -100_000i64..2_000_000,
+    ) {
+        let mut d = Document::new(W, H, 2.0);
+        for s in shapes {
+            d.apply(&Command::Add { shape: s, index: None }).unwrap();
+        }
+        for o in &d.objects {
+            if let Shape::Laser(l) = &o.shape {
+                let f = l.frame(t);
+                prop_assert!(f.bands.len() <= LASER_BANDS);
+                let b = o.shape.bounds().inflate(1e-6);
+                for (poly, alpha) in &f.bands {
+                    prop_assert!(poly.len() >= 3);
+                    prop_assert!(*alpha > 0.0 && *alpha <= 1.0);
+                    prop_assert!(poly.iter().all(|p| p.is_finite() && b.contains(*p)), "{:?} outside {:?}", poly, b);
+                }
+                prop_assert!(f.bands.windows(2).all(|w| w[0].1 < w[1].1));
+                prop_assert_eq!(f.head.is_some(), !l.points.is_empty() && t >= l.points[0].t_us);
+            }
+        }
+        let scene = lower_at(&d, t);
+        for o in &d.objects {
+            let polys: Vec<Vec<[f64; 2]>> = outline(o, &d, t).into_iter().filter_map(|p| match p {
+                Prim::Polygon { points, blend: showoff_annot::display::PrimBlend::Normal, .. } => Some(points),
+                _ => None,
+            }).collect();
+            let lowered: Vec<Vec<[f64; 2]>> = scene.drawings.iter().filter(|dr| dr.object == o.id)
+                .flat_map(|dr| dr.layers.iter().filter_map(|l| match l {
+                    showoff_annot::lower::Layer::Polygon { points, .. } => Some(points.iter().map(|p| [p.x, p.y]).collect()),
+                    _ => None,
+                }).collect::<Vec<_>>())
+                .collect();
+            prop_assert_eq!(polys, lowered, "{}", o.shape.kind());
         }
     }
 }

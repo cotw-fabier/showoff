@@ -373,6 +373,14 @@ pub enum VideoCommand {
         /// The take.
         take: Box<ShowTake>,
     },
+    /// Add objects drawn live over the screen (M6), as one step: each is
+    /// added like an `annot` `add` with its own `media`, `in_us`, `out_us`
+    /// and keys, keeps its `live` mark and gets a new id (the given one is
+    /// ignored). `showoff_timeline::place_live` makes them.
+    LiveTake {
+        /// The objects, in media pixels and source time.
+        objects: Vec<showoff_annot::Object>,
+    },
     /// Several commands as one step: all apply or none.
     Batch {
         /// In order.

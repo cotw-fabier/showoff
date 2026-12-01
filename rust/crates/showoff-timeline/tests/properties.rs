@@ -1070,6 +1070,7 @@ fn make_take(
                 let in_us = (duration as f64 * a) as i64;
                 ShowAnnotation {
                     scene: SCENES[i].into(),
+                    source: None,
                     at_visit,
                     object: object.clone(),
                     in_us,

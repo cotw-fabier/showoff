@@ -1,0 +1,396 @@
+{
+  "duration_us": 20000000,
+  "plan": {
+    "version": 1,
+    "title": "Quarterly demo",
+    "output": {
+      "width": 1920,
+      "height": 1080
+    },
+    "background": "#101014ff",
+    "stage_display": 2,
+    "scenes": [
+      {
+        "id": "scene-1",
+        "label": "Title",
+        "key": 1,
+        "notes": "Welcome everyone.",
+        "fill": false,
+        "source": {
+          "kind": "slide",
+          "media": {
+            "id": "m-title",
+            "path": "media/3f2a9c.png",
+            "kind": "image",
+            "duration_us": 0,
+            "width_px": 2880,
+            "height_px": 1800,
+            "original_name": "title.png"
+          }
+        }
+      },
+      {
+        "id": "scene-2",
+        "label": "Teaser",
+        "key": 2,
+        "fill": true,
+        "source": {
+          "kind": "clip",
+          "in_us": 1000000,
+          "out_us": 4000000,
+          "media": {
+            "id": "m-teaser",
+            "path": "media/9c1d07.mp4",
+            "kind": "video",
+            "duration_us": 6000000,
+            "width_px": 1920,
+            "height_px": 1080,
+            "original_name": "teaser.mov",
+            "streams": [
+              {
+                "index": 0,
+                "kind": "video"
+              },
+              {
+                "index": 1,
+                "kind": "audio",
+                "channels": 2
+              }
+            ]
+          }
+        }
+      },
+      {
+        "id": "scene-3",
+        "label": "Main display",
+        "key": 3,
+        "fill": false,
+        "source": {
+          "kind": "display",
+          "display": 1
+        }
+      },
+      {
+        "id": "scene-4",
+        "label": "Xcode",
+        "key": 4,
+        "fill": false,
+        "source": {
+          "kind": "window",
+          "window": 4711,
+          "app_bundle_id": "com.apple.dt.Xcode",
+          "app_name": "Xcode",
+          "title": "main.swift"
+        }
+      },
+      {
+        "id": "scene-5",
+        "label": "Zoomed corner",
+        "key": 5,
+        "fill": false,
+        "source": {
+          "kind": "region",
+          "display": 1,
+          "rect": {
+            "x": 0.0,
+            "y": 0.0,
+            "w": 960.0,
+            "h": 540.0
+          }
+        }
+      }
+    ],
+    "next_scene": 6
+  },
+  "sources": [
+    {
+      "angle": "a1",
+      "scenes": [
+        "scene-3"
+      ],
+      "media": {
+        "id": "src-1",
+        "path": "sources/1/recording.mp4",
+        "kind": "video",
+        "duration_us": 19990000,
+        "width_px": 3456,
+        "height_px": 2234,
+        "show_offset_us": 8000,
+        "streams": [
+          {
+            "index": 0,
+            "kind": "video"
+          },
+          {
+            "index": 1,
+            "kind": "audio",
+            "role": "system",
+            "channels": 2
+          },
+          {
+            "index": 2,
+            "kind": "audio",
+            "role": "mic",
+            "channels": 1
+          }
+        ]
+      }
+    },
+    {
+      "angle": "a2",
+      "scenes": [
+        "scene-4"
+      ],
+      "media": {
+        "id": "src-2",
+        "path": "sources/2/recording.mp4",
+        "kind": "video",
+        "duration_us": 19995000,
+        "width_px": 2400,
+        "height_px": 1500,
+        "show_offset_us": 12000,
+        "streams": [
+          {
+            "index": 0,
+            "kind": "video"
+          }
+        ]
+      }
+    },
+    {
+      "angle": "a3",
+      "scenes": [
+        "scene-5"
+      ],
+      "media": {
+        "id": "src-3",
+        "path": "sources/3/recording.mp4",
+        "kind": "video",
+        "duration_us": 19990000,
+        "width_px": 1920,
+        "height_px": 1080,
+        "show_offset_us": 10000,
+        "streams": [
+          {
+            "index": 0,
+            "kind": "video"
+          }
+        ]
+      }
+    }
+  ],
+  "audio_from": "src-1",
+  "switches": [
+    {
+      "at_us": 0,
+      "scene": "scene-1"
+    },
+    {
+      "at_us": 3000000,
+      "scene": "scene-3"
+    },
+    {
+      "at_us": 7000000,
+      "scene": "scene-2"
+    },
+    {
+      "at_us": 11000000,
+      "scene": "scene-4"
+    },
+    {
+      "at_us": 15000000,
+      "scene": "scene-1"
+    },
+    {
+      "at_us": 17000000,
+      "scene": "scene-3"
+    }
+  ],
+  "pauses_removed": true,
+  "annotations": [
+    {
+      "scene": "scene-1",
+      "at_visit": 0,
+      "in_us": 1000000,
+      "out_us": 3000000,
+      "object": {
+        "id": 1,
+        "kind": "arrow",
+        "from": {
+          "x": 400,
+          "y": 300
+        },
+        "to": {
+          "x": 1300,
+          "y": 900
+        }
+      }
+    },
+    {
+      "scene": "scene-2",
+      "at_visit": 0,
+      "in_us": 8000000,
+      "out_us": 11000000,
+      "object": {
+        "id": 2,
+        "kind": "rectangle",
+        "rect": {
+          "x": 200,
+          "y": 120,
+          "w": 600,
+          "h": 300
+        }
+      }
+    },
+    {
+      "scene": "scene-1",
+      "at_visit": 1,
+      "in_us": 15500000,
+      "out_us": 17000000,
+      "object": {
+        "id": 3,
+        "kind": "text",
+        "origin": {
+          "x": 200,
+          "y": 200
+        },
+        "text": "Questions?"
+      }
+    },
+    {
+      "source": "a1",
+      "in_us": 4000000,
+      "out_us": 4600000,
+      "object": {
+        "id": 0,
+        "live": {
+          "owner": {
+            "display": 1
+          }
+        },
+        "kind": "laser",
+        "points": [
+          {
+            "x": 400.0,
+            "y": 300.0,
+            "t_us": 0
+          },
+          {
+            "x": 420.0,
+            "y": 304.0,
+            "t_us": 16667
+          },
+          {
+            "x": 445.0,
+            "y": 312.0,
+            "t_us": 33333
+          },
+          {
+            "x": 475.0,
+            "y": 324.0,
+            "t_us": 50000
+          },
+          {
+            "x": 510.0,
+            "y": 340.0,
+            "t_us": 66667
+          },
+          {
+            "x": 545.0,
+            "y": 360.0,
+            "t_us": 83333
+          },
+          {
+            "x": 575.0,
+            "y": 384.0,
+            "t_us": 100000
+          },
+          {
+            "x": 600.0,
+            "y": 410.0,
+            "t_us": 116667
+          },
+          {
+            "x": 618.0,
+            "y": 438.0,
+            "t_us": 133333
+          },
+          {
+            "x": 630.0,
+            "y": 466.0,
+            "t_us": 150000
+          },
+          {
+            "x": 636.0,
+            "y": 494.0,
+            "t_us": 166667
+          },
+          {
+            "x": 636.0,
+            "y": 494.0,
+            "t_us": 300000
+          }
+        ],
+        "color": "#ff3b30ff",
+        "width": 12.0,
+        "trail_ms": 400
+      }
+    },
+    {
+      "source": "a2",
+      "in_us": 12000000,
+      "out_us": 14000000,
+      "object": {
+        "id": 0,
+        "live": {
+          "owner": {
+            "window": 4711
+          }
+        },
+        "kind": "rectangle",
+        "rect": {
+          "x": 300.0,
+          "y": 200.0,
+          "w": 500.0,
+          "h": 260.0
+        },
+        "stroke": {
+          "color": "#ff3b30ff",
+          "width": 12.0
+        },
+        "keys": {
+          "x": [
+            {
+              "t_us": 12000000,
+              "value": 0.0,
+              "ease": "linear"
+            },
+            {
+              "t_us": 13000000,
+              "value": 80.0,
+              "ease": "linear"
+            }
+          ],
+          "y": [
+            {
+              "t_us": 12000000,
+              "value": 0.0,
+              "ease": "linear"
+            },
+            {
+              "t_us": 13000000,
+              "value": -40.0,
+              "ease": "linear"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "markers": [
+    {
+      "t_us": 12000000,
+      "label": "good bit"
+    }
+  ]
+}

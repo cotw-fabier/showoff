@@ -330,7 +330,9 @@ impl VideoDocument {
                 let new_in = in_us.unwrap_or(o.in_us);
                 let new_out = out_us.unwrap_or(o.out_us);
                 check_span(new_in, new_out)?;
-                o.in_us = new_in;
+                // A laser's samples stay on the content (they are relative
+                // to the in point).
+                o.set_in_keeping_time(new_in);
                 o.out_us = new_out;
                 out.touch(id.0);
                 Ok(())
@@ -510,6 +512,26 @@ impl VideoDocument {
                 }
                 for o in &self.annotations.objects {
                     out.touch(o.id.0);
+                }
+                Ok(())
+            }
+            VideoCommand::LiveTake { objects } => {
+                for o in objects {
+                    let add = AnnotCommand::Add {
+                        shape: o.shape.clone(),
+                        index: None,
+                    };
+                    self.annot(
+                        &add,
+                        o.media.as_deref(),
+                        o.in_us,
+                        o.out_us,
+                        Some(&o.keys),
+                        out,
+                    )?;
+                    if let Some(new) = self.annotations.objects.last_mut() {
+                        new.live = o.live.or(Some(showoff_annot::Live::default()));
+                    }
                 }
                 Ok(())
             }

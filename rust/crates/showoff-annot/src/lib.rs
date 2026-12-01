@@ -13,7 +13,10 @@
 //!   a [`TextMeasure`]; `showoff-craft` supplies the engine's, and wraps
 //!   both as `measured_bounds` and `hit_test` for the editor.
 //! - [`lower()`] / [`lower_with()`] turn a document into a [`Scene`], which
-//!   `showoff-craft` renders with FilmCraft.
+//!   `showoff-craft` renders with FilmCraft; [`lower_at()`] draws lasers at
+//!   a given time.
+//! - [`outline()`] turns one object into a display list of [`Prim`]s (M6:
+//!   the live overlay painted by Swift), from the same geometry.
 //!
 //! # JSON
 //!
@@ -38,6 +41,7 @@
 
 mod color;
 mod command;
+pub mod display;
 mod document;
 mod geom;
 mod history;
@@ -49,15 +53,19 @@ mod timing;
 
 pub use color::Color;
 pub use command::{Command, CommandError};
+pub use display::{Prim, outline, outline_with};
 pub use document::{BaseImage, DOCUMENT_VERSION, Document, DocumentError};
 pub use geom::{Point, Rect};
 pub use history::{DEFAULT_UNDO_LIMIT, History};
-pub use lower::{Scene, lower, lower_with};
+pub use lower::{
+    LaserSlice, Scene, laser_layers, laser_slices, lower, lower_at, lower_with, lower_with_at,
+};
 pub use measure::{EstimatedText, TextExtent, TextMeasure};
 pub use object::{
     Arrow, ArrowHead, Blur, CALLOUT_PADDING, Callout, CalloutLayout, Ellipse, Freehand, Highlight,
-    Line, Object, ObjectId, Pixelate, Rectangle, RegionShape, Shape, Spotlight, Step, Stroke,
-    TEXT_ASCENT, TEXT_AVG_ADVANCE, TEXT_CAP_HEIGHT, TEXT_LINE_HEIGHT, TEXT_PLATE_PADDING, Text,
-    estimate_text_size,
+    LASER_BANDS, LASER_GLOW_ALPHA, LASER_GLOW_RADIUS, LASER_TRAIL_WIDTH, Laser, LaserFrame,
+    LaserPoint, Line, Live, Object, ObjectId, Owner, Pixelate, Rectangle, RegionShape, Shape,
+    Spotlight, Step, Stroke, TEXT_ASCENT, TEXT_AVG_ADVANCE, TEXT_CAP_HEIGHT, TEXT_LINE_HEIGHT,
+    TEXT_PLATE_PADDING, Text, estimate_text_size,
 };
 pub use timing::{ANIMATED_PROPS, Ease, Key, Transform, evaluate, locate, normalize_keys};

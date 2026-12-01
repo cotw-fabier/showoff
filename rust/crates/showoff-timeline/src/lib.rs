@@ -15,6 +15,10 @@
 //!   [`VideoDocument::new_show`] / [`VideoCommand::ShowTake`] for a take,
 //!   [`VideoCommand::SwitchAngle`], [`VideoCommand::Cut`] and
 //!   [`VideoCommand::Roll`] for angle edits; `docs/notes/20261201054417-3.md`.
+//! - Live annotation (M6): [`place_live`] maps [`LiveObject`]s (global
+//!   points, host time) onto a recording through a [`LiveMap`];
+//!   [`ShowAnnotation::source`] puts one on a show's live source;
+//!   [`VideoCommand::LiveTake`] adds placed objects in one step.
 //! - Lookups: [`VideoDocument::clip_at`], [`VideoDocument::timeline_to_source`],
 //!   [`VideoDocument::source_to_timeline`], [`VideoDocument::duration_us`],
 //!   [`VideoDocument::visible_annotations`], [`VideoDocument::camera_at`].
@@ -37,6 +41,7 @@ mod apply;
 mod command;
 mod document;
 mod history;
+mod live;
 mod lock;
 mod model;
 mod narration;
@@ -50,6 +55,7 @@ pub use apply::{Effects, NoEffects};
 pub use command::{Applied, Edge, KeyList, KeysTarget, TimelineError, VideoCommand};
 pub use document::{DOCUMENT_VERSION, DocKind, DocumentError, VideoDocument};
 pub use history::{DEFAULT_UNDO_LIMIT, History};
+pub use live::{LiveMap, LiveObject, place_live};
 pub use model::{
     AudioRole, Camera, CameraKey, Clip, ClipId, CursorSettings, MAX_GAIN_DB, MAX_OUTPUT_PX,
     MAX_SPEED, MIN_CLIP_US, MIN_GAIN_DB, MIN_OUTPUT_PX, MIN_SPEED, Marker, Media, MediaKind,

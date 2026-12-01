@@ -234,12 +234,157 @@ pub fn lower(doc: &Document) -> Scene {
 
 /// Lower a document. Objects that would paint nothing (zero size, no
 /// points, empty text) are left out. `measure` sizes callout bubbles and
-/// step numbers and places the first baseline of text.
+/// step numbers and places the first baseline of text. A laser is drawn as
+/// it is at its last sample (the dot there, the whole trail behind it); see
+/// [`lower_at`] for a laser at a given time.
 pub fn lower_with(doc: &Document, measure: &dyn TextMeasure) -> Scene {
+    lower_inner(doc, measure, None)
+}
+
+/// [`lower`] with every laser drawn as it is at source time `t_us` (its
+/// samples are at `in_us + t_us`, see [`crate::LaserPoint`]). Nothing
+/// else depends on the time here: in and out points and keys are the
+/// renderer's to apply.
+pub fn lower_at(doc: &Document, t_us: i64) -> Scene {
+    lower_inner(doc, &EstimatedText, Some(t_us))
+}
+
+/// [`lower_with`] with every laser drawn as it is at source time `t_us`.
+pub fn lower_with_at(doc: &Document, measure: &dyn TextMeasure, t_us: i64) -> Scene {
+    lower_inner(doc, measure, Some(t_us))
+}
+
+/// The layers of a laser at its own time `own_t_us`: the trail's bands
+/// (oldest first, each a polygon filled with the laser colour at the band's
+/// alpha), then the dot's glow and the dot (ellipses). Empty before the
+/// first sample.
+pub fn laser_layers(l: &object::Laser, own_t_us: i64) -> Vec<Layer> {
+    let frame = l.frame(own_t_us);
+    let mut layers: Vec<Layer> = frame
+        .bands
+        .into_iter()
+        .filter_map(|(points, alpha)| polygon(points, scale_alpha(l.color, alpha)))
+        .collect();
+    if let Some(head) = frame.head
+        && l.width > 0.0
+    {
+        let r = l.width / 2.0;
+        let g = r * object::LASER_GLOW_RADIUS;
+        layers.push(Layer::Ellipse {
+            rect: Rect::new(head.x - g, head.y - g, 2.0 * g, 2.0 * g),
+            fill: Some(scale_alpha(l.color, object::LASER_GLOW_ALPHA)),
+            stroke: None,
+        });
+        layers.push(Layer::Ellipse {
+            rect: Rect::new(head.x - r, head.y - r, 2.0 * r, 2.0 * r),
+            fill: Some(l.color),
+            stroke: None,
+        });
+    }
+    layers
+}
+
+/// One stretch of a laser's picture over time: from `start_us` up to
+/// `end_us` (source time; `None`: on to the object's end) it shows `layers`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LaserSlice {
+    /// First source microsecond.
+    pub start_us: i64,
+    /// Source microsecond it ends (exclusive), `None` for open.
+    pub end_us: Option<i64>,
+    /// What shows, as [`laser_layers`] gives it.
+    pub layers: Vec<Layer>,
+}
+
+/// A laser object as pictures over time for a renderer without moving
+/// shapes: its visible span (`in_us..out_us`, from its first sample) cut at
+/// every multiple of `frame_us` (source time, rounded to the microsecond:
+/// the frame grid) while the trail moves, each slice drawn as at its
+/// start (so a frame on the grid shows exactly its own time), slices with
+/// the same picture merged, and the dot alone from the moment the trail
+/// has gone to the end. Empty for other kinds and for a laser with no
+/// samples.
+pub fn laser_slices(o: &object::Object, frame_us: f64) -> Vec<LaserSlice> {
+    let Shape::Laser(l) = &o.shape else {
+        return Vec::new();
+    };
+    if l.points.is_empty() {
+        return Vec::new();
+    }
+    let step = if frame_us.is_finite() && frame_us >= 1.0 {
+        frame_us
+    } else {
+        1e6 / 60.0
+    };
+    // The first grid line after `t`.
+    let next_line = |t: i64| {
+        let mut k = (t as f64 / step).floor() as i64;
+        loop {
+            let g = (k as f64 * step).round() as i64;
+            if g > t {
+                return g;
+            }
+            k += 1;
+        }
+    };
+    let base = o.in_us.unwrap_or(0);
+    let trail = i64::from(l.trail_ms) * 1000;
+    let first = base + l.first_t_us();
+    let still = base + l.last_t_us() + trail;
+    let start = o.in_us.map_or(first, |i| i.max(first));
+    let end = o.out_us;
+    if end.is_some_and(|e| e <= start) {
+        return Vec::new();
+    }
+    let mut out: Vec<LaserSlice> = Vec::new();
+    let mut push = |s: i64, e: Option<i64>, layers: Vec<Layer>| match out.last_mut() {
+        Some(last) if last.layers == layers && last.end_us == Some(s) => last.end_us = e,
+        _ => out.push(LaserSlice {
+            start_us: s,
+            end_us: e,
+            layers,
+        }),
+    };
+    let mut t = start;
+    let moving_end = end.map_or(still, |e| e.min(still));
+    while t < moving_end {
+        let next = next_line(t).min(moving_end);
+        push(t, Some(next), laser_layers(l, t - base));
+        t = next;
+    }
+    if end.is_none_or(|e| e > t) {
+        push(t, end, laser_layers(l, t - base));
+    }
+    out
+}
+
+/// `c` with its alpha multiplied by `k` (0 to 1), rounded.
+pub fn scale_alpha(c: Color, k: f64) -> Color {
+    c.with_alpha((f64::from(c.a) * k.clamp(0.0, 1.0)).round() as u8)
+}
+
+fn lower_inner(doc: &Document, measure: &dyn TextMeasure, at: Option<i64>) -> Scene {
     let image = doc.base.rect();
     let mut scene = Scene::default();
     let mut step = 0u32;
     for o in &doc.objects {
+        lower_object(o, &mut step, image, measure, at, &mut scene);
+    }
+    scene
+}
+
+/// Lower one object into `scene`. `step` counts the step badges before it
+/// (it is incremented for a badge, whose number it then is); `image` clips
+/// blur and pixelate areas; `at` as in [`lower_inner`].
+pub(crate) fn lower_object(
+    o: &object::Object,
+    step: &mut u32,
+    image: Rect,
+    measure: &dyn TextMeasure,
+    at: Option<i64>,
+    scene: &mut Scene,
+) {
+    {
         let mut layers: Vec<Layer> = Vec::new();
         let mut opacity = 1.0;
         let mut blend = BlendMode::Normal;
@@ -388,7 +533,7 @@ pub fn lower_with(doc: &Document, measure: &dyn TextMeasure) -> Scene {
             }
             Shape::Step(s) => {
                 opacity = s.opacity;
-                step += 1;
+                *step += 1;
                 if s.radius > 0.0 {
                     let rect = Rect::new(
                         s.center.x - s.radius,
@@ -464,6 +609,10 @@ pub fn lower_with(doc: &Document, measure: &dyn TextMeasure) -> Scene {
                     });
                 }
             }
+            Shape::Laser(l) => {
+                let own = at.map_or(l.last_t_us(), |t| t - o.in_us.unwrap_or(0));
+                layers = laser_layers(l, own);
+            }
             Shape::Pixelate(p) => {
                 if let Some(rect) = p.rect.normalized().intersect(image)
                     && p.cell_size > 1.0
@@ -487,7 +636,6 @@ pub fn lower_with(doc: &Document, measure: &dyn TextMeasure) -> Scene {
             });
         }
     }
-    scene
 }
 
 #[cfg(test)]

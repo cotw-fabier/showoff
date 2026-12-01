@@ -359,7 +359,14 @@ pub fn callout_bubble(
         if half <= 0.0 {
             return None;
         }
-        let mid = want.clamp(lo + half, hi - half);
+        // When the tail is as wide as the edge, `lo + half` can round past
+        // `hi - half`; `f64::clamp` would panic, so clamp by hand.
+        let (min, max) = (lo + half, hi - half);
+        let mid = if min >= max {
+            (lo + hi) / 2.0
+        } else {
+            want.clamp(min, max)
+        };
         Some((mid - half, mid + half))
     };
     let mut out = Vec::new();
@@ -418,6 +425,106 @@ pub fn callout_bubble(
         true,
     );
     dedup(&out)
+}
+
+/// The picture of a laser at its own time `t_us` (see
+/// [`Laser::frame`](crate::Laser::frame)): the trail is a ribbon along the
+/// pointer's path over the last `trail_ms`, `LASER_TRAIL_WIDTH` of the dot
+/// wide at the dot and tapering linearly to nothing at its oldest end, cut
+/// into at most `LASER_BANDS` bands by age, each filled with one alpha (the
+/// fraction of the trail still to live, rounded up to a band step).
+pub fn laser_frame(l: &crate::object::Laser, t_us: i64) -> crate::object::LaserFrame {
+    use crate::object::{LASER_BANDS, LASER_TRAIL_WIDTH, LaserFrame};
+    let Some(head) = l.position_at(t_us) else {
+        return LaserFrame::default();
+    };
+    let mut frame = LaserFrame {
+        bands: Vec::new(),
+        head: Some(head),
+    };
+    let trail = i64::from(l.trail_ms) * 1000;
+    if trail <= 0 || l.width.is_nan() || l.width <= 0.0 {
+        return frame;
+    }
+    let start = (t_us - trail).max(l.first_t_us());
+    if start >= t_us {
+        return frame;
+    }
+    let life = |t: i64| (1.0 - (t_us - t) as f64 / trail as f64).clamp(0.0, 1.0);
+    // Samples along the trail, oldest first: position and life (1 at the dot).
+    let mut samples: Vec<(Point, f64)> = Vec::new();
+    let mut push = |p: Point, f: f64| match samples.last_mut() {
+        Some(last) if last.0.distance(p) < 0.25 => *last = (p, f),
+        _ => samples.push((p, f)),
+    };
+    if let Some(tail) = l.position_at(start) {
+        push(tail, life(start));
+    }
+    for p in l.points.iter().filter(|p| p.t_us > start && p.t_us < t_us) {
+        push(p.point(), life(p.t_us));
+    }
+    push(head, 1.0);
+    if samples.len() < 2 {
+        return frame;
+    }
+    let half = l.width * LASER_TRAIL_WIDTH / 2.0;
+    let dirs: Vec<(f64, f64)> = samples
+        .windows(2)
+        .map(|w| {
+            let len = w[0].0.distance(w[1].0);
+            ((w[1].0.x - w[0].0.x) / len, (w[1].0.y - w[0].0.y) / len)
+        })
+        .collect();
+    let normal = |d: (f64, f64)| (-d.1, d.0);
+    let sides: Vec<(Point, Point)> = samples
+        .iter()
+        .enumerate()
+        .map(|(i, &(p, f))| {
+            let before = i.checked_sub(1).map(|j| normal(dirs[j]));
+            let after = dirs.get(i).map(|d| normal(*d));
+            let n = match (before, after) {
+                (Some(a), Some(b)) => {
+                    let s = (a.0 + b.0, a.1 + b.1);
+                    let len = s.0.hypot(s.1);
+                    if len < 1e-3 {
+                        a
+                    } else {
+                        (s.0 / len, s.1 / len)
+                    }
+                }
+                (Some(a), None) | (None, Some(a)) => a,
+                (None, None) => (0.0, 0.0),
+            };
+            let h = half * f;
+            (
+                Point::new(p.x + n.0 * h, p.y + n.1 * h),
+                Point::new(p.x - n.0 * h, p.y - n.1 * h),
+            )
+        })
+        .collect();
+    let bands = LASER_BANDS.max(1) as f64;
+    let level = |i: usize| {
+        ((samples[i].1 + samples[i + 1].1) / 2.0 * bands)
+            .ceil()
+            .max(1.0)
+    };
+    let mut a = 0;
+    while a < dirs.len() {
+        let lv = level(a);
+        let mut b = a + 1;
+        while b < dirs.len() && level(b) == lv {
+            b += 1;
+        }
+        // Segments a..b, vertices a..=b.
+        let mut poly: Vec<Point> = (a..=b).map(|i| sides[i].0).collect();
+        poly.extend((a..=b).rev().map(|i| sides[i].1));
+        let poly = dedup(&poly);
+        if poly.len() >= 3 {
+            frame.bands.push((poly, lv / bands));
+        }
+        a = b;
+    }
+    frame
 }
 
 #[cfg(test)]

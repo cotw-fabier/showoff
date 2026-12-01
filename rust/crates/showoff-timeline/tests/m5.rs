@@ -652,6 +652,7 @@ fn take_edge_cases() {
         ];
         t.annotations = vec![ShowAnnotation {
             scene: "scene-1".into(),
+            source: None,
             at_visit: 1,
             object: base.annotations[0].object.clone(),
             in_us: 5_000_000,

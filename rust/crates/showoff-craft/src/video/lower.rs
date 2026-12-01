@@ -645,6 +645,46 @@ fn annotation_lanes(
     }
     for d in &lowered.drawings {
         let object = objects.get(&d.object);
+        // A laser's picture changes with time: one unit per stretch of
+        // frames, all on one lane (their spans do not overlap).
+        let slices = object.map_or_else(Vec::new, |o| showoff_annot::laser_slices(o, 1e6 / 60.0));
+        if !slices.is_empty() {
+            let units = slices
+                .into_iter()
+                .map(|s| {
+                    let piece = Drawing {
+                        layers: s.layers,
+                        ..d.clone()
+                    };
+                    drawing_unit(&piece, object, pivots, place, (Some(s.start_us), s.end_us))
+                })
+                .collect();
+            under.push(Lane {
+                units,
+                segments: segments.to_vec(),
+            });
+            continue;
+        }
+        under.push(lane(drawing_unit(
+            d,
+            object,
+            pivots,
+            place,
+            span_of(d.object),
+        )));
+    }
+}
+
+/// The unit of one drawing (or one stretch of a laser's), placed by `place`
+/// and moved by its object's keys, showing over `span`.
+fn drawing_unit(
+    d: &Drawing,
+    object: Option<&&showoff_annot::Object>,
+    pivots: &BTreeMap<ObjectId, Point>,
+    place: Place,
+    span: (Option<i64>, Option<i64>),
+) -> Unit {
+    {
         let pivot = pivots.get(&d.object).copied().unwrap_or_default();
         let keys = object.map(|o| &o.keys).filter(|k| !k.is_empty());
         let mut unit = Unit {
@@ -659,7 +699,7 @@ fn annotation_lanes(
                 },
                 ..d.clone()
             }),
-            span: span_of(d.object),
+            span,
             statics: Vec::new(),
             keys: Vec::new(),
         };
@@ -685,7 +725,7 @@ fn annotation_lanes(
                 d.opacity,
             );
         }
-        under.push(lane(unit));
+        unit
     }
 }
 

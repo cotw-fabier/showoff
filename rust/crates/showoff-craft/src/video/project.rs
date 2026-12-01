@@ -55,6 +55,10 @@ struct MediaEntry {
     audio: Vec<TrackItem>,
 }
 
+/// Templates kept for reuse. A long laser needs one per frame of its
+/// trail's movement (60 a second), so the cache holds a few minutes of it.
+const TEMPLATE_CACHE: usize = 16_384;
+
 /// What an engine video track was last built from.
 #[derive(Debug, Clone, PartialEq)]
 enum Built {
@@ -522,14 +526,21 @@ impl VideoProject {
         let t_templates = Instant::now();
         // Every look the scene needs, made now so the write below only
         // clones.
-        let looks: Vec<&Look> = scene
-            .under
+        // Only lanes that changed are rewritten, so only their looks are
+        // needed (a long laser has a look per frame; remaking them all on
+        // every edit would cost seconds).
+        let want = Self::wanted(&scene);
+        let looks: Vec<Look> = want
             .iter()
-            .chain(&scene.over)
-            .flat_map(|l| &l.units)
-            .map(|u| &u.look)
+            .enumerate()
+            .filter(|(i, w)| self.built_video.get(*i).and_then(Option::as_ref) != Some(*w))
+            .filter_map(|(_, w)| match w {
+                Built::Lane(units, _) => Some(units.iter().map(|u| u.look.clone())),
+                _ => None,
+            })
+            .flatten()
             .collect();
-        for look in looks {
+        for look in &looks {
             self.template(look, scene.frame)?;
         }
         if scene.camera.is_some() && self.adjustment.is_none() {
@@ -537,7 +548,7 @@ impl VideoProject {
         }
         let templates_ms = ms(t_templates);
         let t_write = Instant::now();
-        let (tracks_written, clips_written) = self.write(&scene)?;
+        let (tracks_written, clips_written) = self.write(&scene, want)?;
         let write_ms = ms(t_write);
         self.session.history.undo.clear();
         self.session.history.redo.clear();
@@ -722,8 +733,8 @@ impl VideoProject {
         let item = self.make_template(look, frame)?;
         // Drawings change on every drag step; keep the cache from growing
         // without bound (templates are cheap to remake).
-        if self.templates.len() > 512 {
-            self.templates.drain(..256);
+        if self.templates.len() > TEMPLATE_CACHE {
+            self.templates.drain(..TEMPLATE_CACHE / 2);
         }
         self.templates.push(Template {
             look: look.clone(),
@@ -981,8 +992,24 @@ impl VideoProject {
 
     /// Rewrite every track whose content differs from what the scene asks
     /// for. Returns (tracks written, clips written).
-    fn write(&mut self, scene: &Scene) -> Result<(u32, u32), CraftError> {
-        // What each video track should hold.
+    fn write(&mut self, scene: &Scene, want: Vec<Built>) -> Result<(u32, u32), CraftError> {
+        // Build the items of every changed track (templates are all made).
+        let mut video_items: Vec<Option<Vec<TrackItem>>> = Vec::with_capacity(want.len());
+        let mut clips_written = 0u32;
+        for (i, w) in want.iter().enumerate() {
+            if self.built_video.get(i).and_then(Option::as_ref) == Some(w) {
+                video_items.push(None);
+                continue;
+            }
+            let items = self.items_for(w, scene)?;
+            clips_written += items.len() as u32;
+            video_items.push(Some(items));
+        }
+        self.write_items(scene, want, video_items, clips_written)
+    }
+
+    /// What each video track should hold, bottom first.
+    fn wanted(scene: &Scene) -> Vec<Built> {
         let mut want: Vec<Built> = Vec::new();
         if let Some((rgb, len)) = scene.background {
             want.push(Built::Background(rgb, len));
@@ -1003,18 +1030,16 @@ impl VideoProject {
                 .iter()
                 .map(|lane| Built::Lane(lane.units.clone(), lane.segments.clone())),
         );
-        // Build the items of every changed track (templates are all made).
-        let mut video_items: Vec<Option<Vec<TrackItem>>> = Vec::with_capacity(want.len());
-        let mut clips_written = 0u32;
-        for (i, w) in want.iter().enumerate() {
-            if self.built_video.get(i).and_then(Option::as_ref) == Some(w) {
-                video_items.push(None);
-                continue;
-            }
-            let items = self.items_for(w, scene)?;
-            clips_written += items.len() as u32;
-            video_items.push(Some(items));
-        }
+        want
+    }
+
+    fn write_items(
+        &mut self,
+        scene: &Scene,
+        want: Vec<Built>,
+        video_items: Vec<Option<Vec<TrackItem>>>,
+        mut clips_written: u32,
+    ) -> Result<(u32, u32), CraftError> {
         let mut audio_items: Vec<Option<(bool, f64, Vec<TrackItem>)>> = Vec::new();
         for (i, a) in scene.audio.iter().enumerate() {
             if self.built_audio.get(i).and_then(Option::as_ref) == Some(a) {

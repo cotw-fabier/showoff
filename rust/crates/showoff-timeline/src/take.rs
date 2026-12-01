@@ -37,13 +37,23 @@ pub struct Switch {
     pub scene: String,
 }
 
-/// An annotation drawn live on a slide or clip scene.
+/// An annotation drawn live: on a slide or clip scene (`scene`), or (M6)
+/// over the screen while a live scene was on the program (`source`, the
+/// angle of the recorded source it lands on; `scene` is then empty and left
+/// out of the JSON).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ShowAnnotation {
-    /// The scene it was drawn on.
+    /// The slide or clip scene it was drawn on; empty for a live source's.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub scene: String,
-    /// Which visit of that scene, from 0.
-    #[serde(default)]
+    /// M6: the angle (a [`TakeSource::angle`]) of the live source it was
+    /// drawn over. Its geometry is then in that source's media pixels; it
+    /// lands on that media in its source time (show time less the media's
+    /// `show_offset_us`), clamped to the media's span.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// Which visit of that scene, from 0 (not used for a live source's).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub at_visit: u32,
     /// The object; `id` and `media` are replaced, geometry is in the
     /// scene media's pixels, keys (if any) in show time.
@@ -52,6 +62,10 @@ pub struct ShowAnnotation {
     pub in_us: i64,
     /// Show time it left the screen.
     pub out_us: i64,
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
 }
 
 /// A recorded show, as the core hands it to the builder.
@@ -80,6 +94,18 @@ pub struct ShowTake {
     /// Markers, show time.
     #[serde(default)]
     pub markers: Vec<Marker>,
+}
+
+/// Keys of `o` moved from show time to a media's source time.
+fn shift_keys(o: &mut Object, offset: i64) {
+    for keys in o.keys.values_mut() {
+        for k in keys.iter_mut() {
+            *k = Key {
+                t_us: k.t_us - offset,
+                ..*k
+            };
+        }
+    }
 }
 
 /// What a program span shows.
@@ -278,8 +304,37 @@ impl VideoDocument {
                 )?;
             }
         }
-        // Live annotations on their visit's media.
+        // Live annotations on their visit's media, or on their source's.
         for a in &take.annotations {
+            if let Some(angle) = &a.source {
+                let src = take
+                    .sources
+                    .iter()
+                    .find(|s| &s.angle == angle)
+                    .ok_or_else(|| {
+                        TimelineError::invalid(format!(
+                            "an annotation names unknown source {angle}"
+                        ))
+                    })?;
+                let media = &src.media;
+                let offset = media.show_offset();
+                let end = media.duration_us;
+                let in_t = (a.in_us - offset).clamp(0, (end - 1).max(0));
+                let out_t = (a.out_us - offset).clamp(in_t + 1, end.max(in_t + 1));
+                if a.out_us - offset <= 0 || a.in_us - offset >= end {
+                    // Wholly outside the recording: nothing to keep.
+                    continue;
+                }
+                let mut o = a.object.clone();
+                o.id = ObjectId(doc.alloc());
+                o.media = Some(media.id.clone());
+                o.in_us = Some(a.in_us - offset);
+                o.set_in_keeping_time(Some(in_t));
+                o.out_us = Some(out_t);
+                shift_keys(&mut o, offset);
+                doc.annotations.objects.push(o);
+                continue;
+            }
             let kind = plan.scene(&a.scene).map(|s| s.source.kind());
             match kind {
                 None => {
@@ -316,16 +371,10 @@ impl VideoDocument {
             let mut o = a.object.clone();
             o.id = ObjectId(doc.alloc());
             o.media = Some(v.media.clone());
-            o.in_us = Some(in_t - offset);
+            o.in_us = Some(a.in_us - offset);
+            o.set_in_keeping_time(Some(in_t - offset));
             o.out_us = Some(out_t - offset);
-            for keys in o.keys.values_mut() {
-                for k in keys.iter_mut() {
-                    *k = Key {
-                        t_us: k.t_us - offset,
-                        ..*k
-                    };
-                }
-            }
+            shift_keys(&mut o, offset);
             doc.annotations.objects.push(o);
         }
         let mut markers = take.markers.clone();

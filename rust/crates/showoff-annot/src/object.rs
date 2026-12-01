@@ -420,6 +420,164 @@ pub struct Pixelate {
     pub cell_size: f64,
 }
 
+fn default_laser_width() -> f64 {
+    12.0
+}
+
+fn default_trail_ms() -> u32 {
+    400
+}
+
+/// One pointer sample of a [`Laser`].
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct LaserPoint {
+    /// Horizontal position.
+    pub x: f64,
+    /// Vertical position.
+    pub y: f64,
+    /// When the pointer was here, in the object's own time: microseconds
+    /// after its `in_us` (after 0 when it has none). The sample shows at
+    /// source time `in_us + t_us`.
+    pub t_us: i64,
+}
+
+impl LaserPoint {
+    /// A sample at (`x`, `y`) at own time `t_us`.
+    pub const fn new(x: f64, y: f64, t_us: i64) -> Self {
+        Self { x, y, t_us }
+    }
+
+    /// The position.
+    pub const fn point(&self) -> Point {
+        Point::new(self.x, self.y)
+    }
+}
+
+/// A laser pointer: a glowing dot at the pointer and a short trail behind
+/// it that tapers and fades. What it shows depends on the time: at own time
+/// `t` the dot is where the pointer was at `t` (between samples it moves in
+/// a straight line; after the last sample it stays there) and the trail is
+/// the path of the last `trail_ms`. Before the first sample nothing shows.
+/// See [`Laser::frame`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Laser {
+    /// Pointer samples, in time order (equal times allowed).
+    pub points: Vec<LaserPoint>,
+    /// Colour of the dot and the trail.
+    #[serde(default = "Laser::default_color")]
+    pub color: Color,
+    /// Diameter of the dot; the trail starts at
+    /// [`LASER_TRAIL_WIDTH`] of it and tapers to nothing.
+    #[serde(default = "default_laser_width")]
+    pub width: f64,
+    /// Length of the trail in milliseconds.
+    #[serde(default = "default_trail_ms")]
+    pub trail_ms: u32,
+}
+
+/// Width of a laser trail at the dot, as a fraction of the dot's diameter.
+pub const LASER_TRAIL_WIDTH: f64 = 0.7;
+/// Radius of a laser dot's glow, as a multiple of the dot's radius.
+pub const LASER_GLOW_RADIUS: f64 = 2.0;
+/// Alpha of a laser dot's glow, as a fraction of the colour's.
+pub const LASER_GLOW_ALPHA: f64 = 0.3;
+/// How many opacity steps a laser trail fades in: the trail is drawn as
+/// this many bands at most, each one polygon of one alpha.
+pub const LASER_BANDS: usize = 6;
+
+impl Laser {
+    fn default_color() -> Color {
+        Color::RED
+    }
+
+    /// A laser with the default style.
+    pub fn new(points: Vec<LaserPoint>) -> Self {
+        Self {
+            points,
+            color: Self::default_color(),
+            width: default_laser_width(),
+            trail_ms: default_trail_ms(),
+        }
+    }
+
+    /// Own time of the last sample (0 with none): from then on the
+    /// laser only shrinks its trail, and from `end + trail` it is the dot
+    /// alone.
+    pub fn last_t_us(&self) -> i64 {
+        self.points.last().map_or(0, |p| p.t_us)
+    }
+
+    /// Own time of the first sample (0 with none).
+    pub fn first_t_us(&self) -> i64 {
+        self.points.first().map_or(0, |p| p.t_us)
+    }
+
+    /// Where the pointer is at own time `t_us`: interpolated between the
+    /// samples around it, the last sample after the end, `None` before the
+    /// first.
+    pub fn position_at(&self, t_us: i64) -> Option<Point> {
+        let pts = &self.points;
+        let first = pts.first()?;
+        if t_us < first.t_us {
+            return None;
+        }
+        // The last sample at or before t.
+        let i = pts.partition_point(|p| p.t_us <= t_us).saturating_sub(1);
+        let a = pts[i];
+        match pts.get(i + 1) {
+            Some(b) if b.t_us > a.t_us => {
+                let f = (t_us - a.t_us) as f64 / (b.t_us - a.t_us) as f64;
+                Some(Point::new(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f))
+            }
+            _ => Some(a.point()),
+        }
+    }
+
+    /// The picture at own time `t_us`: the trail as bands (polygons in
+    /// back-to-front order, each with the fraction of the colour's alpha it
+    /// is filled with) and the dot's centre. See [`LaserFrame`].
+    pub fn frame(&self, t_us: i64) -> LaserFrame {
+        crate::outline::laser_frame(self, t_us)
+    }
+}
+
+/// What a [`Laser`] shows at one moment.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct LaserFrame {
+    /// The trail, oldest band first: each a closed polygon (non-zero fill)
+    /// and the fraction (0 to 1) of the laser colour's alpha it is filled
+    /// with. Bands meet edge to edge and never overlap.
+    pub bands: Vec<(Vec<Point>, f64)>,
+    /// The dot's centre, `None` before the first sample.
+    pub head: Option<Point>,
+}
+
+/// The window or display a live drawing belongs to. JSON:
+/// `{"window": 4711}` or `{"display": 1}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Owner {
+    /// A window (CoreGraphics window number): the drawing moves with it.
+    Window {
+        /// The window number.
+        window: u32,
+    },
+    /// A display (CoreGraphics display id): the drawing stays put.
+    Display {
+        /// The display id.
+        display: u32,
+    },
+}
+
+/// Marks an object drawn live over the screen (M6). The editor shows it as
+/// "drawn live". JSON: `{"owner": {"window": 4711}}`, or `{}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Live {
+    /// What it was drawn over, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<Owner>,
+}
+
 /// What an object is. Tagged on `kind` in JSON, with the kind's fields beside
 /// the tag.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -449,6 +607,8 @@ pub enum Shape {
     Blur(Blur),
     /// See [`Pixelate`].
     Pixelate(Pixelate),
+    /// See [`Laser`].
+    Laser(Laser),
 }
 
 /// An object in a document: an id, a shape and, on video, its timing.
@@ -478,6 +638,10 @@ pub struct Object {
     /// [`ANIMATED_PROPS`](crate::ANIMATED_PROPS)), each list sorted by time.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub keys: BTreeMap<String, Vec<Key>>,
+    /// Set on objects drawn live over the screen (M6), with the window or
+    /// display they belong to. Left out of the JSON when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live: Option<Live>,
     /// Kind, geometry and style.
     #[serde(flatten)]
     pub shape: Shape,
@@ -492,6 +656,7 @@ impl Object {
             in_us: None,
             out_us: None,
             keys: BTreeMap::new(),
+            live: None,
             shape,
         }
     }
@@ -518,6 +683,21 @@ impl Object {
             rotation: get("rotation", 0.0),
             opacity: get("opacity", 1.0).clamp(0.0, 1.0),
         }
+    }
+
+    /// Set the in point, keeping a laser's samples where they are in source
+    /// time (its sample times are relative to the in point, so they move
+    /// the other way). Every other kind just takes the new in point.
+    pub fn set_in_keeping_time(&mut self, in_us: Option<i64>) {
+        let old = self.in_us.unwrap_or(0);
+        let new = in_us.unwrap_or(0);
+        if let Shape::Laser(l) = &mut self.shape {
+            let d = old - new;
+            if d != 0 {
+                l.points.iter_mut().for_each(|p| p.t_us += d);
+            }
+        }
+        self.in_us = in_us;
     }
 
     /// Whether the object has any timing (in, out or keys).
@@ -577,6 +757,7 @@ impl Shape {
             Shape::Spotlight(_) => "spotlight",
             Shape::Blur(_) => "blur",
             Shape::Pixelate(_) => "pixelate",
+            Shape::Laser(_) => "laser",
         }
     }
 
@@ -634,6 +815,12 @@ impl Shape {
             Shape::Spotlight(s) => s.rect.normalized(),
             Shape::Blur(b) => b.rect.normalized(),
             Shape::Pixelate(p) => p.rect.normalized(),
+            Shape::Laser(l) => {
+                let pts: Vec<Point> = l.points.iter().map(LaserPoint::point).collect();
+                Rect::bounding(&pts)
+                    .unwrap_or_default()
+                    .inflate(l.width / 2.0 * LASER_GLOW_RADIUS)
+            }
         }
     }
 
@@ -704,6 +891,16 @@ impl Shape {
                         .any(|w| p.distance_to_segment(w[0], w[1]) <= reach),
                 }
             }
+            Shape::Laser(l) => {
+                let reach = l.width / 2.0 + tol;
+                match l.points.as_slice() {
+                    [] => false,
+                    [only] => p.distance(only.point()) <= reach,
+                    pts => pts
+                        .windows(2)
+                        .any(|w| p.distance_to_segment(w[0].point(), w[1].point()) <= reach),
+                }
+            }
             Shape::Callout(c) => {
                 let rect = c.layout(measure).bubble;
                 rect.inflate(c.stroke.width / 2.0 + tol).contains(p)
@@ -746,7 +943,107 @@ impl Shape {
             Shape::Spotlight(s) => s.rect = s.rect.translate(dx, dy),
             Shape::Blur(b) => b.rect = b.rect.translate(dx, dy),
             Shape::Pixelate(p) => p.rect = p.rect.translate(dx, dy),
+            Shape::Laser(l) => l.points.iter_mut().for_each(|p| {
+                p.x += dx;
+                p.y += dy;
+            }),
         }
+    }
+
+    /// Map the object through `p -> p * scale + (dx, dy)`: every position
+    /// moves, every size (stroke widths, radii, font sizes, wrap widths,
+    /// blur radius, mosaic cells, laser width) scales. `scale` must be
+    /// positive. Used to bring a drawing from screen points into a
+    /// recording's pixels.
+    pub fn transform(&mut self, scale: f64, dx: f64, dy: f64) {
+        let pt = |p: Point| Point::new(p.x * scale + dx, p.y * scale + dy);
+        let rc = |r: Rect| Rect::new(r.x * scale + dx, r.y * scale + dy, r.w * scale, r.h * scale);
+        let st = |s: &mut Stroke| s.width *= scale;
+        match self {
+            Shape::Arrow(a) => {
+                a.from = pt(a.from);
+                a.to = pt(a.to);
+                st(&mut a.stroke);
+            }
+            Shape::Line(l) => {
+                l.from = pt(l.from);
+                l.to = pt(l.to);
+                st(&mut l.stroke);
+            }
+            Shape::Rectangle(r) => {
+                r.rect = rc(r.rect);
+                st(&mut r.stroke);
+                r.corner_radius *= scale;
+            }
+            Shape::Ellipse(e) => {
+                e.rect = rc(e.rect);
+                st(&mut e.stroke);
+            }
+            Shape::Freehand(f) => {
+                f.points.iter_mut().for_each(|p| *p = pt(*p));
+                st(&mut f.stroke);
+            }
+            Shape::Text(t) => {
+                t.origin = pt(t.origin);
+                t.width = t.width.map(|w| w * scale);
+                t.font_size *= scale;
+            }
+            Shape::Callout(c) => {
+                c.rect = rc(c.rect);
+                c.tip = pt(c.tip);
+                c.font_size *= scale;
+                st(&mut c.stroke);
+                c.corner_radius *= scale;
+            }
+            Shape::Step(s) => {
+                s.center = pt(s.center);
+                s.radius *= scale;
+            }
+            Shape::Highlight(h) => h.rect = rc(h.rect),
+            Shape::Spotlight(s) => {
+                s.rect = rc(s.rect);
+                s.corner_radius *= scale;
+            }
+            Shape::Blur(b) => {
+                b.rect = rc(b.rect);
+                b.radius *= scale;
+                b.feather *= scale;
+            }
+            Shape::Pixelate(p) => {
+                p.rect = rc(p.rect);
+                p.cell_size *= scale;
+            }
+            Shape::Laser(l) => {
+                l.points.iter_mut().for_each(|p| {
+                    let q = pt(p.point());
+                    p.x = q.x;
+                    p.y = q.y;
+                });
+                l.width *= scale;
+            }
+        }
+    }
+
+    /// Points that trace the object, for testing where it lies: its
+    /// bounds' corners and centre, and for strokes their points.
+    pub fn sample_points(&self) -> Vec<Point> {
+        let b = self.bounds();
+        let mut out = vec![
+            b.center(),
+            Point::new(b.x, b.y),
+            Point::new(b.right(), b.y),
+            Point::new(b.right(), b.bottom()),
+            Point::new(b.x, b.bottom()),
+        ];
+        match self {
+            Shape::Arrow(a) => out.extend([a.from, a.to]),
+            Shape::Line(l) => out.extend([l.from, l.to]),
+            Shape::Freehand(f) => out.extend(f.points.iter().copied()),
+            Shape::Laser(l) => out.extend(l.points.iter().map(LaserPoint::point)),
+            Shape::Callout(c) => out.push(c.tip),
+            _ => {}
+        }
+        out
     }
 
     /// Why the shape cannot be stored, if it cannot: a number that is not
@@ -851,6 +1148,15 @@ impl Shape {
                 p.cell_size,
                 "cell size must be finite and not negative",
             )),
+            Shape::Laser(l) => {
+                if l.points.iter().any(|p| !p.point().is_finite()) {
+                    return Err("coordinates must be finite");
+                }
+                if !l.points.windows(2).all(|w| w[0].t_us <= w[1].t_us) {
+                    return Err("laser samples must be in time order");
+                }
+                size(l.width, WIDTH)
+            }
         }
     }
 }
@@ -866,7 +1172,7 @@ macro_rules! shape_from {
 }
 shape_from!(
     Arrow, Line, Rectangle, Ellipse, Freehand, Text, Callout, Step, Highlight, Spotlight, Blur,
-    Pixelate
+    Pixelate, Laser
 );
 
 impl Arrow {

@@ -970,6 +970,38 @@ fn golden_pixelate() {
 }
 
 #[test]
+fn golden_laser() {
+    // A still shows a laser as at its last sample: the dot there, the whole
+    // trail behind it, tapering and fading.
+    golden("laser", |d| {
+        let curve: Vec<LaserPoint> = (0..=24)
+            .map(|i| {
+                let u = f64::from(i) / 24.0;
+                LaserPoint::new(
+                    30.0 + 200.0 * u,
+                    150.0 - 100.0 * (u * std::f64::consts::PI).sin(),
+                    i64::from(i) * 16_667,
+                )
+            })
+            .collect();
+        add(d, Laser::new(curve));
+        add(
+            d,
+            Laser {
+                color: Color::rgb(0x0a, 0x84, 0xff),
+                width: 20.0,
+                trail_ms: 250,
+                ..Laser::new(vec![
+                    LaserPoint::new(250.0, 40.0, 0),
+                    LaserPoint::new(290.0, 100.0, 100_000),
+                    LaserPoint::new(250.0, 170.0, 200_000),
+                ])
+            },
+        );
+    });
+}
+
+#[test]
 fn golden_everything() {
     let b = base(640, 400);
     let image = render_still(&sample_document(640, 400, 2.0), &b.path).unwrap();
