@@ -1,8 +1,8 @@
 # ShowOff: product and architecture spec
 
-Status: DRAFT 0.7, 2026-12-01. Not yet approved. Revised after M0 to M5;
-items marked **[M0]** to **[M5]** were measured or decided there, with
-evidence in `docs/notes/M0.md` to `docs/notes/M5.md`.
+Status: DRAFT 0.8, 2026-12-01. Not yet approved. Revised after M0 to M6;
+items marked **[M0]** to **[M6]** were measured or decided there, with
+evidence in `docs/notes/M0.md` to `docs/notes/M6.md`.
 
 ## 1. What ShowOff is
 
@@ -88,6 +88,13 @@ keyframeable properties.
 - Arrow, line, rectangle, ellipse, freehand, text, callout.
 - **Step counter:** numbered badges that auto-increment and renumber on delete.
 - Highlight, spotlight (dim everything else), blur and pixelate for redaction.
+- **Live annotation [M6]:** the same tools drawn straight over the screen,
+  with or without a recording (for example while screen sharing): `⌃⌥A`
+  toggles drawing and click-through, strokes can fade by themselves,
+  `⌃⌥C` clears, and a laser pointer, a pointer spotlight and a zoom lens
+  run in either mode. Drawings begun over a window follow it. While a
+  recording or show runs, strokes, laser trails and the spotlight's path
+  are kept as editable annotations on the recorded media.
 - **Crop** to reduce the output size. On video, crop is keyframeable.
 - **Cursor effects:** size, smoothing, hide when idle, click rings, click
   sounds, optional keystroke display.
@@ -269,6 +276,17 @@ packages/showoff_core/        real core: hook/build.dart builds showoff-ffi
   `M` marker, `R` restart, `⌫` twice discard, `A` mic, `Esc`). Direct
   shortcuts for stop, pause and marker are registered only while recording
   **[M2]**. A recorded region is outlined by a frame outside it.
+- **Live annotation overlay [M6]:** a second set of panels, one per
+  display, below the capture overlay. Click-through by toggling
+  `ignoresMouseEvents`; left readable to screen sharing apps (ShowOff's own
+  recordings exclude it, as all its windows). The core owns the live
+  document and sends each object as a display list of primitives in global
+  points (section 5.4); Swift paints them with Core Animation, drawing the
+  stroke under the pointer itself until the core's primitives arrive. A
+  window's drawings are one layer group moved and clipped by the window's
+  geometry. The panel takes key status only while a text or callout is
+  typed into. The zoom lens shows a live `SCStream` of the display under
+  the pointer through the surface presenter.
 - **Post-capture thumbnail:** corner preview with drag-out, click to edit,
   keys for copy / save / discard.
 
@@ -363,7 +381,12 @@ step badge is two layers, and auto-numbering is ours. Lines, arrows, freehand
 strokes and callout bubbles are outline polygons we generate; highlight is a
 rectangle in Multiply; spotlight is a Multiply matte with the lit shapes in
 Divide; blur and pixelate are second clips of the base image, so they act on
-the capture and sit under every drawn object whatever the z-order **[M1]**. A screenshot is
+the capture and sit under every drawn object whatever the z-order **[M1]**. A
+laser is a list of timed points drawn as a dot and a tapering, fading trail,
+regenerated per frame from its own times **[M6]**. For the live overlay,
+`outline` turns an object into a display list (polygons, rectangles,
+ellipses, text runs, the spotlight matte, the laser dot) from the same
+geometry as the lowering, tested against it **[M6]**. A screenshot is
 a one-frame sequence exported through the engine's still export, so stills and
 video share one renderer and one annotation implementation. PhotoCraft's
 engines are held in reserve if still editing outgrows this.
@@ -466,6 +489,11 @@ shortcut and offers to change it. ⌘⇧1 is
 reserved as the first candidate for a direct action such as "repeat last
 region".
 
+One exception to unbound direct shortcuts, asked for by the user so it is
+reachable mid-webinar: **`⌃⌥A` (live annotation) is held from launch**
+(setting `live_draw_shortcut`). While live annotation runs, `⌃⌥C`, `⌃⌥Q`,
+`⌃⌥G` and `⌃⌥Z` are held too and released when it ends **[M6]**.
+
 ## 6. Performance budgets
 
 Targets on Apple Silicon, measured in M0 and held as regression tests where
@@ -526,6 +554,14 @@ of 201 clips; the angle grid of four 1080p angles refreshes in 13 to 16 ms
 while playing (30 ms worst) and 67 ms after a random jump (126 ms worst,
 four decoders seeking at once), with no program frame dropped at 14
 refreshes a second.
+
+Measured in M6 **[M6]** (M4 Max, under load): window follow 21 ms median
+(27 ms worst) from a window move to the report, a minimise reported when
+its animation ends, a close in 34 ms; the window watch at 0.5 to 0.9 % of a
+core for four still windows and about 1.5 % while one moves (accepted:
+moves are short); the lens stream at 72 fps on a 144 Hz display, a frame
+reaching Swift 13 ms median after the screen drew it; placing 1 000 live
+objects into a recording in 3.4 ms.
 
 ## 7. Milestones
 
@@ -706,3 +742,17 @@ Taken in M5 (`docs/notes/WAVE_20261201054417.md`, decisions 1 to 11):
 24. Show limits are set for the average Mac, at half of what an M4 Max
     sustained: three live sources, 60 fps up to three 1080p frames of
     pixels, else 30 fps.
+
+Taken in M6 (`docs/notes/WAVE_20261201065826.md`, decisions 1 to 13):
+
+25. Live annotation is a core session independent of recording, show and
+    narration; the core owns its document in global points and Swift paints
+    display lists, so there is still one annotation implementation.
+26. `⌃⌥A` is held from launch (amending section 5.7); the other live keys
+    only while live annotation runs. Blur, pixelate and crop are not live
+    tools (they act on captured pixels).
+27. While a recording or show runs, live strokes, laser trails and the
+    pointer spotlight's path are kept as annotations on the recorded media
+    in its source time (a window recording keeps that window's and the
+    display's drawings; a show puts them on the source on program); the
+    zoom lens is not kept. Nothing is burned in.
