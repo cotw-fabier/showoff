@@ -188,6 +188,16 @@ fn live_requests() {
             .is_err()
     );
     pin(
+        &LiveAnnotRequest {
+            command: LiveCommand::EditText(LiveEditText {
+                kind: EditTextKind::EditText,
+                id: 7,
+            }),
+            gesture: None,
+        },
+        r#"{"command":{"kind":"edit_text","id":7}}"#,
+    );
+    pin(
         &LiveAnnotReply {
             state: state(),
             touched: vec![3],

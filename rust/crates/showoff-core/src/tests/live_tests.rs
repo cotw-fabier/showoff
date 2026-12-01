@@ -475,6 +475,91 @@ async fn an_empty_click_through_screen_ends_live_annotation() {
 }
 
 #[tokio::test]
+async fn placed_text_is_edited_by_a_click_or_edit_text() {
+    let (core, _screen, _dir) = live_core();
+    core.live_start(LiveStartRequest::default()).await.unwrap();
+    let set = |id: u64, text: &str| LiveAnnotRequest {
+        command: showoff_types::LiveCommand::SetText(showoff_types::LiveSetText {
+            kind: showoff_types::SetTextKind::SetText,
+            id,
+            text: text.into(),
+        }),
+        gesture: None,
+    };
+    let text_prim = |scene: &showoff_types::LiveScene| {
+        scene.objects[0]
+            .prims
+            .iter()
+            .find(|p| p["kind"] == "text")
+            .map(|p| p["text"].as_str().unwrap_or("").to_owned())
+    };
+    tool(&core, "text").await;
+    stroke(&core, &[(100.0, 100.0)]).await;
+    let id = core
+        .live_tool(LiveToolRequest::default())
+        .await
+        .unwrap()
+        .editing_text
+        .expect("typing");
+    let s = core.live_annot(set(id, "Hello")).await.unwrap().state;
+    assert_eq!(s.editing_text, None);
+    // Where the text is drawn: click inside its box.
+    let scene = core.live_scene().await.unwrap();
+    let rect = &scene.objects[0]
+        .prims
+        .iter()
+        .find(|p| p["kind"] == "text")
+        .expect("a text prim")["rect"];
+    let at = (
+        rect["x"].as_f64().unwrap() + rect["w"].as_f64().unwrap() / 2.0,
+        rect["y"].as_f64().unwrap() + rect["h"].as_f64().unwrap() / 2.0,
+    );
+
+    // A click with select opens it again; set_text changes it, one undo step.
+    tool(&core, "select").await;
+    stroke(&core, &[at]).await;
+    let s = core.live_tool(LiveToolRequest::default()).await.unwrap();
+    assert_eq!(s.editing_text, Some(id), "a click on text edits it");
+    core.live_annot(set(id, "Hello again")).await.unwrap();
+    let scene = core.live_scene().await.unwrap();
+    assert_eq!(text_prim(&scene).as_deref(), Some("Hello again"));
+    core.live_undo(false).await.unwrap();
+    let scene = core.live_scene().await.unwrap();
+    assert_eq!(text_prim(&scene).as_deref(), Some("Hello"));
+
+    // A drag with select moves it and does not open it.
+    stroke(&core, &[at, (at.0 + 40.0, at.1 + 30.0)]).await;
+    let s = core.live_tool(LiveToolRequest::default()).await.unwrap();
+    assert_eq!(s.editing_text, None, "a drag moves, it does not edit");
+    let at = (at.0 + 40.0, at.1 + 30.0);
+
+    // With the text tool, a click on it edits it instead of adding another.
+    tool(&core, "text").await;
+    stroke(&core, &[at]).await;
+    let s = core.live_tool(LiveToolRequest::default()).await.unwrap();
+    assert_eq!(s.editing_text, Some(id));
+    assert_eq!(s.objects, 1, "no new text on top");
+    core.live_annot(set(id, "Hello")).await.unwrap();
+
+    // edit_text (Return on the selection) opens it; a stroke is refused.
+    let edit = |id: u64| LiveAnnotRequest {
+        command: showoff_types::LiveCommand::EditText(showoff_types::LiveEditText {
+            kind: showoff_types::EditTextKind::EditText,
+            id,
+        }),
+        gesture: None,
+    };
+    let reply = core.live_annot(edit(id)).await.unwrap();
+    assert_eq!(reply.state.editing_text, Some(id));
+    core.live_annot(set(id, "Hello")).await.unwrap();
+    tool(&core, "pen").await;
+    stroke(&core, &[(500.0, 500.0), (520.0, 520.0)]).await;
+    let pen = core.live_scene().await.unwrap().objects[1].id;
+    let err = core.live_annot(edit(pen)).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+}
+
+#[tokio::test]
 async fn text_is_typed_and_an_empty_one_goes() {
     let (core, _screen, _dir) = live_core();
     core.live_start(LiveStartRequest::default()).await.unwrap();

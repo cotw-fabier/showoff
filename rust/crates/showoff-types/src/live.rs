@@ -257,12 +257,35 @@ pub struct LiveSetText {
     pub text: String,
 }
 
-/// A `live.annot` command: `set_text`, or any `showoff-annot` command.
+/// `kind` of [`LiveEditText`]: always `"edit_text"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EditTextKind {
+    /// `"edit_text"`.
+    #[default]
+    EditText,
+}
+
+/// Open an existing text or callout for typing again (`Return` on the
+/// selection): `{"kind":"edit_text","id":7}`. Changes nothing by itself;
+/// the typing ends with `set_text` as for a new one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveEditText {
+    /// Always `edit_text`.
+    pub kind: EditTextKind,
+    /// The text or callout object.
+    pub id: u64,
+}
+
+/// A `live.annot` command: `set_text`, `edit_text`, or any `showoff-annot`
+/// command.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum LiveCommand {
     /// See [`LiveSetText`].
     SetText(LiveSetText),
+    /// See [`LiveEditText`].
+    EditText(LiveEditText),
     /// A `showoff-annot` command in global points (a window's objects in
     /// its anchored space).
     Annot(Command),

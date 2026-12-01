@@ -1061,7 +1061,14 @@ impl LiveHub {
         }
         s.finish_text();
         let p = g.point;
-        if s.tool == Tool::Select {
+        // With the text or callout tool, pressing on an existing text or
+        // callout picks it up as select does: a click edits it, a drag
+        // moves it (instead of starting a new one on top).
+        let on_text = matches!(s.tool, Tool::Text | Tool::Callout)
+            && hit_test(s, p, 4.0)
+                .first()
+                .is_some_and(|id| is_text(s, ObjectId(*id)));
+        if s.tool == Tool::Select || on_text {
             let hit = hit_test(s, p, 4.0).first().copied();
             s.selection = hit.into_iter().collect();
             let offset = hit.map_or((0.0, 0.0), |id| s.offset_of(id));
@@ -1150,6 +1157,18 @@ impl LiveHub {
         let (touched, state) = self.with("live.annot", |s, hub| {
             let joins = request.gesture.is_some() && s.annot_gesture == request.gesture;
             let command = match &request.command {
+                LiveCommand::EditText(e) => {
+                    if !is_text(s, ObjectId(e.id)) {
+                        return Err(invalid(format!(
+                            "live.annot: edit_text takes a text or callout object, not {}",
+                            e.id
+                        )));
+                    }
+                    s.editing_text = Some(e.id);
+                    s.selection = vec![e.id];
+                    // Nothing in the document changed; the state did.
+                    return Ok((vec![e.id], true));
+                }
                 LiveCommand::Annot(c) => c.clone(),
                 LiveCommand::SetText(t) => {
                     let id = ObjectId(t.id);
@@ -1925,10 +1944,15 @@ fn step(s: &mut Session, g: LiveGestureRequest, _end: bool) -> bool {
 fn finish(s: &mut Session) -> Option<u64> {
     let ges = s.gesture.take()?;
     let id = ges.id?;
+    let dragged = ges.start.distance(ges.last) >= CLICK_PT;
     if ges.tool == Tool::Select {
+        // A click (no drag) on a text or callout opens it for typing.
+        if !dragged && is_text(s, id) {
+            s.editing_text = Some(id.0);
+            s.selection = vec![id.0];
+        }
         return None;
     }
-    let dragged = ges.start.distance(ges.last) >= CLICK_PT;
     if ges.tool.needs_drag() && !dragged {
         // A click with a shape tool: nothing was drawn.
         s.doc.objects.retain(|o| o.id != id);
@@ -1960,6 +1984,13 @@ fn finish(s: &mut Session) -> Option<u64> {
 }
 
 /// Abandon the gesture: the document goes back to before it.
+/// Whether `id` is a text or a callout (objects that are typed into).
+fn is_text(s: &Session, id: ObjectId) -> bool {
+    s.doc
+        .object(id)
+        .is_some_and(|o| matches!(o.shape, Shape::Text(_) | Shape::Callout(_)))
+}
+
 fn cancel(s: &mut Session) -> bool {
     let Some(ges) = s.gesture.take() else {
         return false;
