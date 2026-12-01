@@ -278,7 +278,8 @@ struct LivePathTests {
       try json(LiveAnnotRequest(command: .setText(id: 12, text: "Click \"here\"\nthen wait")))
         == #"{"command":{"id":12,"kind":"set_text","text":"Click \"here\"\nthen wait"}}"#)
     #expect(
-      try json(LiveAnnotRequest(command: .setText(id: 3, text: ""))) == #"{"command":{"id":3,"kind":"set_text","text":""}}"#)
+      try json(LiveAnnotRequest(command: .setText(id: 3, text: ""))) == #"{"command":{"id":3,"kind":"set_text","text":""}}"#)    // Reopening a placed text or callout for typing.
+    #expect(try json(LiveAnnotRequest(command: .editText(7))) == #"{"command":{"id":7,"kind":"edit_text"}}"#)
   }
 
   @Test func translucentFill() {
@@ -347,7 +348,8 @@ struct LiveKeyTests {
     let accelerators = LiveLogic.keyMap.map { $0.accelerator.lowercased() }
     #expect(Set(names).count == names.count)
     #expect(Set(accelerators).count == accelerators.count)
-    #expect(LiveLogic.keyMap.count == 29)
+    #expect(LiveLogic.keyMap.count == 30)
+    #expect(LiveLogic.action(forKey: "return") == .editSelection)
     #expect(LiveLogic.action(forKey: "v") == .tool("select"))
     #expect(LiveLogic.action(forKey: "shift.p") == .tool("pen"))
     #expect(LiveLogic.action(forKey: "shift.c") == .tool("callout"))

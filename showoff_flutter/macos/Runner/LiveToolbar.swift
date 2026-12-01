@@ -34,15 +34,139 @@ final class LiveToolbarModel: ObservableObject {
   @Published var recording = false
   @Published var hotkeysFailed: [String] = []
   @Published var shortcutLabel = "\u{2303}\u{2325}A"
+  /// The modifiers of the session keys (`show_hotkey_mods`), e.g. "⌃⌥".
+  @Published var modsLabel = "\u{2303}\u{2325}"
   var actions = LiveToolbarActions()
+  /// Each button's tooltip and frame in the toolbar view (top-left origin).
+  var tips: [LiveTip] = []
+}
+
+/// A toolbar button's tooltip text and where it is.
+struct LiveTip: Equatable {
+  let text: String
+  let frame: CGRect
+}
+
+struct LiveTipKey: PreferenceKey {
+  static let defaultValue: [LiveTip] = []
+  static func reduce(value: inout [LiveTip], nextValue: () -> [LiveTip]) { value += nextValue() }
+}
+
+extension View {
+  /// Reports this view's tooltip for the toolbar's own tooltips: `.help`
+  /// never shows, as the toolbar's app is not active while drawing.
+  func liveTip(_ text: String) -> some View {
+    background(
+      GeometryReader { g in
+        Color.clear.preference(key: LiveTipKey.self, value: [LiveTip(text: text, frame: g.frame(in: .named("liveToolbar")))])
+      })
+  }
+}
+
+/// The toolbar's hosting view: tracks the pointer even though the app is not
+/// active, and reports which tooltip is under it.
+final class LiveToolbarHostingView<Content: View>: NSHostingView<Content> {
+  var hover: (CGPoint?) -> Void = { _ in }
+  private var area: NSTrackingArea?
+
+  override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+  override func updateTrackingAreas() {
+    super.updateTrackingAreas()
+    if let area { removeTrackingArea(area) }
+    let a = NSTrackingArea(
+      rect: .zero, options: [.activeAlways, .mouseMoved, .mouseEnteredAndExited, .inVisibleRect], owner: self)
+    addTrackingArea(a)
+    area = a
+  }
+
+  /// In this view's coordinates with a top-left origin, as SwiftUI's.
+  private func local(_ event: NSEvent) -> CGPoint {
+    let p = convert(event.locationInWindow, from: nil)
+    return isFlipped ? p : CGPoint(x: p.x, y: bounds.height - p.y)
+  }
+
+  override func mouseMoved(with event: NSEvent) {
+    super.mouseMoved(with: event)
+    hover(local(event))
+  }
+  override func mouseEntered(with event: NSEvent) {
+    super.mouseEntered(with: event)
+    hover(local(event))
+  }
+  override func mouseExited(with event: NSEvent) {
+    super.mouseExited(with: event)
+    hover(nil)
+  }
+  override func mouseDown(with event: NSEvent) {
+    hover(nil)
+    super.mouseDown(with: event)
+  }
+}
+
+/// The tooltip itself: a small click-through panel under the toolbar.
+@MainActor
+final class LiveTipPanel {
+  private let panel: NSPanel
+  private let label = NSTextField(labelWithString: "")
+
+  init(level: NSWindow.Level) {
+    panel = NSPanel(
+      contentRect: NSRect(x: 0, y: 0, width: 10, height: 10), styleMask: [.borderless, .nonactivatingPanel],
+      backing: .buffered, defer: true)
+    panel.isOpaque = false
+    panel.backgroundColor = .clear
+    panel.hasShadow = true
+    panel.ignoresMouseEvents = true
+    panel.isFloatingPanel = true
+    panel.level = level  // After isFloatingPanel, which resets it.
+    panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+    panel.hidesOnDeactivate = false
+    panel.isReleasedWhenClosed = false
+    panel.animationBehavior = .none
+    let box = NSView()
+    box.wantsLayer = true
+    box.layer?.backgroundColor = NSColor(white: 0.12, alpha: 0.96).cgColor
+    box.layer?.cornerRadius = 6
+    box.layer?.borderWidth = 1
+    box.layer?.borderColor = NSColor(white: 1, alpha: 0.18).cgColor
+    label.font = .systemFont(ofSize: 11, weight: .medium)
+    label.textColor = .white
+    label.translatesAutoresizingMaskIntoConstraints = true
+    box.addSubview(label)
+    panel.contentView = box
+  }
+
+  /// Under `anchor` (screen coordinates), centred on it; above it when
+  /// there is no room below.
+  func show(_ text: String, under anchor: NSRect) {
+    label.stringValue = text
+    label.sizeToFit()
+    let size = CGSize(width: ceil(label.frame.width) + 16, height: ceil(label.frame.height) + 8)
+    label.frame.origin = CGPoint(x: 8, y: 4)
+    var origin = CGPoint(x: anchor.midX - size.width / 2, y: anchor.minY - size.height - 6)
+    if let screen = NSScreen.screens.first(where: { $0.frame.intersects(anchor) }) {
+      let v = screen.visibleFrame
+      if origin.y < v.minY { origin.y = anchor.maxY + 6 }
+      origin.x = min(max(origin.x, v.minX + 4), v.maxX - size.width - 4)
+    }
+    panel.setFrame(NSRect(origin: origin, size: size), display: true)
+    panel.orderFrontRegardless()
+  }
+
+  func hide() { panel.orderOut(nil) }
 }
 
 @MainActor
 final class LiveToolbarController {
   private let model = LiveToolbarModel()
   private let panel = HUDPanel()
-  private let hosting: FirstMouseHostingView<LiveToolbarView>
+  private let hosting: LiveToolbarHostingView<LiveToolbarView>
   private var placed = false
+  private let tip: LiveTipPanel
+  private var tipText: String?
+  private var tipTimer: Timer?
+  private var tipShown = false
 
   var actions: LiveToolbarActions {
     get { model.actions }
@@ -53,11 +177,57 @@ final class LiveToolbarController {
     didSet { model.shortcutLabel = RecordingController.symbols(shortcut) }
   }
 
+  /// `show_hotkey_mods`: the modifiers of the session keys.
+  var mods = "ctrl+alt" {
+    didSet { model.modsLabel = RecordingController.symbols(mods) }
+  }
+
   init() {
-    hosting = FirstMouseHostingView(rootView: LiveToolbarView(model: model))
+    hosting = LiveToolbarHostingView(rootView: LiveToolbarView(model: model))
     panel.contentView = hosting
-    // Above the overlay's panels (same level, ordered after them).
-    panel.level = LiveOverlayController.level
+    // One level above the overlay's panels. At the same level the overlay
+    // came back in front whenever it re-ordered itself (each scene update),
+    // and then took the toolbar's clicks as strokes.
+    panel.level = NSWindow.Level(rawValue: LiveOverlayController.level.rawValue + 1)
+    tip = LiveTipPanel(level: panel.level)
+    hosting.hover = { [weak self] point in self?.hovered(point) }
+  }
+
+  /// The pointer moved over the toolbar (nil: it left, or clicked). The
+  /// first tooltip waits 0.4 s; moving to the next button shows its own at
+  /// once while one is up.
+  private func hovered(_ point: CGPoint?) {
+    let found = point.flatMap { p in model.tips.first { $0.frame.contains(p) } }
+    guard let found else {
+      tipText = nil
+      tipTimer?.invalidate()
+      tipTimer = nil
+      if point == nil { tipShown = false }
+      tip.hide()
+      return
+    }
+    if found.text == tipText { return }
+    tipText = found.text
+    tipTimer?.invalidate()
+    if tipShown {
+      showTip(found)
+    } else {
+      tipTimer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: false) { [weak self] _ in
+        MainActor.assumeIsolated { self?.showTip(found) }
+      }
+    }
+  }
+
+  private func showTip(_ t: LiveTip) {
+    guard panel.isVisible, tipText == t.text else { return }
+    // SwiftUI frames are top-left in the hosting view; the window is not.
+    let h = hosting.bounds.height
+    let inView =
+      hosting.isFlipped
+      ? t.frame : NSRect(x: t.frame.minX, y: h - t.frame.maxY, width: t.frame.width, height: t.frame.height)
+    let onScreen = panel.convertToScreen(hosting.convert(inView, to: nil))
+    tip.show(t.text, under: onScreen)
+    tipShown = true
   }
 
   var windowNumber: Int? { panel.isVisible ? panel.windowNumber : nil }
@@ -92,6 +262,10 @@ final class LiveToolbarController {
   }
 
   func hide() {
+    tipTimer?.invalidate()
+    tipText = nil
+    tipShown = false
+    tip.hide()
     panel.orderOut(nil)
   }
 }
@@ -105,11 +279,11 @@ struct LiveToolbarView: View {
         Image(systemName: "pencil.tip.crop.circle")
           .font(.system(size: 14, weight: .semibold))
           .foregroundColor(.white.opacity(0.75))
-          .help("Drawing on the screen (\(model.shortcutLabel) for click-through)")
+          .liveTip("Drawing on the screen \u{2014} \(model.shortcutLabel) for click-through")
         separator
         ForEach(LiveLogic.tools, id: \.tool) { entry in
           LiveToolButton(
-            symbol: entry.symbol, help: "\(entry.label) (\(entry.key))", on: model.tool == entry.tool,
+            symbol: entry.symbol, help: "\(entry.label) \u{2014} \(entry.key)", on: model.tool == entry.tool,
             action: { model.actions.tool(entry.tool) })
         }
         separator
@@ -117,36 +291,36 @@ struct LiveToolbarView: View {
           swatch(hex, key: index + 1)
         }
         separator
-        LiveToolButton(symbol: "minus", help: "Thinner ([)", on: false, action: { model.actions.width(-1) })
+        LiveToolButton(symbol: "minus", help: "Thinner \u{2014} [", on: false, action: { model.actions.width(-1) })
         Text("\(Int(model.width))")
           .font(.system(size: 11, weight: .semibold).monospacedDigit())
           .foregroundColor(.white)
           .frame(width: 18)
-        LiveToolButton(symbol: "plus", help: "Thicker (])", on: false, action: { model.actions.width(1) })
+        LiveToolButton(symbol: "plus", help: "Thicker \u{2014} ]", on: false, action: { model.actions.width(1) })
         separator
         LiveToolButton(
-          symbol: "clock.arrow.circlepath", help: model.fade ? "Strokes fade (F)" : "Strokes stay (F)", on: model.fade,
+          symbol: "clock.arrow.circlepath", help: model.fade ? "Strokes fade \u{2014} F" : "Strokes stay \u{2014} F", on: model.fade,
           action: model.actions.fade)
         LiveToolButton(
-          symbol: "smallcircle.filled.circle", help: "Laser pointer (Q)", on: model.pointer == "laser",
+          symbol: "smallcircle.filled.circle", help: "Laser pointer \u{2014} Q, or \(model.modsLabel)Q anywhere", on: model.pointer == "laser",
           action: { model.actions.pointer("laser") })
         LiveToolButton(
-          symbol: "flashlight.on.fill", help: "Spotlight (G)", on: model.pointer == "spotlight",
+          symbol: "flashlight.on.fill", help: "Spotlight \u{2014} G, or \(model.modsLabel)G anywhere", on: model.pointer == "spotlight",
           action: { model.actions.pointer("spotlight") })
         LiveToolButton(
-          symbol: "plus.magnifyingglass", help: "Zoom lens (Z)", on: model.pointer == "lens",
+          symbol: "plus.magnifyingglass", help: "Zoom lens \u{2014} Z, or \(model.modsLabel)Z anywhere", on: model.pointer == "lens",
           action: { model.actions.pointer("lens") })
         separator
-        LiveToolButton(symbol: "arrow.uturn.backward", help: "Undo (\u{2318}Z)", on: false, action: model.actions.undo)
+        LiveToolButton(symbol: "arrow.uturn.backward", help: "Undo \u{2014} \u{2318}Z", on: false, action: model.actions.undo)
           .disabled(!model.canUndo)
         LiveToolButton(
-          symbol: "arrow.uturn.forward", help: "Redo (\u{21E7}\u{2318}Z)", on: false, action: model.actions.redo
+          symbol: "arrow.uturn.forward", help: "Redo \u{2014} \u{21E7}\u{2318}Z", on: false, action: model.actions.redo
         )
         .disabled(!model.canRedo)
-        LiveToolButton(symbol: "trash", help: "Clear the drawings (C)", on: false, action: model.actions.clear)
+        LiveToolButton(symbol: "trash", help: "Clear the drawings \u{2014} C, or \(model.modsLabel)C anywhere", on: false, action: model.actions.clear)
           .disabled(model.objects == 0)
         separator
-        LiveToolButton(symbol: "xmark", help: "Done: click-through (Esc)", on: false, action: model.actions.close)
+        LiveToolButton(symbol: "xmark", help: "Done: click-through \u{2014} Esc or \(model.shortcutLabel)", on: false, action: model.actions.close)
       }
       if model.recording || !model.hotkeysFailed.isEmpty {
         HStack(spacing: 10) {
@@ -166,6 +340,10 @@ struct LiveToolbarView: View {
     }
     .padding(.horizontal, 10)
     .padding(.vertical, 6)
+    .coordinateSpace(name: "liveToolbar")
+    .onPreferenceChange(LiveTipKey.self) { tips in
+      MainActor.assumeIsolated { model.tips = tips }
+    }
     .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(white: 0.09, opacity: 0.95)))
     .overlay(
       RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
@@ -189,7 +367,7 @@ struct LiveToolbarView: View {
         .padding(3)
     }
     .buttonStyle(.plain)
-    .help("Colour \(key)")
+    .liveTip("Colour \u{2014} \(key)")
   }
 }
 
@@ -210,7 +388,7 @@ struct LiveToolButton: View {
         .opacity(enabled ? 1 : 0.35)
     }
     .buttonStyle(.plain)
-    .help(help)
+    .liveTip(help)
     .accessibilityLabel(help)
   }
 }

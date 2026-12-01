@@ -90,7 +90,10 @@ final class LiveOverlayController {
   private var geometry: [UInt32: LiveWindowGeometry] = [:]
 
   var settings = CoreSettings.fallback {
-    didSet { toolbar.shortcut = settings.liveDrawShortcut ?? "ctrl+alt+a" }
+    didSet {
+      toolbar.shortcut = settings.liveDrawShortcut ?? "ctrl+alt+a"
+      toolbar.mods = settings.showHotkeyMods ?? "ctrl+alt"
+    }
   }
 
   /// Every change of the state (nil when live annotation ends), for the
@@ -352,6 +355,9 @@ final class LiveOverlayController {
       let group = newGroup()
       for id in ids { annot(.remove(id), group: group) }
       localSelection = []
+    case .editSelection:
+      // Return: the one selected text or callout opens for typing.
+      if selection.count == 1, let id = selection.first { editText(id) }
     case .clear: clear()
     case .escape:
       switch LiveLogic.escapeAction(selection: selection) {
@@ -587,6 +593,8 @@ final class LiveOverlayController {
             .liveHitTest, LiveHitTestRequest(point: LivePoint(point), tolerance: 4))
         else { return }
         guard let self else { return }
+        if self.click?.start == point { self.click?.hit = .some(reply.ids.first) }
+        self.clickResolved()
         if let top = reply.ids.first {
           self.localSelection = [top]
           // Still pressed: drags from here move it (one undo step).
@@ -599,6 +607,7 @@ final class LiveOverlayController {
       }
       dragging = nil
       pendingDragStart = point
+      click = (start: point, hit: nil, end: nil)
       return
     }
     cancelPredictionTimer()
@@ -609,6 +618,26 @@ final class LiveOverlayController {
 
   /// Where the select tool's press was, while the button is down.
   private var pendingDragStart: CGPoint?
+  /// The select tool's last press, to tell a click from a drag: where it
+  /// began, what the hit test found (once it answers) and where it was let
+  /// go (once it is). A click on a text or callout opens it for typing.
+  private var click: (start: CGPoint, hit: UInt64??, end: CGPoint?)?
+
+  private func clickResolved() {
+    guard let c = click, let hit = c.hit, let end = c.end else { return }
+    click = nil
+    guard let id = hit, hypot(end.x - c.start.x, end.y - c.start.y) < 3 else { return }
+    editText(id)
+  }
+
+  /// Opens a text or callout for typing again (`edit_text`); anything else
+  /// is left alone.
+  private func editText(_ id: UInt64) {
+    guard let object = scene.objects.first(where: { $0.id == id }), LiveLogic.textRect(of: object) != nil else {
+      return
+    }
+    annot(.editText(id))
+  }
 
   /// Moves the selected object by the pointer's step; nothing until the
   /// hit test has answered.
@@ -641,6 +670,8 @@ final class LiveOverlayController {
       dragSelection(to: global(event))
       dragging = nil
       pendingDragStart = nil
+      click?.end = global(event)
+      clickResolved()
       return
     }
     guard var g = gesture, !g.ended else { return }

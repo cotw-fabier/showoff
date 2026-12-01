@@ -315,6 +315,9 @@ enum LiveCommand: Encodable, Equatable {
   /// core keeps the rest of the shape, one undo step, blank text removes
   /// the object, the typing ends).
   case setText(id: UInt64, text: String)
+  /// Opens an existing text or callout for typing again (a click on it with
+  /// select, or `Return` on the selection); ends with `setText`.
+  case editText(UInt64)
 
   private enum Key: String, CodingKey { case kind, id, dx, dy, text }
 
@@ -333,6 +336,9 @@ enum LiveCommand: Encodable, Equatable {
       try c.encode("set_text", forKey: .kind)
       try c.encode(id, forKey: .id)
       try c.encode(text, forKey: .text)
+    case .editText(let id):
+      try c.encode("edit_text", forKey: .kind)
+      try c.encode(id, forKey: .id)
     }
   }
 }
@@ -387,6 +393,7 @@ enum LiveKeyAction: Equatable {
   case undo
   case redo
   case deleteSelection
+  case editSelection
   case clear
   case escape
 }
@@ -425,6 +432,7 @@ enum LiveLogic {
     ("backspace", "Backspace", .deleteSelection),
     ("delete", "Delete", .deleteSelection),
     ("c", "KeyC", .clear),
+    ("return", "Enter", .editSelection),
     ("escape", "Escape", .escape),
   ]
 
