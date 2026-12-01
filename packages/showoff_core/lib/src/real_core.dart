@@ -26,6 +26,8 @@ abstract final class _Op {
   static const libraryGet = 51;
   static const libraryDelete = 52;
   static const libraryReveal = 53;
+  static const libraryOpen = 54;
+  static const libraryAckRecovered = 55;
   static const exportRun = 60;
   static const editOpen = 70;
   static const editApply = 71;
@@ -38,6 +40,17 @@ abstract final class _Op {
   static const editRevert = 78;
   // 79 is free.
   static const uiRequest = 80;
+  static const recordPrepare = 90;
+  static const recordStart = 91;
+  static const recordPause = 92;
+  static const recordResume = 93;
+  static const recordStop = 94;
+  static const recordDiscard = 95;
+  static const recordRestart = 96;
+  static const recordMarker = 97;
+  static const recordStatus = 98;
+  static const recordSetMic = 99;
+  static const audioDevices = 100;
 }
 
 /// The core that lives in Rust.
@@ -238,6 +251,13 @@ final class RealCore implements CoreApi {
   Future<void> libraryReveal(String id) => _call(_Op.libraryReveal, {'id': id});
 
   @override
+  Future<void> libraryOpen(String id) => _call(_Op.libraryOpen, {'id': id});
+
+  @override
+  Future<CaptureItem> libraryAckRecovered(String id) async =>
+      CaptureItem.fromJson(await _callMap(_Op.libraryAckRecovered, {'id': id}));
+
+  @override
   Future<ExportResult> export(ExportRequest request) async {
     // `{}` and an absent `ok` both mean "no path".
     final reply = await _call(_Op.exportRun, request.toJson());
@@ -300,6 +320,72 @@ final class RealCore implements CoreApi {
   @override
   Future<EditState> editRevert(int session) =>
       _edit(_Op.editRevert, {'session': session});
+
+  Future<RecordingState> _record(int op, [Object? payload]) async =>
+      RecordingState.fromJson(await _callMap(op, payload));
+
+  @override
+  Future<void> recordPrepare({CaptureTarget? target}) =>
+      _call(_Op.recordPrepare, {'target': ?target?.toJson()});
+
+  @override
+  Future<RecordingState> recordStart(
+    CaptureTarget target, {
+    bool? mic,
+    bool? systemAudio,
+    int? countdownS,
+  }) => _record(_Op.recordStart, {
+    'target': target.toJson(),
+    'mic': ?mic,
+    'system_audio': ?systemAudio,
+    'countdown_s': ?countdownS,
+  });
+
+  @override
+  Future<RecordingState> recordPause() => _record(_Op.recordPause);
+
+  @override
+  Future<RecordingState> recordResume() => _record(_Op.recordResume);
+
+  @override
+  Future<CaptureItem> recordStop() async =>
+      CaptureItem.fromJson(await _callMap(_Op.recordStop));
+
+  @override
+  Future<void> recordDiscard() => _call(_Op.recordDiscard);
+
+  @override
+  Future<RecordingState> recordRestart() => _record(_Op.recordRestart);
+
+  @override
+  Future<int> recordMarker({String? label}) async =>
+      (await _callMap(_Op.recordMarker, {'label': ?label}))['at_ms']! as int;
+
+  @override
+  Future<RecordingState?> recordStatus() async {
+    final state = (await _callMap(_Op.recordStatus))['state'];
+    return state == null
+        ? null
+        : RecordingState.fromJson((state as Map).cast<String, Object?>());
+  }
+
+  @override
+  Future<RecordingState> recordSetMic({
+    bool? enabled,
+    Change<String?>? device,
+  }) => _record(_Op.recordSetMic, {
+    'enabled': ?enabled,
+    if (device != null) 'device': device.value,
+  });
+
+  @override
+  Future<List<AudioDevice>> audioDevices() async {
+    final reply = await _callMap(_Op.audioDevices);
+    return [
+      for (final d in reply['inputs']! as List)
+        AudioDevice.fromJson((d as Map).cast<String, Object?>()),
+    ];
+  }
 
   @override
   Future<void> uiRequest(String action, {Map<String, Object?>? args}) =>

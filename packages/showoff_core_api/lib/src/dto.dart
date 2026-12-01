@@ -1,7 +1,9 @@
 import 'annot.dart';
 
+part 'record.dart';
+
 /// The ABI version this package speaks. Matches `showoff_types::ABI_VERSION`.
-const int showoffAbiVersion = 3;
+const int showoffAbiVersion = 4;
 
 /// Why a core call failed. Mirrors `showoff_types::ErrorCode`.
 enum CoreErrorCode {
@@ -34,6 +36,27 @@ enum CoreErrorCode {
 
   /// The editing engine failed. The message says where.
   engine('engine'),
+
+  /// A recording is already running.
+  busy('busy'),
+
+  /// Not enough free disk space to start (or go on) recording.
+  diskFull('disk_full'),
+
+  /// A `record.*` op that needs a recording, with none running.
+  notRecording('not_recording'),
+
+  /// A recording ended on its own because the recorded window closed.
+  windowClosed('window_closed'),
+
+  /// A recording ended on its own because the recorded display went away.
+  displayRemoved('display_removed'),
+
+  /// A recording ended on its own because free disk space ran low.
+  diskLow('disk_low'),
+
+  /// A recording ended on its own because the stream or writer failed.
+  streamFailed('stream_failed'),
 
   /// A bug in the core.
   internal('internal');
@@ -312,6 +335,19 @@ sealed class CaptureTarget {
   /// The region captured last time.
   const factory CaptureTarget.lastRegion() = LastRegionTarget;
 
+  /// Decodes the wire form.
+  factory CaptureTarget.fromJson(Map<String, Object?> json) =>
+      switch (json['kind']) {
+        'display' => DisplayTarget(json['display']! as int),
+        'region' => RegionTarget(
+          json['display']! as int,
+          CoreRect.fromJson(_map(json['rect'])),
+        ),
+        'window' => WindowTarget(json['window']! as int),
+        'last_region' => const LastRegionTarget(),
+        final kind => throw FormatException('unknown target kind $kind'),
+      };
+
   /// The wire form.
   Map<String, Object?> toJson();
 }
@@ -326,6 +362,13 @@ final class DisplayTarget extends CaptureTarget {
 
   @override
   Map<String, Object?> toJson() => {'kind': 'display', 'display': display};
+
+  @override
+  bool operator ==(Object other) =>
+      other is DisplayTarget && other.display == display;
+
+  @override
+  int get hashCode => Object.hash('display', display);
 }
 
 /// A rectangle of a display.
@@ -345,6 +388,13 @@ final class RegionTarget extends CaptureTarget {
     'display': display,
     'rect': rect.toJson(),
   };
+
+  @override
+  bool operator ==(Object other) =>
+      other is RegionTarget && other.display == display && other.rect == rect;
+
+  @override
+  int get hashCode => Object.hash('region', display, rect);
 }
 
 /// One window.
@@ -357,6 +407,13 @@ final class WindowTarget extends CaptureTarget {
 
   @override
   Map<String, Object?> toJson() => {'kind': 'window', 'window': window};
+
+  @override
+  bool operator ==(Object other) =>
+      other is WindowTarget && other.window == window;
+
+  @override
+  int get hashCode => Object.hash('window', window);
 }
 
 /// The region captured last time.
@@ -366,6 +423,12 @@ final class LastRegionTarget extends CaptureTarget {
 
   @override
   Map<String, Object?> toJson() => {'kind': 'last_region'};
+
+  @override
+  bool operator ==(Object other) => other is LastRegionTarget;
+
+  @override
+  int get hashCode => 'last_region'.hashCode;
 }
 
 /// What a library item is.
@@ -437,6 +500,10 @@ class CaptureItem {
     required this.thumbPath,
     required this.edited,
     required this.bytes,
+    this.durationMs,
+    this.recovered = false,
+    this.tracks,
+    this.markers,
   }) : sourcePath = sourcePath ?? mediaPath;
 
   /// Decodes the wire form.
@@ -457,6 +524,14 @@ class CaptureItem {
     thumbPath: json['thumb_path']! as String,
     edited: json['edited']! as bool,
     bytes: json['bytes']! as int,
+    durationMs: json['duration_ms'] as int?,
+    recovered: json['recovered'] as bool? ?? false,
+    tracks: json['tracks'] == null
+        ? null
+        : RecordTracks.fromJson(_map(json['tracks'])),
+    markers: json['markers'] == null
+        ? null
+        : [for (final m in json['markers']! as List) m as int],
   );
 
   /// The item's id.
@@ -504,6 +579,48 @@ class CaptureItem {
   /// Size on disk.
   final int bytes;
 
+  /// A video's length in milliseconds.
+  final int? durationMs;
+
+  /// Whether this is a recording finished after a crash that nobody has
+  /// opened or dismissed yet (`library.ack_recovered` clears it).
+  final bool recovered;
+
+  /// A video's tracks.
+  final RecordTracks? tracks;
+
+  /// A video's markers, video time in ms.
+  final List<int>? markers;
+
+  /// A copy with the given fields replaced.
+  CaptureItem copyWith({
+    String? title,
+    String? mediaPath,
+    String? thumbPath,
+    bool? edited,
+    int? bytes,
+    bool? recovered,
+  }) => CaptureItem(
+    id: id,
+    kind: kind,
+    created: created,
+    widthPx: widthPx,
+    heightPx: heightPx,
+    scale: scale,
+    title: title ?? this.title,
+    source: source,
+    bundlePath: bundlePath,
+    mediaPath: mediaPath ?? this.mediaPath,
+    sourcePath: sourcePath,
+    thumbPath: thumbPath ?? this.thumbPath,
+    edited: edited ?? this.edited,
+    bytes: bytes ?? this.bytes,
+    durationMs: durationMs,
+    recovered: recovered ?? this.recovered,
+    tracks: tracks,
+    markers: markers,
+  );
+
   /// The wire form.
   Map<String, Object?> toJson() => {
     'id': id,
@@ -520,6 +637,10 @@ class CaptureItem {
     'thumb_path': thumbPath,
     'edited': edited,
     'bytes': bytes,
+    'duration_ms': ?durationMs,
+    'recovered': recovered,
+    'tracks': ?tracks?.toJson(),
+    'markers': ?markers,
   };
 }
 
@@ -571,6 +692,17 @@ class Settings {
     required this.libraryDir,
     required this.retentionDays,
     this.lastRegion,
+    this.recordCodec = RecordCodec.hevc,
+    this.recordFps = 60,
+    this.recordMic = false,
+    this.recordMicDevice,
+    this.recordSystemAudio = true,
+    this.recordCountdownS = 0,
+    this.recordClicks = true,
+    this.recordKeys = false,
+    this.shortcutRecordStop,
+    this.shortcutRecordPause,
+    this.shortcutRecordMarker,
   });
 
   /// Decodes the wire form.
@@ -587,6 +719,20 @@ class Settings {
     lastRegion: json['last_region'] == null
         ? null
         : LastRegion.fromJson(_map(json['last_region'])),
+    // Absent keys (an older core) read as the contract's defaults.
+    recordCodec: RecordCodec.fromWire(
+      json['record_codec'] as String? ?? 'hevc',
+    ),
+    recordFps: json['record_fps'] as int? ?? 60,
+    recordMic: json['record_mic'] as bool? ?? false,
+    recordMicDevice: json['record_mic_device'] as String?,
+    recordSystemAudio: json['record_system_audio'] as bool? ?? true,
+    recordCountdownS: json['record_countdown_s'] as int? ?? 0,
+    recordClicks: json['record_clicks'] as bool? ?? true,
+    recordKeys: json['record_keys'] as bool? ?? false,
+    shortcutRecordStop: json['shortcut_record_stop'] as String?,
+    shortcutRecordPause: json['shortcut_record_pause'] as String?,
+    shortcutRecordMarker: json['shortcut_record_marker'] as String?,
   );
 
   /// The global capture shortcut, for example `cmd+shift+2`.
@@ -618,6 +764,40 @@ class Settings {
 
   /// The last region captured, if any.
   final LastRegion? lastRegion;
+
+  /// The video codec of recordings.
+  final RecordCodec recordCodec;
+
+  /// Recording frame rate: 30 or 60.
+  final int recordFps;
+
+  /// Record the microphone.
+  final bool recordMic;
+
+  /// The microphone's [AudioDevice.id]; null follows the system default.
+  final String? recordMicDevice;
+
+  /// Record system audio.
+  final bool recordSystemAudio;
+
+  /// Countdown before a recording starts: 0 (none), 3 or 5 seconds.
+  final int recordCountdownS;
+
+  /// Write clicks and scrolls to the input track (needs Input Monitoring).
+  final bool recordClicks;
+
+  /// Write key presses to the input track. Off by default; when off no key
+  /// is recorded at all.
+  final bool recordKeys;
+
+  /// A global shortcut that stops a recording; null is unbound.
+  final String? shortcutRecordStop;
+
+  /// A global shortcut that pauses and resumes a recording; null is unbound.
+  final String? shortcutRecordPause;
+
+  /// A global shortcut that drops a marker; null is unbound.
+  final String? shortcutRecordMarker;
 }
 
 /// A partial [Settings]: the fields given replace, the rest stay.
@@ -634,6 +814,17 @@ class SettingsPatch {
     this.libraryDir,
     this.retentionDays,
     this.keepForever = false,
+    this.recordCodec,
+    this.recordFps,
+    this.recordMic,
+    this.recordMicDevice,
+    this.recordSystemAudio,
+    this.recordCountdownS,
+    this.recordClicks,
+    this.recordKeys,
+    this.shortcutRecordStop,
+    this.shortcutRecordPause,
+    this.shortcutRecordMarker,
   });
 
   /// See [Settings.primaryShortcut].
@@ -667,6 +858,40 @@ class SettingsPatch {
   /// Sets retention to "keep forever" (`retention_days: null` on the wire).
   final bool keepForever;
 
+  /// See [Settings.recordCodec].
+  final RecordCodec? recordCodec;
+
+  /// See [Settings.recordFps].
+  final int? recordFps;
+
+  /// See [Settings.recordMic].
+  final bool? recordMic;
+
+  /// See [Settings.recordMicDevice]. `Change(null)` follows the system
+  /// default.
+  final Change<String?>? recordMicDevice;
+
+  /// See [Settings.recordSystemAudio].
+  final bool? recordSystemAudio;
+
+  /// See [Settings.recordCountdownS].
+  final int? recordCountdownS;
+
+  /// See [Settings.recordClicks].
+  final bool? recordClicks;
+
+  /// See [Settings.recordKeys].
+  final bool? recordKeys;
+
+  /// See [Settings.shortcutRecordStop]. `Change(null)` unbinds it.
+  final Change<String?>? shortcutRecordStop;
+
+  /// See [Settings.shortcutRecordPause]. `Change(null)` unbinds it.
+  final Change<String?>? shortcutRecordPause;
+
+  /// See [Settings.shortcutRecordMarker]. `Change(null)` unbinds it.
+  final Change<String?>? shortcutRecordMarker;
+
   /// The wire form: only the keys that change.
   Map<String, Object?> toJson() => {
     'primary_shortcut': ?primaryShortcut,
@@ -681,6 +906,17 @@ class SettingsPatch {
       'retention_days': null
     else
       'retention_days': ?retentionDays,
+    'record_codec': ?recordCodec?.name,
+    'record_fps': ?recordFps,
+    'record_mic': ?recordMic,
+    if (recordMicDevice case final c?) 'record_mic_device': c.value,
+    'record_system_audio': ?recordSystemAudio,
+    'record_countdown_s': ?recordCountdownS,
+    'record_clicks': ?recordClicks,
+    'record_keys': ?recordKeys,
+    if (shortcutRecordStop case final c?) 'shortcut_record_stop': c.value,
+    if (shortcutRecordPause case final c?) 'shortcut_record_pause': c.value,
+    if (shortcutRecordMarker case final c?) 'shortcut_record_marker': c.value,
   };
 }
 
@@ -703,7 +939,13 @@ enum Permission {
 /// A permission that can be requested.
 enum PermissionKind {
   /// Screen Recording.
-  screenRecording('screen_recording');
+  screenRecording('screen_recording'),
+
+  /// The microphone.
+  microphone('microphone'),
+
+  /// Input Monitoring, for clicks, scrolls and keys in the input track.
+  inputMonitoring('input_monitoring');
 
   const PermissionKind(this.wire);
 
@@ -714,18 +956,38 @@ enum PermissionKind {
 /// Reply to `permission.status` and `permission.request`.
 class PermissionStatus {
   /// Creates the reply.
-  const PermissionStatus({required this.screenRecording});
+  const PermissionStatus({
+    required this.screenRecording,
+    this.microphone = Permission.unknown,
+    this.inputMonitoring = Permission.unknown,
+  });
 
   /// Decodes the wire form.
-  factory PermissionStatus.fromJson(Map<String, Object?> json) =>
-      PermissionStatus(
-        screenRecording: Permission.fromWire(
-          json['screen_recording']! as String,
-        ),
-      );
+  factory PermissionStatus.fromJson(
+    Map<String, Object?> json,
+  ) => PermissionStatus(
+    screenRecording: Permission.fromWire(json['screen_recording']! as String),
+    microphone: Permission.fromWire(json['microphone'] as String? ?? 'unknown'),
+    inputMonitoring: Permission.fromWire(
+      json['input_monitoring'] as String? ?? 'unknown',
+    ),
+  );
 
   /// Screen Recording.
   final Permission screenRecording;
+
+  /// The microphone.
+  final Permission microphone;
+
+  /// Input Monitoring.
+  final Permission inputMonitoring;
+
+  /// The state of [kind].
+  Permission of(PermissionKind kind) => switch (kind) {
+    PermissionKind.screenRecording => screenRecording,
+    PermissionKind.microphone => microphone,
+    PermissionKind.inputMonitoring => inputMonitoring,
+  };
 }
 
 /// A `library.list` request.
@@ -871,7 +1133,10 @@ enum LibraryChangeReason {
   updated,
 
   /// The index was rebuilt; reload everything.
-  rebuilt;
+  rebuilt,
+
+  /// A recording cut off by a crash was finished at launch.
+  recovered;
 
   /// The value for a wire name; [rebuilt] (reload everything) for one this
   /// version does not know.
@@ -921,6 +1186,27 @@ sealed class CoreEvent {
           session: value['session']! as int,
           id: value['id']! as String,
         ),
+        'record.state' => RecordStateChanged(
+          value['state'] == null
+              ? null
+              : RecordingState.fromJson(_map(value['state'])),
+        ),
+        'record.levels' => RecordLevels(
+          micDbfs: (value['mic_dbfs'] as num?)?.toDouble(),
+          systemDbfs: (value['system_dbfs'] as num?)?.toDouble(),
+        ),
+        'record.finished' => RecordFinished(
+          item: CaptureItem.fromJson(_map(value['item'])),
+          copied: value['copied']! as bool,
+          savedPath: value['saved_path'] as String?,
+          reason: RecordEndReason.fromWire(value['reason']! as String),
+        ),
+        'record.failed' => RecordFailed(
+          code: CoreErrorCode.fromWire(value['code']! as String),
+          message: value['message']! as String,
+          id: value['id'] as String?,
+        ),
+        'audio.devices' => AudioDevicesChanged(_devices(value)),
         _ => null,
       };
 }

@@ -5,7 +5,8 @@ import 'dto.dart';
 ///
 /// Every method is asynchronous and none blocks the UI thread. Failures are
 /// [CoreException]s. The op each method maps to is named in its comment; the
-/// table is in `docs/notes/WAVE_20261130153507.md`.
+/// tables are in `docs/notes/WAVE_20261130153507.md` and, for recording,
+/// `docs/notes/WAVE_20261130195709.md`.
 ///
 /// `capture.snapshot` (41) is not here on purpose: its reply is an IOSurface
 /// token only Swift can redeem.
@@ -57,8 +58,70 @@ abstract interface class CoreApi {
   /// `library.reveal`: shows the item in Finder.
   Future<void> libraryReveal(String id);
 
-  /// `export.run`: sends an item to the clipboard or a file.
+  /// `library.open` (54): opens the item's media in the default app (a
+  /// recording in the default player). `not_found` for an unknown id.
+  Future<void> libraryOpen(String id);
+
+  /// `library.ack_recovered` (55): clears [CaptureItem.recovered] and returns
+  /// the item. Every front-end then receives [LibraryChanged] `updated`.
+  /// `not_found` for an unknown id.
+  Future<CaptureItem> libraryAckRecovered(String id);
+
+  /// `export.run`: sends an item to the clipboard or a file. For a video,
+  /// `clipboard` puts the file (not its bytes) on the pasteboard and `file`
+  /// copies the MP4; [ExportRequest.format] and quality do not apply.
   Future<ExportResult> export(ExportRequest request);
+
+  /// `record.prepare` (90): warms the shareable content and the writer so a
+  /// following [recordStart] is quick. Idempotent; dropped after 30 s unused.
+  Future<void> recordPrepare({CaptureTarget? target});
+
+  /// `record.start` (91): starts recording [target]. [mic], [systemAudio]
+  /// and [countdownS] override the settings when given. Every front-end
+  /// then receives [RecordStateChanged]; if it cannot start, [RecordFailed].
+  /// `busy` while one is running, `disk_full` under 2 GB free,
+  /// `permission_denied` without Screen Recording.
+  Future<RecordingState> recordStart(
+    CaptureTarget target, {
+    bool? mic,
+    bool? systemAudio,
+    int? countdownS,
+  });
+
+  /// `record.pause` (92). `not_recording` with none running.
+  Future<RecordingState> recordPause();
+
+  /// `record.resume` (93). `not_recording` with none running.
+  Future<RecordingState> recordResume();
+
+  /// `record.stop` (94): finishes the file and indexes it. Every front-end
+  /// then receives [LibraryChanged] `added`, [RecordFinished] and
+  /// [RecordStateChanged] with no state. `not_recording` with none running.
+  Future<CaptureItem> recordStop();
+
+  /// `record.discard` (95): ends the recording and removes its bundle (not
+  /// to the Trash). `not_recording` with none running.
+  Future<void> recordDiscard();
+
+  /// `record.restart` (96): discards and starts again on the same target
+  /// and options. `not_recording` with none running.
+  Future<RecordingState> recordRestart();
+
+  /// `record.marker` (97): drops a marker now and returns its video time in
+  /// ms. `not_recording` with none running.
+  Future<int> recordMarker({String? label});
+
+  /// `record.status` (98): the recording, or null when none is running.
+  Future<RecordingState?> recordStatus();
+
+  /// `record.set_mic` (99): turns the mic on or off and picks its device
+  /// (`Change(null)` follows the system default), while recording.
+  /// `not_recording` with none running.
+  Future<RecordingState> recordSetMic({bool? enabled, Change<String?>? device});
+
+  /// `audio.devices` (100): the audio inputs. Changes arrive as
+  /// [AudioDevicesChanged].
+  Future<List<AudioDevice>> audioDevices();
 
   /// `edit.open` (70): opens the capture [id] for editing, or returns the
   /// session already open on it. The reply is full. `not_found` for an

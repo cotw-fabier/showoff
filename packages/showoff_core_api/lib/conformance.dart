@@ -18,10 +18,18 @@ import 'showoff_core_api.dart';
 /// The capture tests need a screen and the Screen Recording permission. Where
 /// the core reports it cannot capture they are skipped, unless
 /// [captureMustWork] is set (the fake sets it).
+///
+/// [skipRecording], when given, skips the tests that need a working
+/// recorder (`record.prepare`, `record.start` and everything after it,
+/// `audio.devices`), with that reason. The idle `record.*` answers,
+/// `library.open` and `library.ack_recovered` are always tested. The recording tests record the main
+/// display for about a second, with the mic, system audio, clicks and keys
+/// off, into the core's data root, and delete what they made.
 void coreApiConformance(
   String name,
   Future<CoreApi> Function() create, {
   bool captureMustWork = false,
+  String? skipRecording,
 }) {
   group('CoreApi conformance: $name', () {
     late CoreApi core;
@@ -206,6 +214,110 @@ void coreApiConformance(
     test('permission status is reported', () async {
       final status = await core.permissionStatus();
       expect(Permission.values, contains(status.screenRecording));
+      expect(Permission.values, contains(status.microphone));
+      expect(Permission.values, contains(status.inputMonitoring));
+      for (final kind in PermissionKind.values) {
+        expect(Permission.values, contains(status.of(kind)));
+      }
+    });
+
+    group('recording settings', () {
+      test('get returns the recording keys in range', () async {
+        final s = await core.getSettings();
+        expect(s.recordFps, anyOf(30, 60));
+        expect(s.recordCountdownS, anyOf(0, 3, 5));
+        expect(RecordCodec.values, contains(s.recordCodec));
+        for (final shortcut in [
+          s.shortcutRecordStop,
+          s.shortcutRecordPause,
+          s.shortcutRecordMarker,
+        ]) {
+          expect(shortcut, anyOf(isNull, isNotEmpty));
+        }
+      });
+
+      test('every recording key round-trips, nullable ones to null', () async {
+        final before = await core.getSettings();
+        addTearDown(
+          () => core.setSettings(
+            SettingsPatch(
+              recordCodec: before.recordCodec,
+              recordFps: before.recordFps,
+              recordMic: before.recordMic,
+              recordMicDevice: Change(before.recordMicDevice),
+              recordSystemAudio: before.recordSystemAudio,
+              recordCountdownS: before.recordCountdownS,
+              recordClicks: before.recordClicks,
+              recordKeys: before.recordKeys,
+              shortcutRecordStop: Change(before.shortcutRecordStop),
+              shortcutRecordPause: Change(before.shortcutRecordPause),
+              shortcutRecordMarker: Change(before.shortcutRecordMarker),
+            ),
+          ),
+        );
+        final set = await core.setSettings(
+          SettingsPatch(
+            recordCodec: before.recordCodec == RecordCodec.hevc
+                ? RecordCodec.h264
+                : RecordCodec.hevc,
+            recordFps: before.recordFps == 60 ? 30 : 60,
+            recordMic: !before.recordMic,
+            recordMicDevice: const Change('conformance-device'),
+            recordSystemAudio: !before.recordSystemAudio,
+            recordCountdownS: before.recordCountdownS == 5 ? 3 : 5,
+            recordClicks: !before.recordClicks,
+            recordKeys: !before.recordKeys,
+            shortcutRecordStop: const Change('cmd+shift+9'),
+            shortcutRecordPause: const Change('ctrl+alt+p'),
+            shortcutRecordMarker: const Change('ctrl+alt+m'),
+          ),
+        );
+        expect(set.recordCodec, isNot(before.recordCodec));
+        expect(set.recordFps, isNot(before.recordFps));
+        expect(set.recordMic, !before.recordMic);
+        expect(set.recordMicDevice, 'conformance-device');
+        expect(set.recordSystemAudio, !before.recordSystemAudio);
+        expect(set.recordCountdownS, isNot(before.recordCountdownS));
+        expect(set.recordClicks, !before.recordClicks);
+        expect(set.recordKeys, !before.recordKeys);
+        expect(set.shortcutRecordStop, 'cmd+shift+9');
+        expect(set.shortcutRecordPause, 'ctrl+alt+p');
+        expect(set.shortcutRecordMarker, 'ctrl+alt+m');
+        expect(set.primaryShortcut, before.primaryShortcut);
+
+        final cleared = await core.setSettings(
+          const SettingsPatch(
+            recordMicDevice: Change(null),
+            shortcutRecordStop: Change(null),
+            shortcutRecordPause: Change(null),
+            shortcutRecordMarker: Change(null),
+          ),
+        );
+        expect(cleared.recordMicDevice, isNull);
+        expect(cleared.shortcutRecordStop, isNull);
+        expect(cleared.shortcutRecordPause, isNull);
+        expect(cleared.shortcutRecordMarker, isNull);
+        expect(cleared.recordFps, set.recordFps, reason: 'others unchanged');
+        final after = await core.getSettings();
+        expect(after.shortcutRecordStop, isNull);
+        expect(after.recordKeys, set.recordKeys);
+      });
+
+      test('an unknown fps or countdown is invalid_argument', () async {
+        final before = await core.getSettings();
+        for (final patch in const [
+          SettingsPatch(recordFps: 24),
+          SettingsPatch(recordCountdownS: 4),
+        ]) {
+          await expectLater(
+            core.setSettings(patch),
+            fails(CoreErrorCode.invalidArgument),
+          );
+        }
+        final after = await core.getSettings();
+        expect(after.recordFps, before.recordFps);
+        expect(after.recordCountdownS, before.recordCountdownS);
+      });
     });
 
     group('library', () {
@@ -724,6 +836,200 @@ void coreApiConformance(
         expect(result.path, path);
         final bytes = File(path).readAsBytesSync();
         expect(bytes.sublist(0, 4), [0x89, 0x50, 0x4e, 0x47]);
+      });
+    });
+
+    group('recording, idle', () {
+      test('open and ack_recovered of an unknown id are not_found', () async {
+        await expectLater(
+          core.libraryOpen('no-such-item'),
+          fails(CoreErrorCode.notFound),
+        );
+        await expectLater(
+          core.libraryAckRecovered('no-such-item'),
+          fails(CoreErrorCode.notFound),
+        );
+      });
+
+      test('with none running, status is null and the controls are '
+          'not_recording', () async {
+        expect(await core.recordStatus(), isNull);
+        for (final op in <Future<Object?> Function()>[
+          core.recordPause,
+          core.recordResume,
+          core.recordStop,
+          core.recordDiscard,
+          core.recordRestart,
+          core.recordMarker,
+          () => core.recordSetMic(enabled: false),
+        ]) {
+          await expectLater(op(), fails(CoreErrorCode.notRecording));
+        }
+      });
+    });
+
+    group('recording', skip: skipRecording, () {
+      /// Recording settings that never raise a privacy prompt: no mic, no
+      /// clicks, no keys. Restored when the test ends.
+      Future<void> quietSettings() async {
+        final before = await core.getSettings();
+        addTearDown(
+          () => core.setSettings(
+            SettingsPatch(
+              recordMic: before.recordMic,
+              recordClicks: before.recordClicks,
+              recordKeys: before.recordKeys,
+              recordCountdownS: before.recordCountdownS,
+            ),
+          ),
+        );
+        await core.setSettings(
+          const SettingsPatch(
+            recordMic: false,
+            recordClicks: false,
+            recordKeys: false,
+            recordCountdownS: 0,
+          ),
+        );
+      }
+
+      /// Starts a quiet recording of the main display, or null (and the test
+      /// skipped) where this process cannot capture. Whatever is still
+      /// running when the test ends is discarded.
+      Future<RecordingState?> start() async {
+        final status = await core.permissionStatus();
+        if (status.screenRecording != Permission.granted && !captureMustWork) {
+          markTestSkipped('Screen Recording is ${status.screenRecording.name}');
+          return null;
+        }
+        await quietSettings();
+        final content = await core.captureContent();
+        final display = content.displays.firstWhere((d) => d.main);
+        addTearDown(() => core.recordDiscard().catchError((_) {}));
+        return core.recordStart(
+          CaptureTarget.display(display.id),
+          mic: false,
+          systemAudio: false,
+          countdownS: 0,
+        );
+      }
+
+      test('audio devices are listed, at most one the default', () async {
+        final inputs = await core.audioDevices();
+        expect(inputs.where((d) => d.isDefault).length, lessThanOrEqualTo(1));
+        for (final d in inputs) {
+          expect(d.id, isNotEmpty);
+          expect(d.name, isNotEmpty);
+        }
+      });
+
+      test('prepare is idempotent', () async {
+        await core.recordPrepare();
+        await core.recordPrepare();
+        expect(await core.recordStatus(), isNull);
+      });
+
+      test('a recording pauses, resumes, takes a marker and stops into a '
+          'video in the library', () async {
+        final started = await start();
+        if (started == null) return;
+        expect(started.phase, RecordingPhase.recording);
+        expect(started.mic.enabled, isFalse);
+        expect(started.systemAudio, isFalse);
+        expect(started.keys, isFalse);
+        expect(started.widthPx, greaterThan(0));
+        expect((await core.recordStatus())!.id, started.id);
+        await log.next<RecordStateChanged>((e) => e.state?.id == started.id);
+
+        await expectLater(
+          core.recordStart(started.target, countdownS: 0),
+          fails(CoreErrorCode.busy),
+        );
+
+        await Future<void>.delayed(const Duration(milliseconds: 600));
+        final paused = await core.recordPause();
+        expect(paused.phase, RecordingPhase.paused);
+        final resumed = await core.recordResume();
+        expect(resumed.phase, RecordingPhase.recording);
+        final at = await core.recordMarker(label: 'conformance');
+        expect(at, greaterThanOrEqualTo(0));
+        expect((await core.recordStatus())!.markers, contains(at));
+        await Future<void>.delayed(const Duration(milliseconds: 600));
+
+        final item = await core.recordStop();
+        addTearDown(() => core.libraryDelete(item.id).catchError((_) {}));
+        expect(item.id, started.id);
+        expect(item.kind, CaptureKind.video);
+        expect(item.recovered, isFalse);
+        expect(item.durationMs, isNotNull);
+        expect(item.markers, contains(at));
+        expect(item.tracks!.mic, isFalse);
+        expect(item.tracks!.systemAudio, isFalse);
+        expect(item.mediaPath, endsWith('recording.mp4'));
+        expect(File(item.mediaPath).existsSync(), isTrue);
+        expect(File(item.thumbPath).existsSync(), isTrue);
+        expect(await core.recordStatus(), isNull);
+
+        final finished = await log.next<RecordFinished>(
+          (e) => e.item.id == item.id,
+        );
+        expect(finished.reason, RecordEndReason.stopped);
+        final added = await log.next<LibraryChanged>(
+          (e) => e.reason == LibraryChangeReason.added && e.id == item.id,
+        );
+        final ended = await log.next<RecordStateChanged>(
+          (e) => e.state == null,
+        );
+        expect(log.indexOf(added), lessThan(log.indexOf(finished)));
+        expect(log.indexOf(finished), lessThan(log.indexOf(ended)));
+
+        expect((await core.libraryGet(item.id)).kind, CaptureKind.video);
+        final videos = await core.libraryList(
+          const LibraryQuery(kind: CaptureKind.video, limit: 50),
+        );
+        expect(videos.items.map((i) => i.id), contains(item.id));
+        await expectLater(
+          core.editOpen(item.id),
+          fails(CoreErrorCode.unsupported),
+        );
+        // Settled: not recovered, so acknowledging changes nothing.
+        expect((await core.libraryAckRecovered(item.id)).recovered, isFalse);
+      });
+
+      test('discard leaves nothing behind', () async {
+        final started = await start();
+        if (started == null) return;
+        await core.recordDiscard();
+        expect(await core.recordStatus(), isNull);
+        await log.next<RecordStateChanged>((e) => e.state == null);
+        await expectLater(
+          core.libraryGet(started.id),
+          fails(CoreErrorCode.notFound),
+        );
+      });
+
+      test('restart starts again on the same target', () async {
+        final started = await start();
+        if (started == null) return;
+        final again = await core.recordRestart();
+        expect(again.id, isNot(started.id));
+        expect(again.target, started.target);
+        expect(again.systemAudio, started.systemAudio);
+        expect((await core.recordStatus())!.id, again.id);
+        await core.recordDiscard();
+        await expectLater(
+          core.libraryGet(started.id),
+          fails(CoreErrorCode.notFound),
+        );
+      });
+
+      test('the mic can be turned off while recording', () async {
+        final started = await start();
+        if (started == null) return;
+        final state = await core.recordSetMic(enabled: false);
+        expect(state.mic.enabled, isFalse);
+        expect(state.id, started.id);
+        await core.recordDiscard();
       });
     });
   });
