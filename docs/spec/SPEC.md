@@ -1,8 +1,8 @@
 # ShowOff: product and architecture spec
 
-Status: DRAFT 0.4, 2026-11-30. Not yet approved. Revised after M0 and M1;
-items marked **[M0]** or **[M1]** were measured there, with evidence in
-`docs/notes/M0.md` and `docs/notes/M1.md`.
+Status: DRAFT 0.5, 2026-11-30. Not yet approved. Revised after M0, M1 and
+M2; items marked **[M0]**, **[M1]** or **[M2]** were measured there, with
+evidence in `docs/notes/M0.md`, `docs/notes/M1.md` and `docs/notes/M2.md`.
 
 ## 1. What ShowOff is
 
@@ -261,7 +261,13 @@ packages/showoff_core/        real core: hook/build.dart builds showoff-ffi
 - The overlay is live, not frozen: the still is taken when the selection is
   confirmed, and the core's content filter keeps the overlay out of it. The
   magnifier reads a snapshot taken when the overlay opens.
-- **Recording HUD:** floating panel, SwiftUI content.
+- **Recording HUD:** floating non-activating panel, SwiftUI content, movable
+  by its background. Nothing is held as a hotkey while a recording runs:
+  pressing the primary shortcut puts the HUD in a key mode that takes the
+  plain keyboard for 3 s or until one key (`S`/`Return` stop, `P` pause,
+  `M` marker, `R` restart, `⌫` twice discard, `A` mic, `Esc`). Direct
+  shortcuts for stop, pause and marker are registered only while recording
+  **[M2]**. A recorded region is outlined by a frame outside it.
 - **Post-capture thumbnail:** corner preview with drag-out, click to edit,
   keys for copy / save / discard.
 
@@ -292,7 +298,19 @@ user grants it.
 - Starting has a timeout and one retry: ScreenCaptureKit occasionally never
   answers `startCapture`. The writer is pre-created and shareable content
   cached to keep the start inside its budget.
-- Audio: mic and system audio as separate tracks.
+- Audio: mic and system audio as separate tracks, both from the one
+  `SCStream`. Switching the mic is `updateConfiguration` with a new device
+  id: it keeps the same track and leaves a 0.1 to 0.4 s hole, filled with
+  silence. The mic's buffers arrive in the device's own format whatever the
+  configuration asks, so they are normalised to 48 kHz mono before the
+  writer. The file always has a mic track (silent when the mic is off), so
+  the mic can be turned on mid-take **[M2]**.
+- An `AVAssetWriter` writes a fragment only when every input has data past
+  it, so a silent input or a still screen would stop fragments and leave
+  nothing to recover. A starved audio input is fed silence and the last
+  video frame is repeated after 500 ms without a new one **[M2]**.
+- Frame sizes are rounded down to even; a region gives up its last pixel
+  column or row rather than being scaled **[M2]**.
 - A recording writes into its library bundle from the first frame. On next
   launch, unfinished bundles are finalised and offered back to the user.
 - `RecordingSink` is a trait and a session can hold several sinks. v1 has one
@@ -417,6 +435,15 @@ blur or a frame-sized object takes 15 to 19 ms. The first editor open in a
 process takes about 1.2 s to the first picture (engine start); the 1 s budget
 is for a warm open.
 
+Measured in M2 **[M2]**, under load (load average 6 to 14), so as upper
+bounds: start to first frame written 44 ms median in the recorder, 141 ms
+median (281 worst) for `record.start` through the core; stop to file safe
+on disk 68 ms in the recorder, 185 ms median (275 worst) through the core
+including poster and thumbnail; 57.3 fps, 0 pipeline drops, 0.17 % late;
+recording a display with both audio tracks about 7 % of a core in the
+recorder and 5 to 9 % for the whole app; a `kill -9` loses 0.05 to 1 s and
+the next launch recovers the rest. Idle 40 MB.
+
 ## 7. Milestones
 
 Large objective waves are **M-waves**. Each is carried out as timestamp
@@ -494,6 +521,10 @@ files are kept as upstream requires.
    what we find.
 5. **Render before share** costs seconds per video. Accepted for v1; the
    second recording sink is the planned way out.
+6. **Cursor images** come from `NSCursor.currentSystemCursor`, which Apple
+   marks deprecated ("will always be nil in a future version"). If it goes,
+   the input track has positions but no images and the renderer draws a
+   standard arrow.
 
 ## 11. Roadmap after M7
 
@@ -528,3 +559,17 @@ Taken in M1:
 8. The core owns the annotation document; the editor sends commands and
    draws only chrome. Edits autosave into the bundle; the source image is
    never changed.
+
+Taken in M2 (`docs/notes/WAVE_20261130195709.md`, decisions 1 to 14):
+
+9. Recording defaults: HEVC, 60 fps, system audio on, mic off, clicks on
+   (Input Monitoring asked at the first recording, cursor only if refused),
+   keys off (and then never written), countdown off.
+10. A recording writes into its library bundle from the first frame; at
+    launch unfinished bundles are finished in the background and marked
+    recovered, never deleted.
+11. A recording stops and saves itself when its window closes, its display
+    goes away, the stream fails, or free disk falls under 1 GB; start is
+    refused under 2 GB.
+12. Until the video editor (M3), opening a recording opens it in the
+    default player.
