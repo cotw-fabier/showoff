@@ -338,6 +338,7 @@ impl Run {
             if at > in_us {
                 let annotation = ShowAnnotation {
                     scene: scene.clone(),
+                    source: None,
                     at_visit,
                     object,
                     in_us,
@@ -567,6 +568,8 @@ pub(crate) struct ShowHub {
     keys: Arc<RwLock<Option<KeySink>>>,
     pub(crate) current: Mutex<Option<Arc<Mutex<Run>>>>,
     next_show: AtomicU64,
+    /// Live annotation, which keeps its drawings while a show runs (M6).
+    live: Mutex<Option<Arc<crate::live::LiveHub>>>,
 }
 
 /// What [`ShowHub::new`] needs.
@@ -618,6 +621,7 @@ impl ShowHub {
             surface: parts.surface,
             hotkeys: parts.hotkeys,
             keys: parts.keys,
+            live: Mutex::new(None),
             current: Mutex::new(None),
             next_show: AtomicU64::new(1),
         })
@@ -925,6 +929,9 @@ impl ShowHub {
         }
         self.emit_state(state.clone());
         self.start_ticker(&run);
+        if let Some(live) = self.live.lock().as_ref() {
+            live.keep_begin();
+        }
         if self.hotkeys {
             self.register_keys(&run, &settings.show_hotkey_mods);
         }
@@ -1336,6 +1343,7 @@ impl ShowHub {
             }
             None => None,
         };
+        let kept = self.live_entries();
         let parts = {
             let mut r = run.lock();
             let header = r.header.clone();
@@ -1349,13 +1357,21 @@ impl ShowHub {
                 ),
                 None => (end_us, Vec::new()),
             };
+            let mut annotations = std::mem::take(&mut r.left);
+            annotations.extend(live_source_annotations(
+                &kept,
+                &r,
+                &files,
+                stop_host,
+                duration_us,
+            ));
             TakeParts {
                 header,
                 duration_us,
                 files,
                 voice,
                 switches: std::mem::take(&mut r.switches),
-                annotations: std::mem::take(&mut r.left),
+                annotations,
                 markers: std::mem::take(&mut r.markers),
             }
         };
@@ -1490,6 +1506,8 @@ impl ShowHub {
         recording: Option<Arc<dyn RecordingTake>>,
         mic: Option<Box<dyn MicTake>>,
     ) {
+        // Nothing is kept: the drawings stay on screen only.
+        drop(self.live_entries());
         let (bundle, dirs) = {
             let r = run.lock();
             (
@@ -1828,4 +1846,82 @@ impl crate::Core {
         self.shows
             .hit_test(request.show, request.point, request.tolerance)
     }
+}
+
+impl ShowHub {
+    /// Let live annotation keep its drawings while shows run.
+    pub(crate) fn set_live(&self, live: Arc<crate::live::LiveHub>) {
+        *self.live.lock() = Some(live);
+    }
+
+    /// The show ended: live annotation's log of it.
+    fn live_entries(&self) -> Vec<crate::live::LiveEntry> {
+        self.live
+            .lock()
+            .as_ref()
+            .map(|l| l.keep_end())
+            .unwrap_or_default()
+    }
+}
+
+/// The live scene on program at show time `t_us`, as its source index.
+fn live_source_at(r: &Run, t_us: i64) -> Option<usize> {
+    let scene = r
+        .switches
+        .iter()
+        .take_while(|s| s.at_us <= t_us)
+        .last()
+        .map(|s| s.scene.clone())?;
+    r.scenes.iter().find(|s| s.id == scene)?.source
+}
+
+/// Live drawings as annotations on the live source on program when each
+/// began (decision 9); those drawn over a slide or clip scene are dropped
+/// (the stage has its own tools).
+fn live_source_annotations(
+    kept: &[crate::live::LiveEntry],
+    r: &Run,
+    files: &[Option<(SourceFile, i64)>],
+    stop_host: u64,
+    duration_us: i64,
+) -> Vec<ShowAnnotation> {
+    if kept.is_empty() {
+        return Vec::new();
+    }
+    let mut by_source: HashMap<usize, Vec<crate::live::LiveEntry>> = HashMap::new();
+    for e in kept {
+        let t = r.now_us(e.start_host_ns);
+        if let Some(src) = live_source_at(r, t) {
+            by_source.entry(src).or_default().push(e.clone());
+        }
+    }
+    let mut out = Vec::new();
+    for (src, entries) in by_source {
+        let (Some(header), Some(Some((file, offset)))) =
+            (r.header.sources.get(src), files.get(src))
+        else {
+            continue;
+        };
+        let dir = r.bundle.join(&header.dir);
+        let Some(geometry) =
+            crate::live_keep::source_geometry(&dir, (file.width_px, file.height_px))
+        else {
+            log::info!("show: source {src} has no capture geometry; its live drawings are dropped");
+            continue;
+        };
+        let map = crate::live_keep::SourceMap {
+            origin_host_ns: r.origin_host_ns,
+            stop_host_ns: stop_host,
+            pauses: &r.pauses,
+            offset_us: *offset,
+            geometry,
+            duration_us,
+        };
+        out.extend(crate::live_keep::show_annotations(
+            &entries,
+            &map,
+            &header.angle,
+        ));
+    }
+    out
 }

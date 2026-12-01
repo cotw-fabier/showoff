@@ -9,6 +9,9 @@ mod codec;
 pub mod edit;
 mod export_queue;
 mod import;
+mod live;
+mod live_keep;
+pub mod live_screen;
 pub mod mic;
 mod narrate;
 pub mod paths;
@@ -173,6 +176,8 @@ pub struct Core {
     live: Arc<voice::Live>,
     /// The live show.
     shows: Arc<show_session::ShowHub>,
+    /// Live annotation over the screen.
+    overlay: Arc<live::LiveHub>,
 }
 
 impl std::fmt::Debug for Core {
@@ -227,11 +232,20 @@ impl Core {
         let bus = events.clone();
         let show_keys: Arc<parking_lot::RwLock<Option<show_session::KeySink>>> = Arc::default();
         let keys = show_keys.clone();
+        let live_keys: Arc<parking_lot::RwLock<Option<live::KeySink>>> = Arc::default();
+        let live_sink = live_keys.clone();
         showoff_hotkey::set_press_handler(Box::new(move |id| {
             // A show's own shortcuts go to the show, with the press's host
             // time (decision 9); no round trip through a front-end.
             if id.starts_with(show_session::HOTKEY_PREFIX)
                 && let Some(sink) = keys.read().as_ref()
+            {
+                let _ = sink.send((id.to_owned(), showoff_audio::host_time_ns()));
+                return;
+            }
+            // So do live annotation's (wave decision 4).
+            if id.starts_with(live::HOTKEY_PREFIX)
+                && let Some(sink) = live_sink.read().as_ref()
             {
                 let _ = sink.send((id.to_owned(), showoff_audio::host_time_ns()));
                 return;
@@ -287,7 +301,18 @@ impl Core {
             hotkeys: show_hotkeys,
             keys: show_keys,
         });
+        let overlay = live::LiveHub::new(live::LiveHubParts {
+            events: events.clone(),
+            settings: settings.clone(),
+            screen: services.live.clone(),
+            presenter: engine.presenter_slot(),
+            hotkeys: show_hotkeys,
+            keys: live_keys,
+        });
+        hub.set_live(overlay.clone());
+        shows.set_live(overlay.clone());
         Self {
+            overlay,
             shows,
             hub,
             engine,
@@ -407,6 +432,10 @@ impl Core {
                 accelerator(key, now)?;
             }
         }
+        let draw_moved = wanted.live_draw_shortcut != before.live_draw_shortcut;
+        if draw_moved {
+            accelerator("live_draw_shortcut", &wanted.live_draw_shortcut)?;
+        }
         let moved = wanted.library_dir != before.library_dir;
         if moved {
             self.services
@@ -426,6 +455,14 @@ impl Core {
                 return Err(err);
             }
         };
+        if draw_moved
+            && let Err(err) = self
+                .overlay
+                .register_draw(&settings.live_draw_shortcut)
+                .await
+        {
+            log::warn!("live: {}: {err}", settings.live_draw_shortcut);
+        }
         self.emit(Event::SettingsChanged {
             settings: settings.clone(),
         });
@@ -536,6 +573,8 @@ impl Core {
     /// directory exists, open it, apply retention and recover recordings a
     /// crash cut off (wave decision 9). Opening still writes nothing new.
     pub async fn start_background(&self) {
+        // The drawing shortcut is held from launch (wave decision 4).
+        self.overlay.listen().await;
         if Path::new(&self.settings.get().library_dir).is_dir() {
             self.library_ready().await;
         }

@@ -64,6 +64,7 @@ pub fn services(
         video: Arc::new(crate::real_video::RealVideo::default()),
         mic: Arc::new(crate::mic::RealMic),
         show: Arc::new(crate::real_show::RealShowRecorder),
+        live: Arc::new(crate::live_screen::RealScreen),
     }
 }
 

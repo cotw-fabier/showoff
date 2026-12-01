@@ -38,7 +38,7 @@ async fn ping_and_info_round_trip_through_the_dispatcher() {
     assert_eq!(reply.abi, ABI_VERSION);
     let info: CoreInfo =
         serde_json::from_value(call(&f.session, Op::CoreInfo, Value::Null).await.unwrap()).unwrap();
-    assert_eq!(info.abi, 7);
+    assert_eq!(info.abi, 8);
     assert_eq!(std::path::Path::new(&info.data_dir), f.dir.path());
 }
 
@@ -130,6 +130,11 @@ const PRESET_SAVE: Option<ErrorCode> = None;
 /// payload.
 #[tokio::test]
 async fn every_op_decodes_its_payload_and_reaches_the_core() {
+    // M6: before `live.start` the ops that act on the session find
+    // nothing; reading, pointer samples and the lens off are fine.
+    const LIVE_START: Option<ErrorCode> = None;
+    const LIVE_NONE: Option<ErrorCode> = Some(ErrorCode::NotFound);
+    const LIVE_IDLE: Option<ErrorCode> = None;
     let f = fixture();
     let unsupported = Some(ErrorCode::Unsupported);
     let not_found = Some(ErrorCode::NotFound);
@@ -433,6 +438,42 @@ async fn every_op_decodes_its_payload_and_reaches_the_core() {
             not_found,
             true,
         ),
+        // M6: live annotation runs with no other session; until it starts,
+        // the ops that act on it find nothing.
+        (Op::LiveMode, json!({"mode": "pointing"}), LIVE_NONE, true),
+        (Op::LiveTool, json!({"tool": "arrow"}), LIVE_NONE, false),
+        (
+            Op::LiveGesture,
+            json!({"phase": "begin", "point": {"x": 1, "y": 2}, "host_ns": 0}),
+            LIVE_NONE,
+            true,
+        ),
+        (
+            Op::LiveAnnot,
+            json!({"command": {"kind": "clear"}}),
+            LIVE_NONE,
+            true,
+        ),
+        (Op::LiveClear, Value::Null, LIVE_NONE, false),
+        (Op::LiveUndo, Value::Null, LIVE_NONE, false),
+        (Op::LiveRedo, Value::Null, LIVE_NONE, false),
+        (
+            Op::LiveHitTest,
+            json!({"point": {"x": 1, "y": 2}, "tolerance": 4}),
+            LIVE_IDLE,
+            true,
+        ),
+        (
+            Op::LivePointer,
+            json!({"point": {"x": 1, "y": 2}, "host_ns": 0}),
+            LIVE_IDLE,
+            true,
+        ),
+        (Op::LiveSceneGet, Value::Null, LIVE_IDLE, false),
+        (Op::LiveLens, json!({"on": false}), LIVE_IDLE, true),
+        (Op::LiveStart, json!({}), LIVE_START, false),
+        // Last: it ends the session `live.start` began.
+        (Op::LiveStop, Value::Null, LIVE_IDLE, false),
     ];
     // `hotkey.unregister` needs a main run loop to answer; its decoding is
     // covered below with the malformed payload.

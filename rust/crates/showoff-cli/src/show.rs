@@ -21,7 +21,8 @@
 //!
 //! `do` is `switch` (with `scene`), `next`, `prev`, `annot` (with
 //! `command`, and `gesture`), `clear`, `pause`, `resume`, `marker` (with
-//! `label`), `stop` or `cancel`. Switches carry the host time the step ran
+//! `label`), `live` (with `op`, any `live.*` op name, and its `payload`),
+//! `stop` or `cancel`. Switches carry the host time the step ran
 //! at as their key time. A script that ends without ending the show is
 //! stopped. Every reply is printed as its envelope; `show.state` events go
 //! to stderr.
@@ -165,6 +166,7 @@ pub(crate) fn parse_script(text: &str) -> Result<Script, String> {
         let needs = match action.as_str() {
             "switch" => Some("scene"),
             "annot" => Some("command"),
+            "live" => Some("op"),
             "next" | "prev" | "clear" | "pause" | "resume" | "marker" | "stop" | "cancel" => None,
             _ => return Err(format!("unknown step {action:?}")),
         };
@@ -269,6 +271,20 @@ async fn record(session: &Session, id: &str, script: Script) -> Result<bool, Str
                     payload["gesture"] = gesture.clone();
                 }
                 Op::ShowAnnot
+            }
+            "live" => {
+                // Any `live.*` op, so a show and live annotation share one
+                // core (M6 integration).
+                let name = item.args.get("op").and_then(Value::as_str).unwrap_or("");
+                let Some(op) = Op::from_name(name).filter(|_| name.starts_with("live.")) else {
+                    return Err(format!("a live step needs a live.* op, not {name:?}"));
+                };
+                payload = item
+                    .args
+                    .get("payload")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                op
             }
             "stop" => return Ok(step(session, Op::ShowStop, payload).await.is_some()),
             "cancel" => return Ok(step(session, Op::ShowCancel, payload).await.is_some()),

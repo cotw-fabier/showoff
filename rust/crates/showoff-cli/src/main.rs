@@ -10,6 +10,7 @@
 //! prints one envelope per step. See [`edit`].
 
 mod edit;
+mod live;
 mod narrate;
 mod record;
 mod show;
@@ -136,6 +137,14 @@ enum Command {
     Show {
         #[command(subcommand)]
         command: show::ShowCommand,
+    },
+    /// Live annotation over the screen: scripted gestures for tests.
+    Live {
+        /// The script: timed gestures, pointer samples, clear, with or
+        /// without a recording (see `showoff-cli/src/live.rs`); `-` reads
+        /// standard input.
+        #[arg(long)]
+        script: PathBuf,
     },
     /// Edit a capture: annotate, crop, revert. Headless.
     Edit {
@@ -573,6 +582,7 @@ fn request(command: Command) -> Result<(Op, Value), String> {
         Command::Ops
         | Command::Bench { .. }
         | Command::Edit { .. }
+        | Command::Live { .. }
         | Command::Voice { .. }
         | Command::Narrate { .. } => handled_earlier(),
         Command::Import { scale: Some(_), .. } => handled_earlier(),
@@ -945,6 +955,7 @@ async fn main() -> ExitCode {
             (Some(outcome), None)
         }
         Command::Voice { command } => (Some(narrate::voice(&session, command).await), None),
+        Command::Live { script } => (Some(live::run(&session, script).await), None),
         Command::Narrate { command } => (Some(narrate::narrate(&session, command).await), None),
         Command::Show { command } if matches!(show::request(&command), Ok(None)) => {
             (Some(show::run(&session, command).await), None)

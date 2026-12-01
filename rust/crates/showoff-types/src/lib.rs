@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 mod dto;
 mod edit;
+mod live;
 mod narrate;
 mod record;
 mod show;
@@ -16,6 +17,7 @@ mod video;
 
 pub use dto::*;
 pub use edit::*;
+pub use live::*;
 pub use narrate::*;
 pub use record::*;
 pub use show::*;
@@ -23,7 +25,7 @@ pub use video::*;
 
 /// Version of the C ABI, the op table and the DTO shapes. Bump on any change
 /// an older front-end cannot read.
-pub const ABI_VERSION: u32 = 7;
+pub const ABI_VERSION: u32 = 8;
 
 macro_rules! ops {
     ($( $(#[$doc:meta])* $variant:ident = $code:literal, $name:literal; )+) => {
@@ -33,7 +35,7 @@ macro_rules! ops {
         /// the edit session (79 is free); 90 to 99 to recording; 110 to 129 to
         /// the video editor; 130 to 139 to the export queue; 140 to 144 to
         /// storyboards; 145 to 149 to voiceover; 150 to 159 to narration;
-        /// 160 to 179 to the live show.
+        /// 160 to 179 to the live show; 180 to 199 to live annotation.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         #[repr(u32)]
         pub enum Op {
@@ -324,6 +326,42 @@ ops! {
     /// The live annotations under a point on the current scene. Payload:
     /// [`ShowHitTestRequest`]. Replies with [`EditHitTestReply`].
     ShowHitTest = 174, "show.hit_test";
+    /// Start live annotation, or change its mode (idempotent). Payload:
+    /// [`LiveStartRequest`] (all optional). Replies with the [`LiveState`].
+    LiveStart = 180, "live.start";
+    /// Drawing or click-through. Payload: [`LiveModeRequest`]. Replies with
+    /// the [`LiveState`].
+    LiveMode = 181, "live.mode";
+    /// Change the tool, colour, width, fade or pointer tool. Payload:
+    /// [`LiveToolRequest`]. Replies with the [`LiveState`].
+    LiveTool = 182, "live.tool";
+    /// A step of a drawing gesture; the core builds the object. Payload:
+    /// [`LiveGestureRequest`]. Replies with [`LiveGestureReply`].
+    LiveGesture = 183, "live.gesture";
+    /// Apply an annotation command in global points. Payload:
+    /// [`LiveAnnotRequest`]. Replies with [`LiveAnnotReply`].
+    LiveAnnot = 184, "live.annot";
+    /// Remove every drawing. No payload. Replies with the [`LiveState`].
+    LiveClear = 185, "live.clear";
+    /// Undo one step. No payload. Replies with the [`LiveState`].
+    LiveUndo = 186, "live.undo";
+    /// Redo one step. No payload. Replies with the [`LiveState`].
+    LiveRedo = 187, "live.redo";
+    /// The live objects under a point. Payload: [`LiveHitTestRequest`].
+    /// Replies with [`EditHitTestReply`].
+    LiveHitTest = 188, "live.hit_test";
+    /// A laser or spotlight sample. Payload: [`LivePointerRequest`].
+    /// Replies `{}`.
+    LivePointer = 189, "live.pointer";
+    /// End live annotation: clears and releases its keys. No payload.
+    /// Replies `{}`.
+    LiveStop = 190, "live.stop";
+    /// The whole scene, for a fresh panel. No payload. Replies with
+    /// [`LiveScene`].
+    LiveSceneGet = 191, "live.scene";
+    /// Turn the zoom lens stream on or off. Payload: [`LiveLensRequest`].
+    /// Replies with [`LiveLensReply`].
+    LiveLens = 192, "live.lens";
 }
 
 impl Op {
@@ -628,6 +666,19 @@ pub enum Event {
         /// The show now, or `null` when it has ended.
         state: Option<ShowState>,
     },
+    /// Live annotation changed state.
+    #[serde(rename = "live.state")]
+    LiveState {
+        /// Live annotation now, or `null` when it has ended.
+        state: Option<LiveState>,
+    },
+    /// The live scene changed; at most 60 a second.
+    #[serde(rename = "live.scene")]
+    LiveScene(LiveScene),
+    /// A window owning live objects moved, or its clip or visibility
+    /// changed.
+    #[serde(rename = "live.geometry")]
+    LiveGeometry(LiveGeometry),
     /// A front-end asked for a UI action through `ui.request`.
     #[serde(rename = "ui.requested")]
     UiRequested {

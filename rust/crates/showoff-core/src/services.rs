@@ -443,6 +443,8 @@ pub struct Services {
     pub mic: Arc<dyn crate::mic::MicService>,
     /// Recording a show's live sources (M5).
     pub show: Arc<dyn crate::show_backend::ShowRecorderService>,
+    /// The screen under live annotation: windows, the lens stream (M6).
+    pub live: Arc<dyn crate::live_screen::LiveScreen>,
 }
 
 impl Services {
@@ -456,6 +458,7 @@ impl Services {
             video: Arc::new(crate::video_backend::UnsupportedVideo),
             mic: Arc::new(crate::mic::NoMic),
             show: Arc::new(crate::show_backend::UnsupportedShow),
+            live: Arc::new(crate::live_screen::NoScreen),
         }
     }
 }

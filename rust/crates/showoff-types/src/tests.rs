@@ -137,7 +137,10 @@ const SETTINGS: &str = concat!(
     r#""editor_hide_idle_cursor":false,"export_preset":"mp4-source","#,
     r#""slide_image_ms":5000,"voice_preroll_ms":2000,"voice_mute_track":true,"#,
     r#""narrate_display":null,"show_stage_display":null,"show_source_fps":60,"#,
-    r#""show_countdown_s":3,"show_hotkey_mods":"ctrl+alt"}"#
+    r#""show_countdown_s":3,"show_hotkey_mods":"ctrl+alt","#,
+    r#""live_draw_shortcut":"ctrl+alt+a","live_fade":false,"live_fade_hold_ms":2500,"#,
+    r##""live_fade_out_ms":500,"live_color":"#ff3b30ff","live_width":6.0,"live_lens_zoom":2.0,"##,
+    r#""live_lens_size":280,"live_spotlight_size":220,"live_keep_in_recording":true}"#
 );
 
 #[test]
@@ -241,9 +244,22 @@ fn the_op_table_is_the_contract() {
             (172, "show.stop"),
             (173, "show.cancel"),
             (174, "show.hit_test"),
+            (180, "live.start"),
+            (181, "live.mode"),
+            (182, "live.tool"),
+            (183, "live.gesture"),
+            (184, "live.annot"),
+            (185, "live.clear"),
+            (186, "live.undo"),
+            (187, "live.redo"),
+            (188, "live.hit_test"),
+            (189, "live.pointer"),
+            (190, "live.stop"),
+            (191, "live.scene"),
+            (192, "live.lens"),
         ]
     );
-    assert_eq!(ABI_VERSION, 7);
+    assert_eq!(ABI_VERSION, 8);
     for op in Op::ALL {
         assert_eq!(Op::from_name(op.name()), Some(*op));
     }
@@ -369,7 +385,7 @@ fn settings_shape_and_defaults() {
     let json = serde_json::to_string(&full).unwrap();
     assert!(
         json.ends_with(&format!(
-            r#""show_hotkey_mods":"ctrl+alt","last_region":{{"display":1,"rect":{RECT}}}}}"#
+            r#""live_keep_in_recording":true,"last_region":{{"display":1,"rect":{RECT}}}}}"#
         )),
         "{json}"
     );
@@ -1164,6 +1180,7 @@ fn an_m1_settings_file_takes_the_recording_defaults() {
 }
 
 #[cfg(test)]
+mod live_tests;
 mod narrate_tests;
 mod show_tests;
 mod video_tests;

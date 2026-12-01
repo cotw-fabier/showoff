@@ -300,6 +300,27 @@ pub struct Settings {
     /// Modifiers of the global show shortcuts (with `1`–`9`, `→`, `←`, `P`,
     /// `S`), for example `ctrl+alt`.
     pub show_hotkey_mods: String,
+    /// The global shortcut that toggles live annotation's drawing mode,
+    /// registered at launch and always held.
+    pub live_draw_shortcut: String,
+    /// Whether live strokes fade by themselves.
+    pub live_fade: bool,
+    /// A fading stroke stays fully opaque this long, ms (100 to 60000).
+    pub live_fade_hold_ms: u32,
+    /// Then fades out over this long, ms (0 to 10000).
+    pub live_fade_out_ms: u32,
+    /// Live annotation's starting colour.
+    pub live_color: showoff_annot::Color,
+    /// Live annotation's starting stroke width, points (1 to 64).
+    pub live_width: f64,
+    /// The zoom lens's magnification, 1.5 to 4.
+    pub live_lens_zoom: f64,
+    /// The zoom lens's diameter, points (80 to 800).
+    pub live_lens_size: u32,
+    /// The spotlight pointer's diameter, points (40 to 1000).
+    pub live_spotlight_size: u32,
+    /// Keep live strokes as annotations of a running recording or show.
+    pub live_keep_in_recording: bool,
     /// The last region captured, for "last region again".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_region: Option<DisplayRegion>,
@@ -344,6 +365,16 @@ impl Settings {
             show_source_fps: 60,
             show_countdown_s: 3,
             show_hotkey_mods: "ctrl+alt".to_owned(),
+            live_draw_shortcut: "ctrl+alt+a".to_owned(),
+            live_fade: false,
+            live_fade_hold_ms: 2500,
+            live_fade_out_ms: 500,
+            live_color: showoff_annot::Color::RED,
+            live_width: 6.0,
+            live_lens_zoom: 2.0,
+            live_lens_size: 280,
+            live_spotlight_size: 220,
+            live_keep_in_recording: true,
             last_region: None,
         }
     }
@@ -423,6 +454,16 @@ impl Settings {
         "show_source_fps",
         "show_countdown_s",
         "show_hotkey_mods",
+        "live_draw_shortcut",
+        "live_fade",
+        "live_fade_hold_ms",
+        "live_fade_out_ms",
+        "live_color",
+        "live_width",
+        "live_lens_zoom",
+        "live_lens_size",
+        "live_spotlight_size",
+        "live_keep_in_recording",
         "last_region",
     ];
 
@@ -491,6 +532,27 @@ impl Settings {
             return invalid(
                 "settings: show_hotkey_mods must be modifiers joined by +, for example ctrl+alt",
             );
+        }
+        if self.live_draw_shortcut.trim().is_empty() {
+            return invalid("settings: live_draw_shortcut is empty");
+        }
+        if !(100..=60_000).contains(&self.live_fade_hold_ms) {
+            return invalid("settings: live_fade_hold_ms must be 100 to 60000");
+        }
+        if self.live_fade_out_ms > 10_000 {
+            return invalid("settings: live_fade_out_ms must be 0 to 10000");
+        }
+        if !(1.0..=64.0).contains(&self.live_width) {
+            return invalid("settings: live_width must be 1 to 64");
+        }
+        if !(1.5..=4.0).contains(&self.live_lens_zoom) {
+            return invalid("settings: live_lens_zoom must be 1.5 to 4");
+        }
+        if !(80..=800).contains(&self.live_lens_size) {
+            return invalid("settings: live_lens_size must be 80 to 800");
+        }
+        if !(40..=1000).contains(&self.live_spotlight_size) {
+            return invalid("settings: live_spotlight_size must be 40 to 1000");
         }
         for (key, shortcut) in self.record_shortcuts() {
             if shortcut.is_some_and(|s| s.trim().is_empty()) {

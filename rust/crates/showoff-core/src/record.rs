@@ -161,6 +161,8 @@ struct Active {
     clicks: bool,
     keys: bool,
     markers: Vec<u64>,
+    /// Host time the take started (live drawings, without an input track).
+    started_host_ns: u64,
 }
 
 /// What the recording crates report, routed back into the session.
@@ -213,6 +215,8 @@ pub(crate) struct Hub {
     prewarmed: AtomicBool,
     devices: Mutex<Option<Vec<AudioDevice>>>,
     watch: Mutex<Option<WatchGuard>>,
+    /// Live annotation, which keeps its drawings while a take runs (M6).
+    live: Mutex<Option<Arc<crate::live::LiveHub>>>,
 }
 
 impl Hub {
@@ -237,6 +241,7 @@ impl Hub {
             prewarmed: AtomicBool::new(false),
             devices: Mutex::new(None),
             watch: Mutex::new(None),
+            live: Mutex::new(None),
         })
     }
 
@@ -589,7 +594,11 @@ impl Hub {
             clicks,
             keys,
             markers: Vec::new(),
+            started_host_ns: showoff_audio::host_time_ns(),
         };
+        if let Some(live) = self.live.lock().as_ref() {
+            live.keep_begin();
+        }
         let state = self.state_of(&active, false);
         *session = Some(active);
         self.emit(Event::RecordState {
@@ -763,9 +772,14 @@ impl Hub {
             state: Some(self.state_of(&active, true)),
         });
         let take = active.take.clone();
+        let stop_host = showoff_audio::host_time_ns();
         let stopped = blocking(move || take.stop()).await;
+        let kept = self.live_entries();
         let result = match stopped {
-            Ok(Some(finished)) => self.store(&active, finished, reason, detail).await,
+            Ok(Some(finished)) => {
+                self.store(&active, finished, reason, detail, kept, stop_host)
+                    .await
+            }
             Ok(None) => {
                 // Stopped during the countdown: there is nothing to keep.
                 if let Err(e) = self.library.discard(active.id.clone()).await {
@@ -808,6 +822,8 @@ impl Hub {
         finished: TakeFinished,
         reason: RecordEndReason,
         detail: Option<String>,
+        kept: Vec<crate::live::LiveEntry>,
+        stop_host: u64,
     ) -> Result<CaptureItem, CoreError> {
         let settings = self.settings.get();
         let meta = VideoMeta {
@@ -833,6 +849,11 @@ impl Hub {
                 });
                 return Err(err);
             }
+        };
+        // Live drawings go into the project before anyone opens it.
+        let item = match self.keep_live(active, &item, kept, stop_host).await {
+            Some(item) => item,
+            None => item,
         };
         self.emit(Event::LibraryChanged {
             reason: LibraryChange::Added,
@@ -893,6 +914,8 @@ impl Hub {
     }
 
     async fn drop_active(&self, active: Active) {
+        // Nothing is kept: the drawings stay on screen only.
+        drop(self.live_entries());
         let take = active.take.clone();
         if let Err(e) = blocking(move || {
             take.discard();
@@ -1047,6 +1070,90 @@ impl Hub {
             }
             Err(e) => {
                 log::warn!("record: storing recovered {id}: {e}");
+                None
+            }
+        }
+    }
+}
+
+impl Hub {
+    /// Let live annotation keep its drawings while takes run.
+    pub(crate) fn set_live(&self, live: Arc<crate::live::LiveHub>) {
+        *self.live.lock() = Some(live);
+    }
+
+    /// The take ended: live annotation's log of it.
+    fn live_entries(&self) -> Vec<crate::live::LiveEntry> {
+        self.live
+            .lock()
+            .as_ref()
+            .map(|l| l.keep_end())
+            .unwrap_or_default()
+    }
+
+    /// Write the take's live drawings into its `project.json` (a fresh
+    /// document plus the objects, wave decision 9). `None` when there is
+    /// nothing to keep or it could not be written (logged).
+    async fn keep_live(
+        &self,
+        active: &Active,
+        item: &CaptureItem,
+        kept: Vec<crate::live::LiveEntry>,
+        stop_host: u64,
+    ) -> Option<CaptureItem> {
+        if kept.is_empty() {
+            return None;
+        }
+        let window = match active.request.target {
+            Target::Window { window } => Some(window),
+            _ => None,
+        };
+        let entries = crate::live_keep::for_window(kept, window);
+        let bundle = active.bundle.clone();
+        let px = (item.width_px, item.height_px);
+        let duration_us = i64::try_from(item.duration_ms.unwrap_or(0))
+            .unwrap_or(0)
+            .saturating_mul(1000);
+        let started = active.started_host_ns;
+        let placed = blocking(move || {
+            let map = crate::live_keep::RecordingMap::load(
+                &bundle,
+                px,
+                None,
+                started,
+                stop_host,
+                duration_us,
+            );
+            Ok(match map {
+                Some(map) => {
+                    showoff_timeline::place_live(&crate::live_keep::live_objects(&entries), &map)
+                }
+                None => {
+                    log::info!("record: no capture geometry; live drawings are not kept");
+                    Vec::new()
+                }
+            })
+        })
+        .await
+        .unwrap_or_default();
+        if placed.is_empty() {
+            return None;
+        }
+        let mut document = crate::video::fresh_document(item, &self.settings.get());
+        let objects = placed.into_iter().map(|(o, _, _)| o).collect();
+        if let Err(e) = document.apply(&showoff_timeline::VideoCommand::LiveTake { objects }) {
+            log::warn!("record: live drawings: {e}");
+            return None;
+        }
+        let now = crate::now_unix_ms();
+        match self
+            .library
+            .save_project(item.id.clone(), document.to_json(), true, now)
+            .await
+        {
+            Ok(item) => Some(item),
+            Err(e) => {
+                log::warn!("record: live drawings: {e}");
                 None
             }
         }

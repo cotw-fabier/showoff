@@ -6,6 +6,7 @@ use showoff_types::{CaptureKind, CaptureSource, Permission, Rect, SourceKind};
 
 use super::*;
 
+mod live_tests;
 mod record_tests;
 mod show_tests;
 mod video_tests;
@@ -509,6 +510,7 @@ fn with_fakes() -> Fakes {
         video: Arc::new(crate::video_backend::UnsupportedVideo),
         mic: Arc::new(crate::mic::NoMic),
         show: Arc::new(crate::show_backend::UnsupportedShow),
+        live: Arc::new(crate::live_screen::NoScreen),
     };
     let core = Core::open_at(paths(&dir), services);
     Fakes {
@@ -550,7 +552,7 @@ fn ping_and_info_report_the_version_and_the_locations() {
     let core = open_bare(&dir);
     assert_eq!(core.ping().abi, ABI_VERSION);
     let info = core.info();
-    assert_eq!(info.abi, 7);
+    assert_eq!(info.abi, 8);
     assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
     assert_eq!(Path::new(&info.data_dir), core.data_dir());
     assert_eq!(

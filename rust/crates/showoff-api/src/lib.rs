@@ -27,6 +27,10 @@ use showoff_types::{
     LibraryImportRequest, NarrateAnnotRequest, NarrateHitTestRequest, NarrateStartRequest,
     StoryboardCreateRequest, VideoAddMediaRequest, VoiceStartRequest,
 };
+use showoff_types::{
+    LiveAnnotRequest, LiveGestureRequest, LiveHitTestRequest, LiveLensRequest, LiveModeRequest,
+    LivePointerRequest, LiveStartRequest, LiveToolRequest,
+};
 use tokio::sync::broadcast;
 
 pub use showoff_core::BoxFuture;
@@ -426,6 +430,46 @@ impl CoreBackend for Core {
                 Op::ShowHitTest => {
                     let request: ShowHitTestRequest = decode(op, &payload)?;
                     encode(&self.show_hit_test(request).await?)
+                }
+                Op::LiveStart => {
+                    let request: LiveStartRequest = decode_or_default(op, &payload)?;
+                    encode(&self.live_start(request).await?)
+                }
+                Op::LiveMode => {
+                    let request: LiveModeRequest = decode(op, &payload)?;
+                    encode(&self.live_mode(request.mode).await?)
+                }
+                Op::LiveTool => {
+                    let request: LiveToolRequest = decode_or_default(op, &payload)?;
+                    encode(&self.live_tool(request).await?)
+                }
+                Op::LiveGesture => {
+                    let request: LiveGestureRequest = decode(op, &payload)?;
+                    encode(&self.live_gesture(request).await?)
+                }
+                Op::LiveAnnot => {
+                    let request: LiveAnnotRequest = decode(op, &payload)?;
+                    encode(&self.live_annot(request).await?)
+                }
+                Op::LiveClear => encode(&self.live_clear().await?),
+                Op::LiveUndo | Op::LiveRedo => encode(&self.live_undo(op == Op::LiveRedo).await?),
+                Op::LiveHitTest => {
+                    let request: LiveHitTestRequest = decode(op, &payload)?;
+                    encode(&self.live_hit_test(request).await?)
+                }
+                Op::LivePointer => {
+                    let request: LivePointerRequest = decode(op, &payload)?;
+                    self.live_pointer(request).await?;
+                    empty()
+                }
+                Op::LiveStop => {
+                    self.live_stop().await?;
+                    empty()
+                }
+                Op::LiveSceneGet => encode(&self.live_scene().await?),
+                Op::LiveLens => {
+                    let request: LiveLensRequest = decode(op, &payload)?;
+                    encode(&self.live_lens(request).await?)
                 }
             }
         })
