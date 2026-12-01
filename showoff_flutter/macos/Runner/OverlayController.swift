@@ -7,7 +7,8 @@ import QuartzCore
 ///
 /// View state only. What is on screen (displays, windows) is asked of the
 /// core when the overlay opens; a confirmed selection is handed to
-/// `onCapture` as a `CaptureTarget` after the panels are ordered out.
+/// `onCapture` (still) or `onRecord` (video, toggled with `V`) as a
+/// `CaptureTarget` after the panels are ordered out.
 @MainActor
 final class OverlayController {
   private struct Slot {
@@ -34,6 +35,8 @@ final class OverlayController {
   private var slots: [Slot] = []
   private(set) var isOpen = false
   private var mode: OverlayMode = .region
+  /// Video mode: the selection starts a recording instead of a still.
+  private(set) var video = false
   private var drag: Drag?
   private var content: CaptureContent?
   private var contentProblem: String?
@@ -42,6 +45,10 @@ final class OverlayController {
 
   /// A confirmed selection. The panels are already ordered out and flushed.
   var onCapture: ((CaptureTarget) -> Void)?
+  /// A confirmed selection in video mode.
+  var onRecord: ((CaptureTarget) -> Void)?
+  /// Video mode was chosen: warm the recorder (`record.prepare`).
+  var onVideoChosen: (() -> Void)?
 
   // Hooks for the latency bench (OverlayBench.swift). Unused otherwise.
   var benchPatch = false
@@ -63,8 +70,11 @@ final class OverlayController {
   /// to the app underneath. Plain and with Shift (which is typing too); never
   /// with Command, Control or Option, so Command-Tab, Command-Q and the like
   /// keep working.
-  static let swallowedKeys: [(name: String, accelerator: String)] = {
-    let mapped = Set(keyMap.map(\.accelerator))
+  static let swallowedKeys = swallowed(except: Set(keyMap.map(\.accelerator)))
+
+  /// The plain keyboard and its Shift combinations, minus `mapped`, as
+  /// `swallow.*` names. Also used by the recording HUD's key mode.
+  static func swallowed(except mapped: Set<String>) -> [(name: String, accelerator: String)] {
     var plain = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".map { "Key\($0)" } + (0...9).map { "Digit\($0)" }
     plain += [
       "Minus", "Equal", "BracketLeft", "BracketRight", "Backslash", "Semicolon", "Quote", "Comma", "Period",
@@ -74,7 +84,7 @@ final class OverlayController {
     for key in plain where !mapped.contains(key) { out.append(("swallow.\(key)", key)) }
     for key in plain + ["Space", "Enter"] { out.append(("swallow.shift.\(key)", "shift+\(key)")) }
     return out
-  }()
+  }
 
   init(client: CoreClient) {
     self.client = client
@@ -133,15 +143,19 @@ final class OverlayController {
     if isOpen { close() } else { open(mode: .region) }
   }
 
-  func open(mode requested: OverlayMode) {
+  /// `video` opens straight in video mode (the status menu's Record item).
+  func open(mode requested: OverlayMode, video startInVideo: Bool = false) {
     guard !slots.isEmpty else { return }
     if isOpen {
       setMode(requested)
+      if startInVideo, !video { toggleVideo() }
       return
     }
     isOpen = true
     session += 1
     mode = requested
+    video = startInVideo
+    if video { onVideoChosen?() }
     drag = nil
     content = nil
     contentProblem = nil
@@ -184,8 +198,15 @@ final class OverlayController {
       }
       return
     }
+    let recording = video
     close()
-    onCapture?(target)
+    if recording { onRecord?(target) } else { onCapture?(target) }
+  }
+
+  private func toggleVideo() {
+    video.toggle()
+    if video { onVideoChosen?() }
+    render()
   }
 
   // MARK: What is on screen
@@ -246,7 +267,8 @@ final class OverlayController {
       // While dragging, Space held moves the selection (read in mouseDragged).
       if drag == nil { setMode(mode == .window ? .region : .window) }
     case "return": confirmHighlighted()
-    default: break  // "v" (still / video, disabled until M2) and the swallowed keys.
+    case "v": toggleVideo()
+    default: break  // The swallowed keys.
     }
     return true
   }
@@ -370,12 +392,15 @@ final class OverlayController {
       let frame = slot.screen.frame
       let local = CGPoint(x: mouse.x - frame.minX, y: mouse.y - frame.minY)
       let inside = NSMouseInRect(mouse, frame, false)
-      var state = OverlayViewState(mode: mode)
+      var state = OverlayViewState(mode: mode, video: video)
       var magnifierAt: CGPoint?
 
       switch mode {
       case .region:
-        state.hint = "Drag to select. Hold Space to move, Shift to lock an axis."
+        state.hint =
+          video
+          ? "Drag the area to record. Hold Space to move, Shift to lock an axis."
+          : "Drag to select. Hold Space to move, Shift to lock an axis."
         if let d = drag {
           if d.slot == index {
             let selection = Self.selection(d, in: slot.view)
@@ -389,7 +414,7 @@ final class OverlayController {
           magnifierAt = local
         }
       case .window:
-        state.hint = contentProblem ?? "Click a window, or press Return."
+        state.hint = contentProblem ?? (video ? "Click the window to record, or press Return." : "Click a window, or press Return.")
         if let window = hovered {
           let rect = ScreenSpace.appKit(fromCG: window.frame.cgRect)
             .offsetBy(dx: -frame.minX, dy: -frame.minY)
@@ -402,7 +427,7 @@ final class OverlayController {
           }
         }
       case .display:
-        state.hint = "Click a display, or press Return."
+        state.hint = video ? "Click the display to record, or press Return." : "Click a display, or press Return."
         if inside {
           state.hole = slot.view.bounds.insetBy(dx: 2, dy: 2)
           state.tag = "\(slot.screen.localizedName)   \(Self.pixels(frame.size, scale: slot.view.scale))"

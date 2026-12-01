@@ -1,7 +1,8 @@
 import AppKit
 
 /// The native (AppKit) half of ShowOff: status item, capture overlay, corner
-/// thumbnail and the permission prompt, wired to the core's events. It works
+/// thumbnail, recording HUD, recovered-recording notice and the permission
+/// prompts, wired to the core's events. It works
 /// with no Flutter window open and never goes through Dart.
 @MainActor
 final class NativeApp {
@@ -21,6 +22,8 @@ final class NativeApp {
   let thumbnail: ThumbnailController
   let statusItem: StatusItemController
   let permission: PermissionFlow
+  let recording: RecordingController
+  let recovered: RecoveredNotice
   private var settings = CoreSettings.fallback
   private var registeredShortcut: String?
   private var capturesInFlight = 0
@@ -39,6 +42,8 @@ final class NativeApp {
     thumbnail = ThumbnailController(client: client)
     statusItem = StatusItemController(client: client)
     permission = PermissionFlow(client: client)
+    recording = RecordingController(client: client, permission: permission)
+    recovered = RecoveredNotice(client: client)
 
     if environment["SHOWOFF_BENCH"] != nil {
       // MEASUREMENT ONLY: see OverlayBench.swift.
@@ -46,14 +51,33 @@ final class NativeApp {
     }
     overlay.rebuildPanels()
     overlay.onCapture = { [weak self] target in self?.capture(target) }
+    overlay.onRecord = { [weak self] target in self?.record(target) }
+    overlay.onVideoChosen = { [weak self] in self?.prepareRecorder() }
     statusItem.onOpenOverlay = { [weak self] mode in self?.requestOverlay(mode) }
     statusItem.onCaptureLastRegion = { [weak self] in self?.capture(.lastRegion) }
+    statusItem.onRecordVideo = { [weak self] in self?.requestOverlay(.region, video: true) }
+    statusItem.onStopRecording = { [weak self] in self?.recording.stop() }
+    statusItem.onTogglePause = { [weak self] in self?.recording.togglePause() }
+    statusItem.onMarker = { [weak self] in self?.recording.marker() }
+    recording.onStatus = { [weak self] state, elapsed in self?.statusItem.setRecording(state, elapsedMs: elapsed) }
+    recording.onNotice = { [weak self] text in self?.thumbnail.showMessage(text) }
+    recording.onLateFailure = { [weak self] id, message in
+      guard let self else { return }
+      if !self.thumbnail.addNote(message, forItem: id) { self.thumbnail.showMessage("Recording: \(message)") }
+    }
+    recording.onScreenPermissionDenied = { [weak self] in
+      guard let self else { return }
+      self.permission.markDenied()
+      Task { _ = await self.permission.run() }
+    }
     client.addListener { [weak self] event in self?.handle(event) }
 
     Task {
       await loadSettings()
       await permission.refresh()
       statusItem.refreshRecents()
+      recording.syncStatus()
+      recovered.loadAtLaunch()
       if environment["SHOWOFF_TRACE"] != nil {
         // Where the status item is, in CoreGraphics global points, for
         // scripted runs. The menu bar places it a moment after launch.
@@ -62,6 +86,7 @@ final class NativeApp {
           let cg = ScreenSpace.cg(fromAppKit: CGPoint(x: frame.midX, y: frame.midY))
           FileHandle.standardError.write(Data("showoff[swift] status item at \(Int(cg.x)),\(Int(cg.y))\n".utf8))
         }
+        traceWindows()
       }
       bench?.start()
     }
@@ -70,7 +95,32 @@ final class NativeApp {
   func stop() {
     overlay.close()
     thumbnail.dismiss()
+    recording.leaveKeyMode()
     client.stop()
+  }
+
+  /// `SHOWOFF_TRACE` only: the window numbers of the HUD and the notice,
+  /// every 2 s while either is up, for `screencapture -l` in scripted runs.
+  private func traceWindows() {
+    Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+      MainActor.assumeIsolated {
+        guard let self else { return }
+        let parts = [
+          self.recording.hudWindowNumber.map { "hud=\($0)" }, self.recovered.windowNumber.map { "notice=\($0)" },
+          self.thumbnail.isVisible ? "thumbnail=\(self.thumbnail.windowNumber)" : nil,
+          self.statusItem.shownTitle.isEmpty ? nil : "status=\"\(self.statusItem.shownTitle)\"",
+          self.statusItem.shownTitle.isEmpty
+            ? nil
+            : self.statusItem.buttonFrameOnScreen.map {
+              let cg = ScreenSpace.cg(fromAppKit: CGPoint(x: $0.midX, y: $0.midY))
+              return "status_at=\(Int(cg.x)),\(Int(cg.y))"
+            },
+        ].compactMap { $0 }
+        if !parts.isEmpty {
+          FileHandle.standardError.write(Data("showoff[swift] windows \(parts.joined(separator: " "))\n".utf8))
+        }
+      }
+    }
   }
 
   // MARK: Settings and the primary shortcut
@@ -86,6 +136,7 @@ final class NativeApp {
 
   private func applySettings() async {
     statusItem.shortcut = settings.primaryShortcut
+    recording.settings = settings
     let wanted = settings.primaryShortcut
     guard wanted != registeredShortcut else { return }
     if registeredShortcut != nil {
@@ -109,8 +160,16 @@ final class NativeApp {
     switch event {
     case .hotkeyPressed(let id, _):
       if id == Self.overlayHotkeyId {
-        if overlay.isOpen { overlay.close() } else { requestOverlay(.region) }
-      } else if !overlay.handleHotkey(id: id) {
+        // While recording the primary shortcut is the HUD's key mode
+        // (wave 20261130195709, decision 7), not a second capture.
+        if overlay.isOpen {
+          overlay.close()
+        } else if recording.isActive {
+          recording.toggleKeyMode()
+        } else {
+          requestOverlay(.region)
+        }
+      } else if !overlay.handleHotkey(id: id), !recording.handleHotkey(id: id) {
         _ = thumbnail.handleHotkey(id: id)
       }
     case .captureFinished(let finished):
@@ -124,8 +183,9 @@ final class NativeApp {
     case .captureFailed(let error):
       // A failure of a capture this side started is reported from its reply.
       if capturesInFlight == 0 { report(error) }
-    case .libraryChanged:
+    case .libraryChanged(let reason, let id):
       statusItem.refreshRecents()
+      if reason == "recovered", let id { recovered.recovered(id: id) }
     case .settingsChanged(let new):
       settings = new
       Task { await applySettings() }
@@ -137,6 +197,21 @@ final class NativeApp {
         // makes no channel call, so the activation is done from here too.
         AppChannel.bringForward(whenAWindowIsOpen: true)
       }
+    case .recordState(let state):
+      recording.apply(state)
+    case .recordLevels(let mic, let system):
+      recording.levels(mic: mic, system: system)
+    case .recordFinished(let finished):
+      let note = recording.finished(finished)
+      if settings.showThumbnail {
+        thumbnail.show(finished, note: note)
+      } else if let note {
+        thumbnail.showMessage(note)
+      }
+    case .recordFailed(let failure):
+      recording.failed(failure)
+    case .audioDevices(let inputs):
+      recording.devices(inputs)
     }
   }
 
@@ -144,19 +219,40 @@ final class NativeApp {
 
   /// Open the overlay, or the permission prompt if a capture cannot work.
   /// The fast path makes no call to the core before the panels are shown.
-  func requestOverlay(_ mode: OverlayMode) {
+  func requestOverlay(_ mode: OverlayMode, video: Bool = false) {
     if permission.blocksCapture {
       Task {
-        if await permission.run() { openOverlay(mode) }
+        if await permission.run() { openOverlay(mode, video: video) }
       }
     } else {
-      openOverlay(mode)
+      openOverlay(mode, video: video)
     }
   }
 
-  private func openOverlay(_ mode: OverlayMode) {
+  private func openOverlay(_ mode: OverlayMode, video: Bool) {
     thumbnail.dismiss()
-    overlay.open(mode: mode)
+    // The overlay's keys and the HUD's key mode overlap; one at a time.
+    recording.leaveKeyMode()
+    overlay.open(mode: mode, video: video)
+  }
+
+  // MARK: Recording
+
+  /// Video mode was chosen in the overlay: warm the recorder (shareable
+  /// content, the writer) before the selection is confirmed (decision 2).
+  private func prepareRecorder() {
+    Task {
+      do {
+        try await client.send(.recordPrepare, RecordPrepareRequest())
+      } catch {
+        NSLog("showoff: record.prepare: %@", String(describing: error))
+      }
+    }
+  }
+
+  private func record(_ target: CaptureTarget) {
+    thumbnail.dismiss()
+    recording.start(target)
   }
 
   private func capture(_ target: CaptureTarget) {

@@ -21,11 +21,15 @@ final class CoreClient {
   /// the envelope reached the main thread. Used by the latency bench only.
   var onHotkeyArrival: ((_ id: String, _ atUnixUs: UInt64) -> Void)?
 
-  /// `SHOWOFF_TRACE=1` prints every request, reply and event to stderr.
-  private let trace = ProcessInfo.processInfo.environment["SHOWOFF_TRACE"] != nil
+  /// `SHOWOFF_TRACE=1` prints every request, reply and event to stderr,
+  /// except `record.levels` (about 15 a second), which `SHOWOFF_TRACE=all`
+  /// adds.
+  private let trace = ProcessInfo.processInfo.environment["SHOWOFF_TRACE"]
+  private static let levelsMarker = Data("\"record.levels\"".utf8)
 
   private func traceLine(_ direction: String, _ data: Data?) {
-    guard trace else { return }
+    guard let trace else { return }
+    if trace != "all", let data, data.range(of: Self.levelsMarker) != nil { return }
     let text = data.flatMap { String(data: $0.prefix(600), encoding: .utf8) } ?? ""
     FileHandle.standardError.write(Data("showoff[swift] \(direction) \(text)\n".utf8))
   }
@@ -192,6 +196,20 @@ final class CoreClient {
     let args: UiArgs?
   }
 
+  private struct LibraryChanged: Decodable {
+    let reason: String?
+    let id: String?
+  }
+
+  private struct RecordStateEvent: Decodable {
+    let state: RecordingState?
+  }
+
+  private struct RecordLevels: Decodable {
+    let micDbfs: Float?
+    let systemDbfs: Float?
+  }
+
   /// One envelope, on the main actor. Also the way the debug fake replies.
   func receive(_ data: Data) {
     traceLine("<-", data)
@@ -225,11 +243,22 @@ final class CoreClient {
     case "capture.failed":
       return body(CoreError.self).map { .captureFailed($0) }
     case "library.changed":
-      return .libraryChanged
+      let changed = try? decoder.decode(EventBody<LibraryChanged>.self, from: data).v
+      return .libraryChanged(reason: changed?.reason, id: changed?.id)
     case "settings.changed":
       return body(SettingsChanged.self).map { .settingsChanged($0.settings) }
     case "ui.requested":
       return body(UiRequested.self).map { .uiRequested(action: $0.action, args: $0.args) }
+    case "record.state":
+      return body(RecordStateEvent.self).map { .recordState($0.state) }
+    case "record.levels":
+      return body(RecordLevels.self).map { .recordLevels(micDbfs: $0.micDbfs, systemDbfs: $0.systemDbfs) }
+    case "record.finished":
+      return body(CaptureFinished.self).map { .recordFinished($0) }
+    case "record.failed":
+      return body(RecordFailed.self).map { .recordFailed($0) }
+    case "audio.devices":
+      return body(AudioDevicesReply.self).map { .audioDevices($0.inputs) }
     default:
       return nil  // An event this build does not know.
     }

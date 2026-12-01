@@ -35,6 +35,9 @@
 		30AF1BE4F99FD430177E00DB /* ThumbnailController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6510B560C2F217390A0B4641 /* ThumbnailController.swift */; };
 		09CD5B1BD0C4E3EDB7919926 /* PermissionFlow.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE02B147DA7BC6626F0BEA85 /* PermissionFlow.swift */; };
 		D02528B8D28896E9EF89160E /* StatusItemController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 938782D6B172FC80F21D8DA7 /* StatusItemController.swift */; };
+		5C61F6570DC8E9B7B004565E /* RecoveredNotice.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F3CA59250DC1EEB97C321C2 /* RecoveredNotice.swift */; };
+		AE7E96349A6E526A90349E50 /* RecordingHUD.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD00B046DFA34F0B32827AFE /* RecordingHUD.swift */; };
+		4E5175E45BB4BB4CE6AC8AF9 /* RecordingController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7CFDB6F5211F2F4453795BBE /* RecordingController.swift */; };
 		3CACED52F7BE57909B09BABE /* AppChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C083A88BC5F51C1FF0297F7 /* AppChannel.swift */; };
 		8D65DEABC88141C195D70B8A /* TextureSelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AE0DB9AD2434828870D33DE /* TextureSelfTest.swift */; };
 		A95EC80B6DE04FDFBAD1A121 /* TextureChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD97EA731BF14CBAB636F01B /* TextureChannel.swift */; };
@@ -92,6 +95,9 @@
 		6510B560C2F217390A0B4641 /* ThumbnailController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThumbnailController.swift; sourceTree = "<group>"; };
 		FE02B147DA7BC6626F0BEA85 /* PermissionFlow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PermissionFlow.swift; sourceTree = "<group>"; };
 		938782D6B172FC80F21D8DA7 /* StatusItemController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusItemController.swift; sourceTree = "<group>"; };
+		6F3CA59250DC1EEB97C321C2 /* RecoveredNotice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecoveredNotice.swift; sourceTree = "<group>"; };
+		AD00B046DFA34F0B32827AFE /* RecordingHUD.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingHUD.swift; sourceTree = "<group>"; };
+		7CFDB6F5211F2F4453795BBE /* RecordingController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingController.swift; sourceTree = "<group>"; };
 		8C083A88BC5F51C1FF0297F7 /* AppChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppChannel.swift; sourceTree = "<group>"; };
 		5AE0DB9AD2434828870D33DE /* TextureSelfTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TextureSelfTest.swift; sourceTree = "<group>"; };
 		CD97EA731BF14CBAB636F01B /* TextureChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TextureChannel.swift; sourceTree = "<group>"; };
@@ -210,6 +216,9 @@
 				6510B560C2F217390A0B4641 /* ThumbnailController.swift */,
 				FE02B147DA7BC6626F0BEA85 /* PermissionFlow.swift */,
 				938782D6B172FC80F21D8DA7 /* StatusItemController.swift */,
+				6F3CA59250DC1EEB97C321C2 /* RecoveredNotice.swift */,
+				AD00B046DFA34F0B32827AFE /* RecordingHUD.swift */,
+				7CFDB6F5211F2F4453795BBE /* RecordingController.swift */,
 				33E51913231747F40026EE4D /* DebugProfile.entitlements */,
 				33E51914231749380026EE4D /* Release.entitlements */,
 				33CC11242044D66E0003C045 /* Resources */,
@@ -412,6 +421,9 @@
 				30AF1BE4F99FD430177E00DB /* ThumbnailController.swift in Sources */,
 				09CD5B1BD0C4E3EDB7919926 /* PermissionFlow.swift in Sources */,
 				D02528B8D28896E9EF89160E /* StatusItemController.swift in Sources */,
+				5C61F6570DC8E9B7B004565E /* RecoveredNotice.swift in Sources */,
+				AE7E96349A6E526A90349E50 /* RecordingHUD.swift in Sources */,
+				4E5175E45BB4BB4CE6AC8AF9 /* RecordingController.swift in Sources */,
 				335BBD1B22A9A15E00E9071D /* GeneratedPluginRegistrant.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

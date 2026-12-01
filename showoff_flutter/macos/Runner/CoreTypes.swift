@@ -1,7 +1,8 @@
 import CoreGraphics
 import Foundation
 
-// The contract of wave 20261130153507 (docs/notes/WAVE_20261130153507.md) as
+// The contract of wave 20261130153507 (docs/notes/WAVE_20261130153507.md), with
+// the additions of wave 20261130195709 (WAVE_20261130195709.md), as
 // Swift sees it. Field names are the wire names in camelCase; the coders
 // convert to and from snake_case. Fields Swift does not read are left out or
 // optional, so an addition on the core side never breaks decoding here.
@@ -23,6 +24,9 @@ enum CoreOp: UInt32 {
   case libraryGet = 51
   case libraryDelete = 52
   case libraryReveal = 53
+  /// Opens the media in the default app (wave 20261130195709).
+  case libraryOpen = 54
+  case libraryAckRecovered = 55
   case exportRun = 60
   // Edit session (wave 20261130164613). Swift itself uses these only in the
   // texture self-test (`TextureSelfTest.swift`); the editor is Dart's.
@@ -31,6 +35,18 @@ enum CoreOp: UInt32 {
   case editAttachTexture = 75
   case editClose = 76
   case uiRequest = 80
+  // Recording (wave 20261130195709, docs/notes/WAVE_20261130195709.md).
+  case recordPrepare = 90
+  case recordStart = 91
+  case recordPause = 92
+  case recordResume = 93
+  case recordStop = 94
+  case recordDiscard = 95
+  case recordRestart = 96
+  case recordMarker = 97
+  case recordStatus = 98
+  case recordSetMic = 99
+  case audioDevices = 100
 }
 
 /// An error from the core, or from the transport (`code == "transport"`).
@@ -100,8 +116,8 @@ struct CaptureContent: Codable {
   let windows: [CoreWindow]
 }
 
-/// What to capture.
-enum CaptureTarget: Encodable {
+/// What to capture or record.
+enum CaptureTarget: Codable, Equatable {
   case display(UInt32)
   /// `rect` is in display-local points, origin top-left, y down.
   case region(display: UInt32, rect: CoreRect)
@@ -125,6 +141,17 @@ enum CaptureTarget: Encodable {
       try c.encode(id, forKey: .window)
     case .lastRegion:
       try c.encode("last_region", forKey: .kind)
+    }
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: Key.self)
+    switch try c.decode(String.self, forKey: .kind) {
+    case "display": self = .display(try c.decode(UInt32.self, forKey: .display))
+    case "region":
+      self = .region(display: try c.decode(UInt32.self, forKey: .display), rect: try c.decode(CoreRect.self, forKey: .rect))
+    case "window": self = .window(try c.decode(UInt32.self, forKey: .window))
+    default: self = .lastRegion
     }
   }
 }
@@ -163,6 +190,12 @@ struct CaptureItem: Codable {
   let mediaPath: String
   let thumbPath: String?
   let edited: Bool?
+  // Videos (wave 20261130195709).
+  var durationMs: UInt64? = nil
+  var recovered: Bool? = nil
+  var markers: [UInt64]? = nil
+
+  var isVideo: Bool { kind == "video" }
 }
 
 struct LastRegion: Codable {
@@ -176,6 +209,14 @@ struct CoreSettings: Codable {
   var copyAfterCapture: Bool?
   var saveAfterCapture: Bool?
   var lastRegion: LastRegion?
+  // Recording (wave 20261130195709). Optional so an older core still decodes.
+  var recordMic: Bool?
+  var recordClicks: Bool?
+  var recordKeys: Bool?
+  var recordCountdownS: UInt32?
+  var shortcutRecordStop: String?
+  var shortcutRecordPause: String?
+  var shortcutRecordMarker: String?
 
   /// What Swift assumes until the core has answered `settings.get`.
   static let fallback = CoreSettings(primaryShortcut: "cmd+shift+2", showThumbnail: true)
@@ -184,6 +225,9 @@ struct CoreSettings: Codable {
 struct PermissionReply: Codable {
   /// "granted" | "denied" | "unknown"
   let screenRecording: String
+  /// Wave 20261130195709; absent from an older core.
+  var microphone: String? = nil
+  var inputMonitoring: String? = nil
 }
 
 struct PermissionRequest: Encodable {
@@ -239,6 +283,94 @@ struct CaptureFinished: Codable {
   let item: CaptureItem
   let copied: Bool?
   let savedPath: String?
+  /// `record.finished` only: "stopped" | "window_closed" | "display_removed" |
+  /// "disk_low" | "stream_failed".
+  var reason: String? = nil
+}
+
+// MARK: Recording (wave 20261130195709)
+
+struct AudioDevice: Codable, Equatable {
+  /// CoreAudio UID.
+  let id: String
+  let name: String
+  let `default`: Bool?
+  let channels: UInt32?
+}
+
+struct AudioDevicesReply: Codable {
+  let inputs: [AudioDevice]
+}
+
+struct RecordingMic: Codable, Equatable {
+  let enabled: Bool
+  let device: String?
+  let deviceName: String?
+}
+
+/// The core's recording state. Only `id` and `state` are required here, so
+/// a field the core leaves out degrades the HUD instead of dropping events.
+struct RecordingState: Codable, Equatable {
+  let id: String
+  /// "countdown" | "recording" | "paused" | "stopping"
+  let state: String
+  let target: CaptureTarget?
+  let widthPx: Int?
+  let heightPx: Int?
+  let startedUnixMs: Int64?
+  /// Excludes pauses.
+  let elapsedMs: UInt64?
+  let countdownMs: UInt64?
+  let mic: RecordingMic?
+  let systemAudio: Bool?
+  let clicks: Bool?
+  let keys: Bool?
+  let markers: [UInt64]?
+  let bytes: UInt64?
+}
+
+struct RecordStatusReply: Codable {
+  let state: RecordingState?
+}
+
+struct RecordPrepareRequest: Encodable {
+  var target: CaptureTarget?
+}
+
+/// Absent fields mean "as the settings say".
+struct RecordStartRequest: Encodable {
+  let target: CaptureTarget
+  var mic: Bool?
+}
+
+/// `record.set_mic`. `device` is sent as JSON null for "system default",
+/// which the synthesised encoder would leave out.
+struct SetMicRequest: Encodable {
+  enum Device { case unchanged, systemDefault, uid(String) }
+  var enabled: Bool?
+  var device: Device = .unchanged
+
+  private enum Key: String, CodingKey { case enabled, device }
+
+  func encode(to encoder: Encoder) throws {
+    var c = encoder.container(keyedBy: Key.self)
+    try c.encodeIfPresent(enabled, forKey: .enabled)
+    switch device {
+    case .unchanged: break
+    case .systemDefault: try c.encodeNil(forKey: .device)
+    case .uid(let uid): try c.encode(uid, forKey: .device)
+    }
+  }
+}
+
+struct MarkerReply: Codable {
+  let atMs: UInt64
+}
+
+struct RecordFailed: Codable {
+  let code: String
+  let message: String
+  let id: String?
 }
 
 /// An event from the core, decoded.
@@ -246,7 +378,13 @@ enum CoreEvent {
   case hotkeyPressed(id: String, atUnixUs: UInt64)
   case captureFinished(CaptureFinished)
   case captureFailed(CoreError)
-  case libraryChanged
+  case libraryChanged(reason: String?, id: String?)
   case settingsChanged(CoreSettings)
   case uiRequested(action: String, args: UiArgs?)
+  // Wave 20261130195709.
+  case recordState(RecordingState?)
+  case recordLevels(micDbfs: Float?, systemDbfs: Float?)
+  case recordFinished(CaptureFinished)
+  case recordFailed(RecordFailed)
+  case audioDevices([AudioDevice])
 }

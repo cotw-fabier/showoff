@@ -15,12 +15,31 @@ import IOSurface
 //   SHOWOFF_SWIFT_FAKE=denied   permission denied, and the request is refused
 //   SHOWOFF_SWIFT_FAKE=prompt   permission unknown, granted when requested
 //
+// Recording (wave 20261130195709): record.*, audio.devices, library.open
+// and library.ack_recovered are faked too. A fake recording ticks like the
+// real one: `record.state` on every change and once a second, made-up
+// `record.levels` 15 times a second, and `record.stop` writes a poster,
+// thumbnail and a placeholder `recording.mp4` (not a playable file) and
+// sends `record.finished`. `library.open` only logs.
+//
+//   SHOWOFF_SWIFT_FAKE_MIC=granted|denied|prompt    microphone (default granted)
+//   SHOWOFF_SWIFT_FAKE_INPUT=granted|denied|prompt  Input Monitoring (default granted)
+//   SHOWOFF_SWIFT_FAKE_RECOVERED=<n>   n recovered recordings in the library at launch
+//   SHOWOFF_SWIFT_FAKE_COUNTDOWN=3     record_countdown_s
+//   SHOWOFF_SWIFT_FAKE_SETTINGS='{"record_mic":true,...}'  merged into the settings
+//
 // SHOWOFF_SWIFT_FAKE_SCRIPT injects events on a timer, for runs where no real
 // input can be posted (a locked screen, CI). Entries are `seconds=what`,
 // comma separated: `open:<mode>` is `ui.requested overlay.open`, `hot:<id>` is
 // `hotkey.pressed` with that id, `screens` posts the display-change
-// notification, `quit` ends the process. Example:
+// notification, `quit` ends the process. Recording entries: `autostop:<reason>`
+// ends the running recording as the core would on its own (window_closed,
+// display_removed, disk_low, stream_failed; with a `record.failed` unless the
+// reason is `stopped`), `fail:<code>` sends a `record.failed` with no id,
+// `recovered` adds a recovered recording (`library.changed recovered`),
+// `devices` adds an input device (`audio.devices`). Example:
 //   SHOWOFF_SWIFT_FAKE_SCRIPT="2=open:window,3=hot:overlay.key.d,4=hot:overlay.key.return,9=quit"
+//   SHOWOFF_SWIFT_FAKE_SCRIPT="2=open:display,2.5=hot:overlay.key.v,3=hot:overlay.key.return,8=hot:capture.overlay,8.5=hot:hud.key.p,12=quit"
 //
 // Files go under SHOWOFF_DATA_DIR (or the temp directory) in `swift-fake/`.
 // Nothing touches the pasteboard, Finder or the real library.
@@ -31,12 +50,34 @@ final class CoreFake {
   private let directory: URL
   private var permission: String
   private let grantsOnRequest: Bool
+  private var micGrantsOnRequest = true
+  private var inputGrantsOnRequest = true
   private var items: [[String: Any]] = []
   private var settings: [String: Any] = [
     "primary_shortcut": "cmd+shift+2", "copy_after_capture": true, "save_after_capture": false,
     "show_thumbnail": true, "still_format": "png", "jpeg_quality": 90, "export_dir": "", "library_dir": "",
     "retention_days": NSNull(),
+    "record_codec": "hevc", "record_fps": 60, "record_mic": false, "record_mic_device": NSNull(),
+    "record_system_audio": true, "record_countdown_s": 0, "record_clicks": true, "record_keys": false,
+    "shortcut_record_stop": NSNull(), "shortcut_record_pause": NSNull(), "shortcut_record_marker": NSNull(),
   ]
+  private var micPermission = "granted"
+  private var inputPermission = "granted"
+  private var devices: [[String: Any]] = [
+    ["id": "fake-builtin-mic", "name": "MacBook Pro Microphone (fake)", "default": true, "channels": 1],
+    ["id": "fake-usb-mic", "name": "USB Audio Interface (fake)", "default": false, "channels": 2],
+  ]
+  // The fake recording.
+  private var rec: [String: Any]?
+  private var recPhase = ""
+  private var recTarget: [String: Any] = [:]
+  private var recElapsedBefore: Double = 0  // seconds recorded before the current segment
+  private var recSegmentStart: Date?
+  private var recCountdownEnd: Date?
+  private var recMarkers: [Int] = []
+  private var recTicker: Timer?
+  private var recTicks = 0
+  private var levelPhase = 0.0
   private var surfaces: [UInt64: IOSurface] = [:]
   private var nextToken: UInt64 = 1
   private var counter = 0
@@ -48,7 +89,28 @@ final class CoreFake {
     let root = ProcessInfo.processInfo.environment["SHOWOFF_DATA_DIR"] ?? NSTemporaryDirectory()
     directory = URL(fileURLWithPath: root).appendingPathComponent("swift-fake")
     try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let environment = ProcessInfo.processInfo.environment
+    func scenarioPermission(_ value: String?) -> String {
+      switch value {
+      case "denied": return "denied"
+      case "prompt": return "unknown"
+      default: return "granted"
+      }
+    }
+    micPermission = scenarioPermission(environment["SHOWOFF_SWIFT_FAKE_MIC"])
+    inputPermission = scenarioPermission(environment["SHOWOFF_SWIFT_FAKE_INPUT"])
+    micGrantsOnRequest = environment["SHOWOFF_SWIFT_FAKE_MIC"] != "denied"
+    inputGrantsOnRequest = environment["SHOWOFF_SWIFT_FAKE_INPUT"] != "denied"
+    if let countdown = environment["SHOWOFF_SWIFT_FAKE_COUNTDOWN"].flatMap(Int.init) {
+      settings["record_countdown_s"] = countdown
+    }
+    if let json = environment["SHOWOFF_SWIFT_FAKE_SETTINGS"]?.data(using: .utf8),
+      let extra = (try? JSONSerialization.jsonObject(with: json)) as? [String: Any]
+    {
+      settings.merge(extra) { _, new in new }
+    }
     log("active, scenario \(scenario), files in \(directory.path)")
+    for _ in 0..<(environment["SHOWOFF_SWIFT_FAKE_RECOVERED"].flatMap(Int.init) ?? 0) { addRecovered(announce: false) }
     runScript(ProcessInfo.processInfo.environment["SHOWOFF_SWIFT_FAKE_SCRIPT"] ?? "")
   }
 
@@ -67,6 +129,19 @@ final class CoreFake {
             NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: NSApp)
           } else if what.hasPrefix("open:") {
             event("ui.requested", ["action": "overlay.open", "args": ["mode": String(what.dropFirst(5))]])
+          } else if what.hasPrefix("autostop:") {
+            autoStop(reason: String(what.dropFirst(9)))
+          } else if what.hasPrefix("fail:") {
+            let code = String(what.dropFirst(5))
+            event("record.failed", ["code": code, "message": "fake failure (\(code))"])
+          } else if what == "recovered" {
+            addRecovered(announce: true)
+          } else if what == "devices" {
+            devices.append([
+              "id": "fake-mic-\(devices.count)", "name": "Headset \(devices.count) (fake)", "default": false,
+              "channels": 1,
+            ])
+            event("audio.devices", ["inputs": devices])
           } else if what.hasPrefix("hot:") {
             event("hotkey.pressed", ["id": String(what.dropFirst(4)), "at_unix_us": Int(Date().timeIntervalSince1970 * 1e6)])
           }
@@ -97,10 +172,14 @@ final class CoreFake {
       ok(id, settings)
       event("settings.changed", ["settings": settings])
     case .permissionStatus:
-      ok(id, ["screen_recording": permission])
+      ok(id, permissions())
     case .permissionRequest:
-      if grantsOnRequest { permission = "granted" }
-      ok(id, ["screen_recording": permission])
+      switch request["kind"] as? String {
+      case "microphone": if micGrantsOnRequest { micPermission = "granted" } else { micPermission = "denied" }
+      case "input_monitoring": if inputGrantsOnRequest { inputPermission = "granted" } else { inputPermission = "denied" }
+      default: if grantsOnRequest { permission = "granted" }
+      }
+      ok(id, permissions())
     case .captureContent:
       ok(id, ["displays": displays(), "windows": windows()])
     case .captureSnapshot:
@@ -131,9 +210,276 @@ final class CoreFake {
     case .uiRequest:
       ok(id, [:])
       event("ui.requested", ["action": request["action"] ?? "", "args": request["args"] ?? [:]])
+    case .libraryOpen:
+      // Logged only: the fake opens nothing.
+      if find(request) != nil { ok(id, [:]) } else { fail(id, "not_found", "no such capture") }
+    case .libraryAckRecovered:
+      guard let index = items.firstIndex(where: { $0["id"] as? String == request["id"] as? String }) else {
+        return fail(id, "not_found", "no such capture")
+      }
+      items[index]["recovered"] = false
+      ok(id, items[index])
+      event("library.changed", ["reason": "updated", "id": request["id"] ?? ""])
+    case .recordPrepare:
+      ok(id, [:])
+    case .recordStart:
+      recordStart(id, request: request)
+    case .recordPause, .recordResume:
+      guard rec != nil else { return fail(id, "not_recording", "nothing is recording") }
+      if op == .recordPause, recPhase == "recording" {
+        recElapsedBefore = elapsedSeconds()
+        recSegmentStart = nil
+        recPhase = "paused"
+      } else if op == .recordResume, recPhase == "paused" {
+        recSegmentStart = Date()
+        recPhase = "recording"
+      }
+      replyState(id)
+    case .recordMarker:
+      guard rec != nil else { return fail(id, "not_recording", "nothing is recording") }
+      let at = Int(elapsedSeconds() * 1000)
+      recMarkers.append(at)
+      ok(id, ["at_ms": at])
+      event("record.state", ["state": recState()])
+    case .recordSetMic:
+      guard var current = rec else { return fail(id, "not_recording", "nothing is recording") }
+      var mic = current["mic"] as? [String: Any] ?? [:]
+      if let enabled = request["enabled"] as? Bool {
+        if enabled, micPermission != "granted" { return fail(id, "permission_denied", "Microphone is not allowed") }
+        mic["enabled"] = enabled
+      }
+      if request.keys.contains("device") {
+        let uid = request["device"] as? String
+        let device = devices.first { $0["id"] as? String == uid } ?? devices.first { $0["default"] as? Bool == true }
+        mic["device"] = uid
+        mic["device_name"] = device?["name"]
+        if uid == nil { mic.removeValue(forKey: "device") }
+      }
+      current["mic"] = mic
+      rec = current
+      replyState(id)
+    case .recordStatus:
+      ok(id, ["state": rec == nil ? NSNull() : recState()])
+    case .recordStop:
+      guard rec != nil else { return fail(id, "not_recording", "nothing is recording") }
+      finishRecording(reply: id, reason: "stopped")
+    case .recordDiscard:
+      guard rec != nil else { return fail(id, "not_recording", "nothing is recording") }
+      endRecording()
+      ok(id, [:])
+      event("record.state", ["state": NSNull()])
+    case .recordRestart:
+      guard rec != nil else { return fail(id, "not_recording", "nothing is recording") }
+      let target = recTarget
+      let mic = (rec?["mic"] as? [String: Any])?["enabled"] as? Bool ?? false
+      endRecording()
+      recordStart(id, request: ["target": target, "mic": mic])
+    case .audioDevices:
+      ok(id, ["inputs": devices])
     default:
       fail(id, "unsupported", "the Swift fake does not implement \(op)")
     }
+  }
+
+  private func permissions() -> [String: Any] {
+    ["screen_recording": permission, "microphone": micPermission, "input_monitoring": inputPermission]
+  }
+
+  // MARK: Recording
+
+  private func elapsedSeconds() -> Double {
+    recElapsedBefore + (recSegmentStart.map { Date().timeIntervalSince($0) } ?? 0)
+  }
+
+  private func recState() -> [String: Any] {
+    guard var state = rec else { return [:] }
+    state["state"] = recPhase
+    state["elapsed_ms"] = Int(elapsedSeconds() * 1000)
+    state["markers"] = recMarkers
+    state["bytes"] = Int(elapsedSeconds() * 1_500_000)
+    if recPhase == "countdown", let end = recCountdownEnd {
+      state["countdown_ms"] = max(Int(end.timeIntervalSinceNow * 1000), 0)
+    }
+    return state
+  }
+
+  private func replyState(_ id: UInt64) {
+    let state = recState()
+    ok(id, state)
+    event("record.state", ["state": state])
+  }
+
+  private func recordStart(_ id: UInt64, request: [String: Any]) {
+    guard rec == nil else { return fail(id, "busy", "a recording is already running") }
+    guard permission == "granted" else { return fail(id, "permission_denied", "Screen Recording is not granted") }
+    var target = request["target"] as? [String: Any] ?? [:]
+    if target["kind"] as? String == "last_region" {
+      guard let last = settings["last_region"] as? [String: Any] else {
+        return fail(id, "not_found", "there is no last region yet")
+      }
+      target = ["kind": "region", "display": last["display"] ?? 0, "rect": last["rect"] ?? [:]]
+    }
+    var size = CGSize(width: 1280, height: 800)
+    var scale: CGFloat = 2
+    switch target["kind"] as? String {
+    case "display":
+      let display = (target["display"] as? NSNumber)?.uint32Value ?? 0
+      let screen = NSScreen.screens.first { $0.displayID == display } ?? NSScreen.screens[0]
+      size = screen.frame.size
+      scale = screen.backingScaleFactor
+    case "region":
+      let display = (target["display"] as? NSNumber)?.uint32Value ?? 0
+      let r = target["rect"] as? [String: Any] ?? [:]
+      size = CGSize(width: r["w"] as? Double ?? 100, height: r["h"] as? Double ?? 100)
+      scale = NSScreen.screens.first { $0.displayID == display }?.backingScaleFactor ?? 2
+      settings["last_region"] = ["display": display, "rect": r]
+    case "window":
+      let number = target["window"] as? Int ?? 0
+      let frame = windows().first { $0["id"] as? Int == number }?["frame"] as? [String: Any] ?? [:]
+      size = CGSize(width: frame["w"] as? Double ?? 640, height: frame["h"] as? Double ?? 480)
+    default:
+      return fail(id, "invalid_argument", "unknown target kind")
+    }
+    let micWanted = request["mic"] as? Bool ?? settings["record_mic"] as? Bool ?? false
+    let micOn = micWanted && micPermission == "granted"
+    let deviceId = settings["record_mic_device"] as? String
+    let device = devices.first { $0["id"] as? String == deviceId } ?? devices.first { $0["default"] as? Bool == true }
+    var mic: [String: Any] = ["enabled": micOn]
+    if let deviceId { mic["device"] = deviceId }
+    if let name = device?["name"] { mic["device_name"] = name }
+    let countdown = request["countdown_s"] as? Int ?? settings["record_countdown_s"] as? Int ?? 0
+    counter += 1
+    rec = [
+      "id": "fake-rec-\(counter)", "target": target, "width_px": Int(size.width * scale),
+      "height_px": Int(size.height * scale), "started_unix_ms": Int(Date().timeIntervalSince1970 * 1000), "mic": mic,
+      "system_audio": request["system_audio"] as? Bool ?? settings["record_system_audio"] as? Bool ?? true,
+      "clicks": (settings["record_clicks"] as? Bool ?? true) && inputPermission == "granted",
+      "keys": (settings["record_keys"] as? Bool ?? false) && inputPermission == "granted",
+    ]
+    recTarget = target
+    recMarkers = []
+    recElapsedBefore = 0
+    if countdown > 0 {
+      recPhase = "countdown"
+      recCountdownEnd = Date().addingTimeInterval(TimeInterval(countdown))
+      recSegmentStart = nil
+    } else {
+      recPhase = "recording"
+      recSegmentStart = Date()
+    }
+    replyState(id)
+    recTicks = 0
+    recTicker?.invalidate()
+    recTicker = Timer.scheduledTimer(withTimeInterval: 1.0 / 15, repeats: true) { [weak self] _ in
+      MainActor.assumeIsolated { self?.recTick() }
+    }
+  }
+
+  private func recTick() {
+    guard let current = rec else { return }
+    recTicks += 1
+    if recPhase == "countdown", let end = recCountdownEnd, end.timeIntervalSinceNow <= 0 {
+      recPhase = "recording"
+      recSegmentStart = Date()
+      recCountdownEnd = nil
+      event("record.state", ["state": recState()])
+    }
+    if recPhase == "recording" || recPhase == "paused" {
+      levelPhase += 0.21
+      var levels: [String: Any] = [:]
+      let micOn = (current["mic"] as? [String: Any])?["enabled"] as? Bool ?? false
+      if micOn {
+        // Speech-like: bursts with pauses.
+        let speaking = sin(levelPhase * 0.35) > -0.2
+        levels["mic_dbfs"] = speaking ? -28 + 18 * abs(sin(levelPhase * 2.3)) + Double.random(in: -3...3) : -58
+      }
+      if current["system_audio"] as? Bool ?? true {
+        levels["system_dbfs"] = -24 + 10 * sin(levelPhase) + Double.random(in: -2...2)
+      }
+      event("record.levels", levels)
+    }
+    if recTicks % 15 == 0 { event("record.state", ["state": recState()]) }
+  }
+
+  private func endRecording() {
+    recTicker?.invalidate()
+    recTicker = nil
+    rec = nil
+    recPhase = ""
+  }
+
+  /// Stop (or an automatic stop): "stopping", then a finished fake item.
+  private func finishRecording(reply: UInt64?, reason: String) {
+    guard let current = rec else { return }
+    let duration = Int(elapsedSeconds() * 1000)
+    recPhase = "stopping"
+    event("record.state", ["state": recState()])
+    let markers = recMarkers
+    endRecording()
+    let micOn = (current["mic"] as? [String: Any])?["enabled"] as? Bool ?? false
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [self] in
+      MainActor.assumeIsolated {
+        let item = makeVideoItem(
+          id: current["id"] as? String ?? "fake-rec", widthPx: current["width_px"] as? Int ?? 1280,
+          heightPx: current["height_px"] as? Int ?? 800, durationMs: duration, markers: markers, mic: micOn,
+          recovered: false, kindLabel: "recording")
+        items.insert(item, at: 0)
+        if let reply { ok(reply, item) }
+        event("record.state", ["state": NSNull()])
+        var finished: [String: Any] = [
+          "item": item, "copied": settings["copy_after_capture"] as? Bool ?? true, "reason": reason,
+        ]
+        if settings["save_after_capture"] as? Bool == true { finished["saved_path"] = item["media_path"] }
+        event("record.finished", finished)
+        event("library.changed", ["reason": "added", "id": item["id"] ?? ""])
+      }
+    }
+  }
+
+  private func autoStop(reason: String) {
+    guard let current = rec else { return log("autostop: nothing is recording") }
+    let id = current["id"] as? String ?? ""
+    if reason != "stopped" {
+      event("record.failed", ["code": reason, "message": "Fake automatic stop: \(reason).", "id": id])
+    }
+    finishRecording(reply: nil, reason: reason)
+  }
+
+  private func addRecovered(announce: Bool) {
+    counter += 1
+    let id = "fake-recovered-\(counter)"
+    let empty = counter % 4 == 0
+    let item = makeVideoItem(
+      id: id, widthPx: 2880, heightPx: 1800, durationMs: empty ? 0 : 42_000 + counter * 1000, markers: [],
+      mic: false, recovered: true, kindLabel: "recovered")
+    items.insert(item, at: 0)
+    if announce { event("library.changed", ["reason": "recovered", "id": id]) }
+  }
+
+  private func makeVideoItem(
+    id: String, widthPx: Int, heightPx: Int, durationMs: Int, markers: [Int], mic: Bool, recovered: Bool,
+    kindLabel: String
+  ) -> [String: Any] {
+    let bundle = directory.appendingPathComponent("\(id).showoff")
+    try? FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+    let media = bundle.appendingPathComponent("recording.mp4")
+    let poster = bundle.appendingPathComponent("poster.png")
+    let thumb = bundle.appendingPathComponent("thumb.png")
+    // A placeholder, not a playable file; dragging it out still hands over a file.
+    try? Data("FAKE RECORDING \(id)\n".utf8).write(to: media)
+    let label = "\(kindLabel) \(durationMs / 1000) s"
+    let scale = min(1, 480 / CGFloat(max(widthPx, heightPx)))
+    writePNG(width: widthPx / 2, height: heightPx / 2, label: label, to: poster)
+    writePNG(
+      width: max(Int(CGFloat(widthPx) * scale), 1), height: max(Int(CGFloat(heightPx) * scale), 1), label: label,
+      to: thumb)
+    return [
+      "id": id, "kind": "video", "created_unix_ms": Int(Date().timeIntervalSince1970 * 1000), "width_px": widthPx,
+      "height_px": heightPx, "scale": 2, "title": "Fake \(kindLabel)", "source": ["kind": "display"],
+      "bundle_path": bundle.path, "media_path": media.path, "source_path": media.path, "thumb_path": thumb.path,
+      "edited": false, "bytes": 0, "duration_ms": durationMs, "recovered": recovered,
+      "tracks": ["system_audio": true, "mic": mic, "input": true], "markers": markers,
+    ]
   }
 
   // MARK: Wire

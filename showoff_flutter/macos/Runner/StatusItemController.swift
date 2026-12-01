@@ -2,7 +2,9 @@ import AppKit
 
 /// The menu bar item (spec 4.4): capture actions, recent captures, and the
 /// way into the Flutter windows. The list of recent captures is the core's
-/// (`library.list`), refreshed on `library.changed`.
+/// (`library.list`), refreshed on `library.changed`. While a recording
+/// runs the item shows a red dot and the elapsed time, and the menu starts
+/// with Stop, Pause / Resume and Add Marker (wave 20261130195709).
 @MainActor
 final class StatusItemController: NSObject, NSMenuDelegate {
   private static let recentCount: UInt32 = 5
@@ -18,20 +20,71 @@ final class StatusItemController: NSObject, NSMenuDelegate {
 
   var onOpenOverlay: ((OverlayMode) -> Void)?
   var onCaptureLastRegion: (() -> Void)?
+  var onRecordVideo: (() -> Void)?
+  var onStopRecording: (() -> Void)?
+  var onTogglePause: (() -> Void)?
+  var onMarker: (() -> Void)?
+
+  /// The recording shown in the menu bar, nil when idle.
+  private var recording: RecordingState?
+  private(set) var shownTitle = ""
 
   init(client: CoreClient) {
     self.client = client
     item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     super.init()
-    let image = NSImage(systemSymbolName: "camera.viewfinder", accessibilityDescription: "ShowOff")
-    image?.isTemplate = true
-    item.button?.image = image
-    item.button?.toolTip = "ShowOff"
+    showIdle()
     let menu = NSMenu()
     menu.delegate = self
     menu.autoenablesItems = false
     item.menu = menu
     rebuild(menu)
+  }
+
+  private func showIdle() {
+    item.length = NSStatusItem.squareLength
+    let image = NSImage(systemSymbolName: "camera.viewfinder", accessibilityDescription: "ShowOff")
+    image?.isTemplate = true
+    item.button?.image = image
+    item.button?.title = ""
+    item.button?.imagePosition = .imageOnly
+    item.button?.toolTip = "ShowOff"
+    shownTitle = ""
+  }
+
+  /// Called about four times a second while recording, and with nil after.
+  func setRecording(_ state: RecordingState?, elapsedMs: UInt64) {
+    let wasRecording = recording != nil
+    let phaseChanged = recording?.state != state?.state
+    recording = state
+    guard let state else {
+      if wasRecording { showIdle() }
+      return
+    }
+    if !wasRecording || phaseChanged {
+      item.length = NSStatusItem.variableLength
+      let paused = state.state == "paused"
+      let symbol = paused ? "pause.circle.fill" : "record.circle.fill"
+      let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
+        .applying(.init(paletteColors: [.white, paused ? .systemOrange : .systemRed]))
+      let image = NSImage(systemSymbolName: symbol, accessibilityDescription: paused ? "Paused" : "Recording")?
+        .withSymbolConfiguration(config)
+      image?.isTemplate = false
+      item.button?.image = image
+      item.button?.imagePosition = .imageLeading
+      item.button?.toolTip = paused ? "ShowOff: recording paused" : "ShowOff: recording"
+    }
+    let title: String
+    switch state.state {
+    case "countdown": title = " Starting"
+    case "stopping": title = " Saving"
+    default: title = " " + RecordingController.format(ms: elapsedMs)
+    }
+    if title != shownTitle {
+      shownTitle = title
+      item.button?.attributedTitle = NSAttributedString(
+        string: title, attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)])
+    }
   }
 
   /// For tests and diagnostics: where the item sits.
@@ -62,11 +115,22 @@ final class StatusItemController: NSObject, NSMenuDelegate {
 
   private func rebuild(_ menu: NSMenu) {
     menu.removeAllItems()
+    if let recording {
+      add(menu, recording.state == "countdown" ? "Cancel Recording" : "Stop Recording", #selector(stopRecording))
+      let pause = add(
+        menu, recording.state == "paused" ? "Resume Recording" : "Pause Recording", #selector(togglePause))
+      pause.isEnabled = recording.state == "recording" || recording.state == "paused"
+      let marker = add(menu, "Add Marker", #selector(addMarker))
+      marker.isEnabled = pause.isEnabled
+      menu.addItem(.separator())
+    }
     let region = add(menu, "Capture Region", #selector(captureRegion))
     Self.applyShortcut(shortcut, to: region)
     add(menu, "Capture Window", #selector(captureWindow))
     add(menu, "Capture Display", #selector(captureDisplay))
     add(menu, "Capture Last Region", #selector(captureLastRegion))
+    let record = add(menu, "Record Video\u{2026}", #selector(recordVideo))
+    record.isEnabled = recording == nil
     menu.addItem(.separator())
 
     let header = NSMenuItem(title: "Recent Captures", action: nil, keyEquivalent: "")
@@ -83,7 +147,8 @@ final class StatusItemController: NSObject, NSMenuDelegate {
       entry.image = thumbnail(capture)
       let actions = NSMenu()
       for (title, selector) in [
-        ("Edit", #selector(editRecent(_:))), ("Copy", #selector(copyRecent(_:))), ("Save", #selector(saveRecent(_:))),
+        // No video editor before M3: a recording opens in the default player.
+        capture.isVideo ? ("Open", #selector(openRecent(_:))) : ("Edit", #selector(editRecent(_:))), ("Copy", #selector(copyRecent(_:))), ("Save", #selector(saveRecent(_:))),
         ("Reveal in Finder", #selector(revealRecent(_:))), ("Delete", #selector(deleteRecent(_:))),
       ] {
         let action = NSMenuItem(title: title, action: selector, keyEquivalent: "")
@@ -114,6 +179,10 @@ final class StatusItemController: NSObject, NSMenuDelegate {
   private static func title(_ capture: CaptureItem) -> String {
     let name = [capture.title, capture.source?.app, capture.source?.kind.capitalized]
       .compactMap { $0 }.first { !$0.isEmpty } ?? "Capture"
+    if capture.isVideo {
+      let duration = RecordingController.format(ms: capture.durationMs ?? 0)
+      return "\(name)   \(duration)   \(capture.widthPx) \u{00D7} \(capture.heightPx)"
+    }
     return "\(name)   \(capture.widthPx) \u{00D7} \(capture.heightPx)"
   }
 
@@ -158,6 +227,10 @@ final class StatusItemController: NSObject, NSMenuDelegate {
   @objc private func captureWindow() { onOpenOverlay?(.window) }
   @objc private func captureDisplay() { onOpenOverlay?(.display) }
   @objc private func captureLastRegion() { onCaptureLastRegion?() }
+  @objc private func recordVideo() { onRecordVideo?() }
+  @objc private func stopRecording() { onStopRecording?() }
+  @objc private func togglePause() { onTogglePause?() }
+  @objc private func addMarker() { onMarker?() }
 
   @objc private func openLibrary() { request("library.open") }
   @objc private func openSettings() { request("settings.open") }
@@ -192,6 +265,10 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     onRecent(sender) { [client] id in
       try await client.send(.uiRequest, UiRequest(action: "editor.open", args: UiArgs(id: id)))
     }
+  }
+
+  @objc private func openRecent(_ sender: NSMenuItem) {
+    onRecent(sender) { [client] id in try await client.send(.libraryOpen, ItemId(id: id)) }
   }
 
   @objc private func copyRecent(_ sender: NSMenuItem) {

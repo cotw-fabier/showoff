@@ -6,7 +6,9 @@ import AppKit
 ///
 /// - Hovering pauses the countdown and shows the actions.
 /// - Dragging it out drops the capture's file into another app.
-/// - A click asks Dart to open the editor (`ui.request editor.open`).
+/// - A click asks Dart to open the editor (`ui.request editor.open`); for a
+///   recording it opens the file in the default player (`library.open`),
+///   as there is no video editor before M3 (wave 20261130195709, decision 12).
 /// - While hovered, the action keys are temporary global hotkeys with
 ///   Command held, so they cannot collide with the overlay's bare keys.
 /// - A new capture replaces what is shown.
@@ -42,19 +44,38 @@ final class ThumbnailController: NSObject, NSDraggingSource {
 
   var isVisible: Bool { panel.isVisible }
   var frameOnScreen: NSRect { panel.frame }
+  var windowNumber: Int { panel.windowNumber }
 
   // MARK: Showing
 
-  func show(_ finished: CaptureFinished) {
+  /// `note` is a line over the picture: why a recording stopped, or what
+  /// went wrong while it was saved.
+  func show(_ finished: CaptureFinished, note: String? = nil) {
     let capture = finished.item
     item = capture
     // What a drag hands over: the exported file if one was saved, else the
-    // capture's media file inside its library bundle.
+    // capture's media file inside its library bundle (recording.mp4 for a
+    // recording).
     filePath = finished.savedPath ?? capture.mediaPath
-    let image = capture.thumbPath.flatMap { NSImage(contentsOfFile: $0) } ?? NSImage(contentsOfFile: capture.mediaPath)
-    let pixels = "\(capture.widthPx) \u{00D7} \(capture.heightPx)"
-    view.showCapture(image: image, caption: finished.copied == true ? "\(pixels)  \u{00B7}  copied" : pixels)
+    let image =
+      capture.thumbPath.flatMap { NSImage(contentsOfFile: $0) }
+      ?? (capture.isVideo ? nil : NSImage(contentsOfFile: capture.mediaPath))
+    var parts: [String] = []
+    if capture.isVideo { parts.append(RecordingController.format(ms: capture.durationMs ?? 0)) }
+    parts.append("\(capture.widthPx) \u{00D7} \(capture.heightPx)")
+    if finished.copied == true { parts.append("copied") }
+    view.showCapture(image: image, caption: parts.joined(separator: "  \u{00B7}  "), video: capture.isVideo, note: note)
     present(size: ThumbnailView.fittingSize(for: image))
+    // A recording's thumbnail stays a little longer: there is more to read.
+    if capture.isVideo, note != nil, !hovered { startTimer(Self.lifetime + 4) }
+  }
+
+  /// A failure for a recording that is already shown. False if it is not.
+  func addNote(_ text: String, forItem id: String) -> Bool {
+    guard panel.isVisible, item?.id == id else { return false }
+    view.setNote(text)
+    if !hovered { startTimer(Self.lifetime + 4) }
+    return true
   }
 
   /// A short notice in the same corner: a failed capture, or an action's result.
@@ -162,7 +183,11 @@ final class ThumbnailController: NSObject, NSDraggingSource {
       return
     }
     Task {
-      try? await client.send(.uiRequest, UiRequest(action: "editor.open", args: UiArgs(id: capture.id)))
+      if capture.isVideo {
+        try? await client.send(.libraryOpen, ItemId(id: capture.id))
+      } else {
+        try? await client.send(.uiRequest, UiRequest(action: "editor.open", args: UiArgs(id: capture.id)))
+      }
     }
     dismiss()
   }
@@ -229,6 +254,8 @@ final class ThumbnailView: NSView {
   private let imageView = NSImageView()
   private let caption = NSTextField(labelWithString: "")
   private let message = NSTextField(wrappingLabelWithString: "")
+  private let note = NSTextField(wrappingLabelWithString: "")
+  private let play = NSImageView()
   private let actions = NSView()
   private let hint = NSTextField(labelWithString: "\u{2318}C copy   \u{2318}S save   \u{2318}R reveal   \u{2318}\u{232B} delete")
   private var downPoint: NSPoint?
@@ -260,6 +287,20 @@ final class ThumbnailView: NSView {
     caption.drawsBackground = true
     caption.backgroundColor = NSColor(white: 0, alpha: 0.6)
     addSubview(caption)
+
+    play.image = NSImage(systemSymbolName: "play.circle.fill", accessibilityDescription: "Recording")
+    play.symbolConfiguration = .init(pointSize: 34, weight: .regular)
+    play.contentTintColor = NSColor(white: 1, alpha: 0.9)
+    play.isHidden = true
+    addSubview(play)
+
+    note.font = .systemFont(ofSize: 10, weight: .semibold)
+    note.textColor = .white
+    note.drawsBackground = true
+    note.backgroundColor = NSColor(calibratedRed: 0.55, green: 0.12, blue: 0.1, alpha: 0.9)
+    note.maximumNumberOfLines = 2
+    note.isHidden = true
+    addSubview(note)
 
     message.font = .systemFont(ofSize: 12, weight: .medium)
     message.textColor = .white
@@ -307,6 +348,9 @@ final class ThumbnailView: NSView {
     super.layout()
     caption.sizeToFit()
     caption.frame.origin = NSPoint(x: 6, y: 6)
+    play.frame = NSRect(x: bounds.midX - 22, y: bounds.midY - 22, width: 44, height: 44)
+    let noteHeight = min(note.sizeThatFits(NSSize(width: bounds.width - 12, height: 200)).height, 40)
+    note.frame = NSRect(x: 0, y: bounds.height - noteHeight - 4, width: bounds.width, height: noteHeight + 4)
     let room = bounds.insetBy(dx: 12, dy: 8)
     let needed = min(message.sizeThatFits(NSSize(width: room.width, height: 400)).height, room.height)
     message.frame = NSRect(x: room.minX, y: room.midY - needed / 2, width: room.width, height: needed)
@@ -320,12 +364,20 @@ final class ThumbnailView: NSView {
     }
   }
 
-  func showCapture(image: NSImage?, caption text: String) {
+  func showCapture(image: NSImage?, caption text: String, video: Bool = false, note noteText: String? = nil) {
     imageView.image = image
     imageView.isHidden = false
     caption.stringValue = " \(text) "
     caption.isHidden = false
+    play.isHidden = !video
     message.isHidden = true
+    setNote(noteText)
+    needsLayout = true
+  }
+
+  func setNote(_ text: String?) {
+    note.stringValue = text.map { " \($0) " } ?? ""
+    note.isHidden = text == nil
     needsLayout = true
   }
 
@@ -333,6 +385,8 @@ final class ThumbnailView: NSView {
     imageView.image = nil
     imageView.isHidden = true
     caption.isHidden = true
+    play.isHidden = true
+    note.isHidden = true
     actions.isHidden = true
     message.stringValue = text
     message.isHidden = false
