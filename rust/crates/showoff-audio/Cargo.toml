@@ -15,6 +15,9 @@ block2 = { workspace = true }
 parking_lot = { workspace = true }
 thiserror = { workspace = true }
 
+[dev-dependencies]
+tempfile = { workspace = true }
+
 [[example]]
 name = "mic_switch"
 
@@ -26,6 +29,9 @@ name = "watch"
 
 [[example]]
 name = "levels"
+
+[[example]]
+name = "alignment"
 
 # This crate talks to the OS directly; `unsafe` is allowed here and every
 # block carries a SAFETY comment. Keep in step with [workspace.lints].

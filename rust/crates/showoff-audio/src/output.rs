@@ -269,6 +269,30 @@ impl Shared {
         p.max(prev)
     }
 
+    /// The latest callback's `(base frame, host ns it is heard)`, or
+    /// `None` before the first callback or while paused.
+    fn mapping(&self) -> Option<(u64, u64)> {
+        if self.paused.load(Ordering::Acquire) || self.clock.seq.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        let (base, heard_ns, _) = self.clock.read();
+        Some((base, heard_ns))
+    }
+
+    fn host_ns_of_frame(&self, frame: u64) -> Option<u64> {
+        let (base, heard_ns) = self.mapping()?;
+        let df = frame as i128 - base as i128;
+        let t = heard_ns as i128 + df * 1_000_000_000 / self.rate as i128;
+        u64::try_from(t).ok()
+    }
+
+    fn frame_at_host_ns(&self, host_ns: u64) -> Option<u64> {
+        let (base, heard_ns) = self.mapping()?;
+        let dt = host_ns as i128 - heard_ns as i128;
+        let f = base as i128 + (dt * self.rate as i128).div_euclid(1_000_000_000);
+        Some(f.max(0) as u64)
+    }
+
     fn pause(&self) {
         let p = self.played_at(host_time_ns());
         self.frozen.store(p, Ordering::Release);
@@ -411,6 +435,31 @@ impl Output {
     /// never goes backwards; not reset by [`Output::flush`].
     pub fn played_frames(&self) -> u64 {
         self.shared.played_at(host_time_ns())
+    }
+
+    /// From handing a buffer to the device to hearing it, ns (the output
+    /// device's latency, safety offset and stream latency; 0 for the null
+    /// output). Already included in [`Output::played_frames`],
+    /// [`Output::host_ns_of_frame`] and [`Output::frame_at_host_ns`].
+    pub fn output_latency_ns(&self) -> u64 {
+        self.shared.latency_ns.load(Ordering::Relaxed)
+    }
+
+    /// When source frame `frame` is (or was) heard, host ns (the clock of
+    /// [`crate::host_time_ns`] and of [`crate::MicRecorder`]'s stamps).
+    /// Extrapolated from the latest device callback at the sample rate, so
+    /// it holds while playback runs on without a pause or an underrun
+    /// between now and that frame. `None` before the first callback and
+    /// while paused.
+    pub fn host_ns_of_frame(&self, frame: u64) -> Option<u64> {
+        self.shared.host_ns_of_frame(frame)
+    }
+
+    /// The source frame heard at `host_ns`: the inverse of
+    /// [`Output::host_ns_of_frame`], with the same validity. Not clamped
+    /// to what has played (unlike [`Output::played_frames`]).
+    pub fn frame_at_host_ns(&self, host_ns: u64) -> Option<u64> {
+        self.shared.frame_at_host_ns(host_ns)
     }
 
     /// The rate the source is pulled at, Hz.
@@ -848,6 +897,25 @@ mod tests {
         assert_eq!(s.played_at(1_015_000_000), 15);
         // Never backwards, even if asked about an earlier time.
         assert_eq!(s.played_at(1_001_000_000), 15);
+    }
+
+    #[test]
+    fn host_time_mapping_both_ways() {
+        let s = shared(1000);
+        assert_eq!(s.host_ns_of_frame(0), None, "no callback yet");
+        s.ring.lock().push(&[0.5; 100]);
+        let mut out = [0.0f32; 10];
+        s.latency_ns.store(5_000_000, Ordering::Relaxed);
+        // Handed over at 1 s, heard 5 ms later.
+        s.render(&mut out, 1_000_000_000);
+        assert_eq!(s.host_ns_of_frame(0), Some(1_005_000_000));
+        assert_eq!(s.host_ns_of_frame(40), Some(1_045_000_000));
+        assert_eq!(s.frame_at_host_ns(1_045_000_000), Some(40));
+        assert_eq!(s.frame_at_host_ns(1_000_000_000), Some(0));
+        s.render(&mut out, 1_010_000_000);
+        assert_eq!(s.host_ns_of_frame(10), Some(1_015_000_000));
+        s.pause();
+        assert_eq!(s.host_ns_of_frame(10), None, "paused");
     }
 
     #[test]

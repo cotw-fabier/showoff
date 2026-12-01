@@ -213,18 +213,53 @@ pub(crate) fn default_output_id() -> Option<AudioObjectID> {
 }
 
 /// How long a sample takes from the IO cycle that hands it over to the
-/// speaker on output device `id`: its latency plus its safety offset, in
-/// ns. 0 when the device does not say.
+/// speaker on output device `id`: its latency, its safety offset and its
+/// first output stream's latency, in ns. 0 when the device does not say.
 pub(crate) fn output_latency_ns(id: AudioObjectID) -> u64 {
-    let out = sys::kAudioObjectPropertyScopeOutput;
-    let frames = [
-        sys::kAudioDevicePropertyLatency,
-        sys::kAudioDevicePropertySafetyOffset,
-    ]
-    .iter()
-    .filter_map(|sel| get_u32(id, addr(*sel, out), "output latency").ok())
-    .fold(0u64, |acc, f| acc + u64::from(f));
-    let rate = get_f64(
+    latency_ns(id, sys::kAudioObjectPropertyScopeOutput)
+}
+
+/// How long a sample takes from the microphone to the IO cycle that hands
+/// it to us on input device `id` (same three terms, input scope), in ns.
+pub(crate) fn input_latency_ns(id: AudioObjectID) -> u64 {
+    latency_ns(id, sys::kAudioObjectPropertyScopeInput)
+}
+
+/// Device latency + safety offset + first stream latency in `scope`, in
+/// frames at the device's nominal rate, and that rate.
+pub(crate) fn latency_parts(id: AudioObjectID, scope: u32) -> ([u32; 3], f64) {
+    let dev = |sel| get_u32(id, addr(sel, scope), "latency").unwrap_or(0);
+    let stream = first_stream(id, scope)
+        .and_then(|s| {
+            get_u32(
+                s,
+                addr(
+                    sys::kAudioStreamPropertyLatency,
+                    sys::kAudioObjectPropertyScopeGlobal,
+                ),
+                "stream latency",
+            )
+            .ok()
+        })
+        .unwrap_or(0);
+    (
+        [
+            dev(sys::kAudioDevicePropertyLatency),
+            dev(sys::kAudioDevicePropertySafetyOffset),
+            stream,
+        ],
+        nominal_rate(id),
+    )
+}
+
+fn latency_ns(id: AudioObjectID, scope: u32) -> u64 {
+    let (parts, rate) = latency_parts(id, scope);
+    let frames: u64 = parts.iter().map(|&f| u64::from(f)).sum();
+    (frames as f64 * 1e9 / rate) as u64
+}
+
+fn nominal_rate(id: AudioObjectID) -> f64 {
+    get_f64(
         id,
         addr(
             sys::kAudioDevicePropertyNominalSampleRate,
@@ -232,8 +267,57 @@ pub(crate) fn output_latency_ns(id: AudioObjectID) -> u64 {
         ),
     )
     .filter(|r| *r > 0.0)
-    .unwrap_or(48_000.0);
-    (frames as f64 * 1e9 / rate) as u64
+    .unwrap_or(48_000.0)
+}
+
+/// The first stream object of `id` in `scope`, if any.
+fn first_stream(id: AudioObjectID, scope: u32) -> Option<AudioObjectID> {
+    let a = addr(sys::kAudioDevicePropertyStreams, scope);
+    let mut ids = [0 as AudioObjectID; 16];
+    let mut size = size_of_val(&ids) as u32;
+    // SAFETY: `ids` has `size` writable bytes for the stream id array.
+    let st = unsafe {
+        sys::AudioObjectGetPropertyData(id, &a, 0, ptr::null(), &mut size, ids.as_mut_ptr().cast())
+    };
+    let n = size as usize / size_of::<AudioObjectID>();
+    (st == 0 && n > 0).then_some(ids[0])
+}
+
+/// Whether input device `id` is still there and working.
+pub(crate) fn is_alive(id: AudioObjectID) -> bool {
+    get_u32(
+        id,
+        addr(
+            sys::kAudioDevicePropertyDeviceIsAlive,
+            sys::kAudioObjectPropertyScopeGlobal,
+        ),
+        "device alive",
+    )
+    .is_ok_and(|v| v != 0)
+}
+
+/// The object id and UID of the input device `uid`, or of the system
+/// default input when `uid` is `None`.
+pub(crate) fn resolve_input(uid: Option<&str>) -> Result<(AudioObjectID, String), AudioError> {
+    match uid {
+        None => {
+            let id = default_input_id().ok_or(AudioError::NoInputDevice)?;
+            let uid = get_string(id, sys::kAudioDevicePropertyDeviceUID)
+                .ok_or(AudioError::NoInputDevice)?;
+            Ok((id, uid))
+        }
+        Some(want) => {
+            for id in device_ids()? {
+                if input_channels(id) == 0 {
+                    continue;
+                }
+                if get_string(id, sys::kAudioDevicePropertyDeviceUID).as_deref() == Some(want) {
+                    return Ok((id, want.to_owned()));
+                }
+            }
+            Err(AudioError::DeviceNotFound(want.to_owned()))
+        }
+    }
 }
 
 /// The name of the system default output device, if there is one.

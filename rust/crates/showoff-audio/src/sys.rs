@@ -214,6 +214,85 @@ unsafe extern "C" {
     pub fn AudioOutputUnitStop(ci: AudioUnit) -> OSStatus;
 }
 
+// ---- AUHAL input, ExtAudioFile (wave 20261201002821-4) ---------------------
+
+pub const kAudioUnitSubType_HALOutput: u32 = fourcc(b"ahal");
+pub const kAudioOutputUnitProperty_CurrentDevice: u32 = 2000;
+pub const kAudioOutputUnitProperty_EnableIO: u32 = 2003;
+pub const kAudioOutputUnitProperty_SetInputCallback: u32 = 2005;
+pub const kAudioUnitScope_Global: u32 = 0;
+pub const kAudioUnitScope_Output: u32 = 2;
+pub const kAudioDevicePropertyDeviceIsAlive: u32 = fourcc(b"livn");
+pub const kAudioDevicePropertyStreams: u32 = fourcc(b"stm#");
+pub const kAudioStreamPropertyLatency: u32 = fourcc(b"ltnc");
+pub const kAudioTimeStampSampleTimeValid: u32 = 1 << 0;
+pub const kAudioFileM4AType: u32 = fourcc(b"m4af");
+pub const kAudioFormatMPEG4AAC: u32 = fourcc(b"aac ");
+pub const kAudioFileFlags_EraseFile: u32 = 1;
+pub const kExtAudioFileProperty_ClientDataFormat: u32 = fourcc(b"cfmt");
+
+pub type ExtAudioFileRef = *mut c_void;
+pub type CFURLRef = *const c_void;
+
+#[link(name = "AudioToolbox", kind = "framework")]
+unsafe extern "C" {
+    pub fn AudioUnitGetProperty(
+        in_unit: AudioUnit,
+        in_id: u32,
+        in_scope: u32,
+        in_element: u32,
+        out_data: *mut c_void,
+        io_data_size: *mut u32,
+    ) -> OSStatus;
+    pub fn AudioUnitRender(
+        in_unit: AudioUnit,
+        io_action_flags: *mut u32,
+        in_time_stamp: *const AudioTimeStamp,
+        in_output_bus_number: u32,
+        in_number_frames: u32,
+        io_data: *mut AudioBufferList,
+    ) -> OSStatus;
+    pub fn ExtAudioFileCreateWithURL(
+        in_url: CFURLRef,
+        in_file_type: u32,
+        in_stream_desc: *const AudioStreamBasicDescription,
+        in_channel_layout: *const c_void,
+        in_flags: u32,
+        out_ext_audio_file: *mut ExtAudioFileRef,
+    ) -> OSStatus;
+    pub fn ExtAudioFileOpenURL(
+        in_url: CFURLRef,
+        out_ext_audio_file: *mut ExtAudioFileRef,
+    ) -> OSStatus;
+    pub fn ExtAudioFileSetProperty(
+        in_ext_audio_file: ExtAudioFileRef,
+        in_property_id: u32,
+        in_property_data_size: u32,
+        in_property_data: *const c_void,
+    ) -> OSStatus;
+    pub fn ExtAudioFileWrite(
+        in_ext_audio_file: ExtAudioFileRef,
+        in_number_frames: u32,
+        io_data: *const AudioBufferList,
+    ) -> OSStatus;
+    pub fn ExtAudioFileRead(
+        in_ext_audio_file: ExtAudioFileRef,
+        io_number_frames: *mut u32,
+        io_data: *mut AudioBufferList,
+    ) -> OSStatus;
+    pub fn ExtAudioFileDispose(in_ext_audio_file: ExtAudioFileRef) -> OSStatus;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    pub fn CFURLCreateFromFileSystemRepresentation(
+        allocator: *const c_void,
+        buffer: *const u8,
+        buf_len: CFIndex,
+        is_directory: u8,
+    ) -> CFURLRef;
+}
+
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     pub fn CFStringGetLength(s: CFStringRef) -> CFIndex;

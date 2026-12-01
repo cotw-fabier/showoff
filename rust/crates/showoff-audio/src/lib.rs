@@ -2,29 +2,37 @@
 //! level metering, and the normaliser that turns ScreenCaptureKit's
 //! microphone buffers into one gapless 48 kHz mono track, and the
 //! editor's audio output ([`Output`]: default device, play-ahead ring,
-//! played-frame clock).
+//! played-frame clock), and the microphone recorder for voiceover and
+//! narration ([`MicRecorder`]: AAC 48 kHz mono to a file, M4).
 //!
 //! Spec section 2.2; wave 20261130195709 decision 5. The microphone itself
 //! is captured by ScreenCaptureKit in the recorder's `SCStream`
 //! (`captureMicrophone`, `microphoneCaptureDeviceID`, switched mid-take with
 //! `updateConfiguration`): see Finding 1 in `docs/notes/20261130195709-3.md`.
-//! This crate has no capture of its own.
+//! The screen recorder's mic goes through that path. Voiceover and
+//! narration (wave 20261201002821) record with [`MicRecorder`], which opens
+//! the device itself (CoreAudio AUHAL) because no `SCStream` runs then.
 
 mod device;
+mod file;
 mod level;
+mod mic;
 mod normalize;
 mod output;
 mod pcm;
 mod permission;
+pub mod probe;
 mod sck;
 mod sys;
 mod watch;
 
 pub use device::{AudioDevice, default_input_device, default_output_device, input_devices};
+pub use file::decode_mono_48k;
 pub use level::{
     PeakMeter, SILENCE_DBFS, amplitude_to_dbfs, level_dbfs, level_dbfs_i16, level_dbfs_i32,
     level_dbfs_pcm, rms_dbfs,
 };
+pub use mic::{MicRecorder, TakeEnd, TakeInfo, TakeSegment};
 pub use normalize::{MIC_RATE, MicChunk, MicNormalizer};
 pub use output::{Output, OutputConfig};
 pub use pcm::{PcmFormat, flags as format_flags};
@@ -55,6 +63,18 @@ pub enum AudioError {
     /// The output configuration cannot be used.
     #[error("invalid output configuration: {0}")]
     InvalidConfig(&'static str),
+    /// There is no audio input device (the contract's `no_microphone`).
+    #[error("no audio input device")]
+    NoInputDevice,
+    /// The input device with this UID is not connected (`no_microphone`).
+    #[error("audio input device not found: {0}")]
+    DeviceNotFound(String),
+    /// Microphone access was refused (`permission_denied`).
+    #[error("microphone permission denied")]
+    PermissionDenied,
+    /// A file could not be created, written or read.
+    #[error("audio file: {0}")]
+    File(String),
 }
 
 /// Now on the host clock, in ns (mach absolute time scaled by the timebase).
