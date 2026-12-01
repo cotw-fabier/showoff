@@ -9,7 +9,8 @@ import 'package:showoff_flutter/features/settings/settings_view.dart';
 import 'support.dart';
 
 void main() {
-  const size = Size(600, 760);
+  // Tall enough that every section is built.
+  const size = Size(600, 2000);
   final shortcut = find.byKey(const ValueKey('settings.shortcut'));
 
   testWidgets('shows the settings', (tester) async {
@@ -21,9 +22,18 @@ void main() {
     expect(find.widgetWithText(TextField, core.settings.exportDir), findsOne);
     expect(find.widgetWithText(TextField, core.settings.libraryDir), findsOne);
     final boxes = tester.widgetList<Checkbox>(find.byType(Checkbox));
-    expect(boxes.map((b) => b.value), [true, false, true]);
+    // Copy, save, thumbnail; system audio, mic; clicks, keys.
+    expect(boxes.map((b) => b.value), [
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      false,
+    ]);
     expect(find.text('90'), findsOneWidget);
-    expect(find.text('Granted'), findsOneWidget);
+    expect(find.text('Granted'), findsNWidgets(3));
     expect(find.text('Request Access'), findsNothing);
   });
 
@@ -114,15 +124,18 @@ void main() {
 
     expect(find.text('Not requested yet'), findsOneWidget);
     await tester.tap(find.text('Request Access'));
+    expect(core.permissionRequests, [PermissionKind.screenRecording]);
     await tester.pumpAndSettle();
     expect(find.text('Denied'), findsOneWidget);
     expect(find.textContaining('System Settings'), findsOneWidget);
 
     // The user turns it on in System Settings and comes back.
     core.screenRecording = Permission.granted;
-    await tester.tap(find.text('Check Again'));
+    await tester.tap(
+      find.byKey(const ValueKey('permission.recheck.screen_recording')),
+    );
     await tester.pumpAndSettle();
-    expect(find.text('Granted'), findsOneWidget);
+    expect(find.text('Granted'), findsNWidgets(3));
     expect(find.text('Request Access'), findsNothing);
   });
 
@@ -131,5 +144,195 @@ void main() {
       ..failNext = const CoreException(CoreErrorCode.unsupported, 'not yet');
     await pumpWindow(tester, core, const SettingsView(), size: size);
     expect(find.textContaining('Settings are unavailable'), findsOneWidget);
+  });
+
+  group('recording', () {
+    testWidgets('shows every recording setting at its default', (tester) async {
+      final core = FakeCore();
+      await pumpWindow(tester, core, const SettingsView(), size: size);
+
+      expect(find.text('RECORDING'), findsOneWidget);
+      for (final label in [
+        'HEVC',
+        'H.264',
+        '60 fps',
+        '30 fps',
+        'Off',
+        '3 s',
+        '5 s',
+        'Record system audio',
+        'Record the microphone',
+        'Record clicks and scrolling',
+        'Record keystrokes',
+        'System default (MacBook Pro Microphone)',
+      ]) {
+        expect(find.text(label), findsOneWidget, reason: label);
+      }
+      expect(
+        find.textContaining('Keystrokes are recorded only when this is on'),
+        findsOneWidget,
+      );
+      for (final key in [
+        'settings.shortcutRecordStop',
+        'settings.shortcutRecordPause',
+        'settings.shortcutRecordMarker',
+      ]) {
+        final field = tester.widget<TextField>(find.byKey(ValueKey(key)));
+        expect(field.controller!.text, isEmpty, reason: '$key is unbound');
+        expect(field.decoration!.hintText, 'Not set');
+      }
+      expect(find.textContaining('None is set at first'), findsOneWidget);
+    });
+
+    testWidgets('codec, frame rate, countdown and toggles reach the core', (
+      tester,
+    ) async {
+      final core = FakeCore();
+      await pumpWindow(tester, core, const SettingsView(), size: size);
+
+      await tester.tap(find.text('H.264'));
+      await tester.tap(find.text('30 fps'));
+      await tester.tap(find.text('5 s'));
+      await tester.tap(find.text('Record system audio'));
+      await tester.tap(find.text('Record clicks and scrolling'));
+      await tester.tap(find.text('Record keystrokes'));
+      await tester.pumpAndSettle();
+
+      final s = core.settings;
+      expect(s.recordCodec, RecordCodec.h264);
+      expect(s.recordFps, 30);
+      expect(s.recordCountdownS, 5);
+      expect(s.recordSystemAudio, isFalse);
+      expect(s.recordClicks, isFalse);
+      expect(s.recordKeys, isTrue);
+
+      await tester.tap(find.text('Off'));
+      await tester.pumpAndSettle();
+      expect(core.settings.recordCountdownS, 0);
+    });
+
+    testWidgets('turning the mic on asks for Microphone access the first '
+        'time', (tester) async {
+      final core = FakeCore()
+        ..microphone = Permission.unknown
+        ..permissionAfterRequest = Permission.denied;
+      await pumpWindow(tester, core, const SettingsView(), size: size);
+
+      await tester.tap(find.text('Record the microphone'));
+      await tester.pumpAndSettle();
+      expect(core.settings.recordMic, isTrue);
+      expect(core.permissionRequests, [PermissionKind.microphone]);
+      expect(find.textContaining('Microphone access is denied'), findsOne);
+
+      // Off and on again: denied now, so it does not ask again.
+      await tester.tap(find.text('Record the microphone'));
+      await tester.tap(find.text('Record the microphone'));
+      await tester.pumpAndSettle();
+      expect(core.permissionRequests, hasLength(1));
+    });
+
+    testWidgets('the mic device list follows audio.devices', (tester) async {
+      final core = FakeCore();
+      await pumpWindow(tester, core, const SettingsView(), size: size);
+      final picker = find.byKey(const ValueKey('settings.micDevice'));
+
+      await tester.tap(picker);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('USB Microphone').last);
+      await tester.pumpAndSettle();
+      expect(core.settings.recordMicDevice, core.audioInputs.last.id);
+
+      // A new device appears and becomes the default; the USB one goes.
+      core.setAudioInputs(const [
+        AudioDevice(
+          id: 'headset',
+          name: 'AirPods',
+          isDefault: true,
+          channels: 1,
+        ),
+      ]);
+      await tester.pumpAndSettle();
+      expect(find.text('A device that is not connected'), findsOneWidget);
+      expect(find.textContaining('Until it is connected again'), findsOne);
+
+      await tester.tap(picker);
+      await tester.pumpAndSettle();
+      expect(find.text('AirPods'), findsWidgets);
+      await tester.tap(find.text('System default (AirPods)').last);
+      await tester.pumpAndSettle();
+      expect(core.settings.recordMicDevice, isNull);
+      expect(find.text('A device that is not connected'), findsNothing);
+    });
+
+    testWidgets('a recording shortcut is set, refused, and unset', (
+      tester,
+    ) async {
+      final core = FakeCore();
+      await pumpWindow(tester, core, const SettingsView(), size: size);
+      final stop = find.byKey(const ValueKey('settings.shortcutRecordStop'));
+
+      await tester.enterText(stop, 'cmd+shift+9');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      expect(core.settings.shortcutRecordStop, 'cmd+shift+9');
+
+      await tester.enterText(stop, 'not a key');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      expect(core.settings.shortcutRecordStop, 'cmd+shift+9');
+      expect(find.textContaining('Not accepted'), findsWidgets);
+
+      await tester.enterText(stop, '');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      expect(core.settings.shortcutRecordStop, isNull);
+
+      await core.setSettings(
+        const SettingsPatch(shortcutRecordMarker: Change('ctrl+alt+m')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(TextField, 'ctrl+alt+m'), findsOneWidget);
+    });
+
+    testWidgets('each permission has its row and its own request', (
+      tester,
+    ) async {
+      final core = FakeCore()
+        ..microphone = Permission.unknown
+        ..inputMonitoring = Permission.denied
+        ..permissionAfterRequest = Permission.granted;
+      await pumpWindow(tester, core, const SettingsView(), size: size);
+
+      expect(find.text('Screen Recording'), findsOneWidget);
+      expect(find.text('Microphone'), findsNWidgets(2)); // picker row too
+      expect(find.text('Input Monitoring'), findsOneWidget);
+      expect(find.text('Not requested yet'), findsOneWidget);
+      expect(find.text('Denied'), findsOneWidget);
+      expect(
+        find.textContaining('Privacy & Security, Input Monitoring'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining(
+          'Input Monitoring is denied, so recordings keep '
+          'the cursor only',
+        ),
+        findsOneWidget,
+      );
+
+      await tester.tap(
+        find.byKey(const ValueKey('permission.request.input_monitoring')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('permission.request.microphone')),
+      );
+      await tester.pumpAndSettle();
+      expect(core.permissionRequests, [
+        PermissionKind.inputMonitoring,
+        PermissionKind.microphone,
+      ]);
+      expect(find.text('Granted'), findsNWidgets(3));
+    });
   });
 }

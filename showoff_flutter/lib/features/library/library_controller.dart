@@ -267,22 +267,21 @@ class LibraryController extends Notifier<LibraryState> {
   });
 
   /// Saves [item] where the user chooses, or to the export folder where the
-  /// runner has no save panel yet.
+  /// runner has no save panel yet. A still in the format of the settings; a
+  /// recording as its MP4.
   Future<void> saveAs(CaptureItem item) => _run('Save', () async {
     final settings = await _core.getSettings();
     final format = item.kind == CaptureKind.still ? settings.stillFormat : null;
-    String? path;
-    if (format != null) {
-      final choice = await ref
-          .read(platformBridgeProvider)
-          .chooseSavePath(
-            suggestedName:
-                '${item.title.replaceAll(RegExp('[/:]'), '-')}.${format.name}',
-            directory: settings.exportDir,
-          );
-      if (choice.available && choice.path == null) return 'Save cancelled';
-      path = choice.path;
-    }
+    final extension = format?.name ?? 'mp4';
+    final choice = await ref
+        .read(platformBridgeProvider)
+        .chooseSavePath(
+          suggestedName:
+              '${item.title.replaceAll(RegExp('[/:]'), '-')}.$extension',
+          directory: settings.exportDir,
+        );
+    if (choice.available && choice.path == null) return 'Save cancelled';
+    final path = choice.path;
     final result = await _core.export(
       ExportRequest(
         id: item.id,
@@ -300,10 +299,23 @@ class LibraryController extends Notifier<LibraryState> {
     return 'Shown in Finder';
   });
 
-  /// Opens [item] in the editor.
+  /// Opens [item]: a still in the editor, a recording in the default player
+  /// (there is no video editor yet). Opening a recovered recording
+  /// acknowledges it.
   Future<void> openInEditor(CaptureItem item) => _run('Open', () async {
+    if (item.kind == CaptureKind.video) {
+      await _core.libraryOpen(item.id);
+      if (item.recovered) await _core.libraryAckRecovered(item.id);
+      return 'Opened “${item.title}” in the default player';
+    }
     await _core.uiRequest(UiAction.editorOpen, args: {'id': item.id});
     return 'Opened “${item.title}”';
+  });
+
+  /// Clears the recovered mark of [item] without opening it.
+  Future<void> dismissRecovered(CaptureItem item) => _run('Dismiss', () async {
+    await _core.libraryAckRecovered(item.id);
+    return 'Kept “${item.title}”';
   });
 
   /// Opens the capture overlay.

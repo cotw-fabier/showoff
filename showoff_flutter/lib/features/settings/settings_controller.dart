@@ -38,12 +38,10 @@ class PermissionController extends AsyncNotifier<PermissionStatus> {
   Future<PermissionStatus> build() =>
       ref.watch(coreProvider).permissionStatus();
 
-  /// Asks macOS for Screen Recording.
-  Future<void> request() async {
+  /// Asks macOS for [kind].
+  Future<void> request(PermissionKind kind) async {
     state = await AsyncValue.guard(
-      () => ref
-          .read(coreProvider)
-          .requestPermission(PermissionKind.screenRecording),
+      () => ref.read(coreProvider).requestPermission(kind),
     );
   }
 
@@ -60,3 +58,23 @@ final permissionProvider =
       PermissionController.new,
       retry: (_, _) => null,
     );
+
+/// The audio inputs, kept current from `audio.devices`.
+class AudioDevicesController extends AsyncNotifier<List<AudioDevice>> {
+  @override
+  Future<List<AudioDevice>> build() async {
+    final core = ref.watch(coreProvider);
+    final events = core.events.listen((event) {
+      if (event is AudioDevicesChanged) state = AsyncData(event.inputs);
+    });
+    ref.onDispose(events.cancel);
+    return core.audioDevices();
+  }
+}
+
+/// The audio inputs. Lives while a window that shows them is open.
+final audioDevicesProvider =
+    AsyncNotifierProvider.autoDispose<
+      AudioDevicesController,
+      List<AudioDevice>
+    >(AudioDevicesController.new, retry: (_, _) => null);

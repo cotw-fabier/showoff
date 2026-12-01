@@ -11,7 +11,8 @@ import 'window/windows.dart';
 
 /// Opens the Flutter windows other front-ends ask for with `ui.request`
 /// (`library.open`, `settings.open`, `editor.open`). One window per
-/// destination: asking again brings the existing one forward.
+/// destination: asking again brings the existing one forward. `editor.open`
+/// on a recording opens it in the default player instead (`library.open`).
 class UiRouter {
   /// Creates the router. Call [start] to begin listening.
   UiRouter({required this.core, required this.windows});
@@ -58,14 +59,36 @@ class UiRouter {
       case UiAction.editorOpen:
         final id = request.args['id'];
         if (id is! String || id.isEmpty) return;
-        _present(
-          'editor:$id',
-          title: 'ShowOff Editor',
-          size: const Size(1100, 760),
-          constraints: const BoxConstraints(minWidth: 720, minHeight: 420),
-          child: (close) => EditorScreen(id: id, onClose: close),
-        );
+        unawaited(_openEditor(id));
     }
+  }
+
+  /// A still opens in the editor. A recording has no editor yet (M3): it
+  /// opens in the default player, and that counts as seeing a recovered
+  /// one.
+  Future<void> _openEditor(String id) async {
+    CaptureItem? item;
+    try {
+      item = await core.libraryGet(id);
+    } on CoreException {
+      // The editor says what is wrong with the capture.
+    }
+    if (item != null && item.kind == CaptureKind.video) {
+      try {
+        await core.libraryOpen(id);
+        if (item.recovered) await core.libraryAckRecovered(id);
+      } on CoreException {
+        // Nothing to show it in; the library reports its own failures.
+      }
+      return;
+    }
+    _present(
+      'editor:$id',
+      title: 'ShowOff Editor',
+      size: const Size(1100, 760),
+      constraints: const BoxConstraints(minWidth: 720, minHeight: 420),
+      child: (close) => EditorScreen(id: id, onClose: close),
+    );
   }
 
   void _present(

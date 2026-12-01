@@ -45,6 +45,169 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     if (choice.path != null) await _change(patch(choice.path!));
   }
 
+  Future<void> _setMic(bool on) async {
+    final error = await _change(SettingsPatch(recordMic: on));
+    if (error != null || !on) return;
+    // Turning the mic on the first time asks for Microphone access.
+    final permission = ref.read(permissionProvider).value?.microphone;
+    if (permission == Permission.unknown) {
+      await ref
+          .read(permissionProvider.notifier)
+          .request(PermissionKind.microphone);
+    }
+  }
+
+  Future<String?> _setShortcut(
+    String text,
+    SettingsPatch Function(Change<String?> value) patch,
+  ) {
+    final trimmed = text.trim();
+    return _change(patch(Change(trimmed.isEmpty ? null : trimmed)));
+  }
+
+  List<Widget> _recording(Settings s) {
+    final permissions = ref.watch(permissionProvider).value;
+    final micDenied = permissions?.microphone == Permission.denied;
+    final inputDenied = permissions?.inputMonitoring == Permission.denied;
+    return [
+      _Row(
+        label: 'Video format',
+        help: s.recordCodec == RecordCodec.hevc
+            ? 'HEVC makes smaller files. H.264 plays in more places.'
+            : 'H.264 plays in more places. HEVC makes smaller files.',
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: Segmented<RecordCodec>(
+            selected: s.recordCodec,
+            onSelected: (v) => _change(SettingsPatch(recordCodec: v)),
+            segments: const [
+              (RecordCodec.hevc, 'HEVC', null),
+              (RecordCodec.h264, 'H.264', null),
+            ],
+          ),
+        ),
+      ),
+      _Row(
+        label: 'Frame rate',
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: Segmented<int>(
+            selected: s.recordFps,
+            onSelected: (v) => _change(SettingsPatch(recordFps: v)),
+            segments: const [(60, '60 fps', null), (30, '30 fps', null)],
+          ),
+        ),
+      ),
+      _Row(
+        label: 'Countdown',
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: Segmented<int>(
+            selected: s.recordCountdownS,
+            onSelected: (v) => _change(SettingsPatch(recordCountdownS: v)),
+            segments: const [
+              (0, 'Off', null),
+              (3, '3 s', null),
+              (5, '5 s', null),
+            ],
+          ),
+        ),
+      ),
+      _Row(
+        label: 'Audio',
+        help: s.recordMic && micDenied
+            ? 'Microphone access is denied, so recordings have no mic track. '
+                  'See Permissions below.'
+            : 'Each is its own track in the recording, never mixed.',
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _Toggle(
+              label: 'Record system audio',
+              value: s.recordSystemAudio,
+              onChanged: (v) => _change(SettingsPatch(recordSystemAudio: v)),
+            ),
+            _Toggle(
+              label: 'Record the microphone',
+              value: s.recordMic,
+              onChanged: (v) => unawaited(_setMic(v)),
+            ),
+          ],
+        ),
+      ),
+      _Row(
+        label: 'Microphone',
+        child: _MicPicker(
+          selected: s.recordMicDevice,
+          enabled: s.recordMic,
+          onSelected: (id) =>
+              _change(SettingsPatch(recordMicDevice: Change(id))),
+        ),
+      ),
+      _Row(
+        label: 'Input',
+        help:
+            '${s.recordClicks && inputDenied ? 'Input Monitoring is denied, so '
+                      'recordings keep the cursor only. ' : 'Clicks need Input '
+                      'Monitoring. '}'
+            'Keystrokes are recorded only when this is on, to show the keys '
+            'in the video; when it is off no key press is written at all.',
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _Toggle(
+              label: 'Record clicks and scrolling',
+              value: s.recordClicks,
+              onChanged: (v) => _change(SettingsPatch(recordClicks: v)),
+            ),
+            _Toggle(
+              label: 'Record keystrokes',
+              value: s.recordKeys,
+              onChanged: (v) => _change(SettingsPatch(recordKeys: v)),
+            ),
+          ],
+        ),
+      ),
+      _Row(
+        label: 'Stop shortcut',
+        child: _CommitField(
+          fieldKey: const ValueKey('settings.shortcutRecordStop'),
+          value: s.shortcutRecordStop ?? '',
+          hint: 'Not set',
+          allowEmpty: true,
+          onCommit: (text) =>
+              _setShortcut(text, (v) => SettingsPatch(shortcutRecordStop: v)),
+        ),
+      ),
+      _Row(
+        label: 'Pause shortcut',
+        child: _CommitField(
+          fieldKey: const ValueKey('settings.shortcutRecordPause'),
+          value: s.shortcutRecordPause ?? '',
+          hint: 'Not set',
+          allowEmpty: true,
+          onCommit: (text) =>
+              _setShortcut(text, (v) => SettingsPatch(shortcutRecordPause: v)),
+        ),
+      ),
+      _Row(
+        label: 'Marker shortcut',
+        help:
+            'Global shortcuts that act on a recording. None is set at first: '
+            'while recording, ${formatAccelerator(s.primaryShortcut)} shows '
+            'the recording keys instead. Empty the field to unset one.',
+        child: _CommitField(
+          fieldKey: const ValueKey('settings.shortcutRecordMarker'),
+          value: s.shortcutRecordMarker ?? '',
+          hint: 'Not set',
+          allowEmpty: true,
+          onCommit: (text) =>
+              _setShortcut(text, (v) => SettingsPatch(shortcutRecordMarker: v)),
+        ),
+      ),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
@@ -89,6 +252,8 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
               ],
             ),
           ),
+          const _Section('Recording'),
+          ..._recording(s),
           const _Section('Export'),
           _Row(
             label: 'Still format',
@@ -171,7 +336,8 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
             ),
           ),
           const _Section('Permissions'),
-          const _Row(label: 'Screen Recording', child: _PermissionRow()),
+          for (final kind in PermissionKind.values)
+            _Row(label: _permissionName(kind), child: _PermissionRow(kind)),
           if (_error != null)
             Padding(
               padding: const EdgeInsets.only(top: 14),
@@ -370,12 +536,19 @@ class _CommitField extends StatefulWidget {
     required this.value,
     required this.onCommit,
     this.onChoose,
+    this.hint,
+    this.allowEmpty = false,
   });
 
   final Key fieldKey;
   final String value;
   final Future<String?> Function(String text) onCommit;
   final VoidCallback? onChoose;
+  final String? hint;
+
+  /// Whether an empty field is a value (it unsets the setting) rather than a
+  /// slip that puts the old text back.
+  final bool allowEmpty;
 
   @override
   State<_CommitField> createState() => _CommitFieldState();
@@ -417,7 +590,7 @@ class _CommitFieldState extends State<_CommitField> {
       if (_error != null) setState(() => _error = null);
       return;
     }
-    if (text.trim().isEmpty) {
+    if (text.trim().isEmpty && !widget.allowEmpty) {
       setState(() {
         _text.text = widget.value;
         _error = null;
@@ -441,7 +614,10 @@ class _CommitFieldState extends State<_CommitField> {
             autocorrect: false,
             enableSuggestions: false,
             style: const TextStyle(fontSize: 13),
-            decoration: InputDecoration(errorText: _error),
+            decoration: InputDecoration(
+              errorText: _error,
+              hintText: widget.hint,
+            ),
             onSubmitted: (_) => _commit(),
           ),
         ),
@@ -457,27 +633,45 @@ class _CommitFieldState extends State<_CommitField> {
   }
 }
 
+String _permissionName(PermissionKind kind) => switch (kind) {
+  PermissionKind.screenRecording => 'Screen Recording',
+  PermissionKind.microphone => 'Microphone',
+  PermissionKind.inputMonitoring => 'Input Monitoring',
+};
+
 class _PermissionRow extends ConsumerWidget {
-  const _PermissionRow();
+  const _PermissionRow(this.kind);
+
+  final PermissionKind kind;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final c = context.colors;
     final status = ref.watch(permissionProvider);
-    final permission = status.value?.screenRecording;
+    final permission = status.value?.of(kind);
+    final pane = switch (kind) {
+      PermissionKind.screenRecording => 'Screen & System Audio Recording',
+      PermissionKind.microphone => 'Microphone',
+      PermissionKind.inputMonitoring => 'Input Monitoring',
+    };
+    final why = switch (kind) {
+      PermissionKind.screenRecording =>
+        'ShowOff needs this to capture the screen.',
+      PermissionKind.microphone =>
+        'Needed only to record your voice with a recording.',
+      PermissionKind.inputMonitoring =>
+        'Needed to record clicks and scrolling, and keystrokes when they are '
+            'turned on. Without it a recording keeps the cursor only.',
+    };
     final (label, color, detail) = switch (permission) {
       Permission.granted => ('Granted', c.ok, null),
       Permission.denied => (
         'Denied',
         c.danger,
-        'Turn ShowOff on in System Settings, Privacy & Security, Screen & '
-            'System Audio Recording, then check again.',
+        'Turn ShowOff on in System Settings, Privacy & Security, $pane, then '
+            'check again.',
       ),
-      Permission.unknown => (
-        'Not requested yet',
-        c.secondary,
-        'ShowOff needs this to capture the screen.',
-      ),
+      Permission.unknown => ('Not requested yet', c.secondary, why),
       null => (
         status.hasError ? 'Unavailable' : 'Checking…',
         c.secondary,
@@ -502,11 +696,16 @@ class _PermissionRow extends ConsumerWidget {
             const SizedBox(width: 12),
             if (permission != null && permission != Permission.granted)
               ActionButton(
+                key: ValueKey('permission.request.${kind.wire}'),
                 label: 'Request Access',
                 primary: true,
-                onPressed: controller.request,
+                onPressed: () => controller.request(kind),
               ),
-            ActionButton(label: 'Check Again', onPressed: controller.recheck),
+            ActionButton(
+              key: ValueKey('permission.recheck.${kind.wire}'),
+              label: 'Check Again',
+              onPressed: controller.recheck,
+            ),
           ],
         ),
         if (detail != null)
@@ -514,6 +713,97 @@ class _PermissionRow extends ConsumerWidget {
             padding: const EdgeInsets.only(top: 4),
             child: Text(
               detail,
+              style: TextStyle(fontSize: 11.5, color: c.secondary),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// The microphone to record: the system default, or one device. The list is
+/// kept current from `audio.devices`; a chosen device that is not connected
+/// stays listed, marked, so the choice is not lost.
+class _MicPicker extends ConsumerWidget {
+  const _MicPicker({
+    required this.selected,
+    required this.enabled,
+    required this.onSelected,
+  });
+
+  final String? selected;
+  final bool enabled;
+  final ValueChanged<String?> onSelected;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final c = context.colors;
+    final devices = ref.watch(audioDevicesProvider);
+    final inputs = devices.value ?? const <AudioDevice>[];
+    final current = inputs.where((d) => d.isDefault).firstOrNull;
+    final missing =
+        selected != null && !inputs.any((device) => device.id == selected);
+    final style = TextStyle(
+      fontSize: 13,
+      color: enabled ? c.text : c.secondary,
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          height: controlHeight,
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          decoration: BoxDecoration(
+            border: Border.all(color: c.border),
+            borderRadius: BorderRadius.circular(controlRadius),
+          ),
+          child: DropdownButtonHideUnderline(
+            child: DropdownButton<String?>(
+              key: const ValueKey('settings.micDevice'),
+              value: selected,
+              isExpanded: true,
+              isDense: true,
+              style: style,
+              dropdownColor: c.surface,
+              focusColor: const Color(0x00000000),
+              onChanged: (id) {
+                if (id != selected) onSelected(id);
+              },
+              items: [
+                DropdownMenuItem<String?>(
+                  value: null,
+                  child: Text(
+                    current == null
+                        ? 'System default'
+                        : 'System default (${current.name})',
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                for (final device in inputs)
+                  DropdownMenuItem<String?>(
+                    value: device.id,
+                    child: Text(device.name, overflow: TextOverflow.ellipsis),
+                  ),
+                if (missing)
+                  DropdownMenuItem<String?>(
+                    value: selected,
+                    child: const Text(
+                      'A device that is not connected',
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        if (devices.hasError || missing)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(
+              devices.hasError
+                  ? 'The list of microphones is unavailable.'
+                  : 'Until it is connected again, recordings use the system '
+                        'default.',
               style: TextStyle(fontSize: 11.5, color: c.secondary),
             ),
           ),

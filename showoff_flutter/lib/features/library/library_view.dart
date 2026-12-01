@@ -162,6 +162,9 @@ class _LibraryViewState extends ConsumerState<LibraryView> {
           _withSelected(_controller.reveal),
       on(LogicalKeyboardKey.keyE, meta: true): () =>
           _withSelected(_controller.openInEditor),
+      on(LogicalKeyboardKey.keyD, meta: true): () => _withSelected((item) {
+        if (item.recovered) unawaited(_controller.dismissRecovered(item));
+      }),
       on(LogicalKeyboardKey.backspace, meta: true): () =>
           _withSelected(_controller.delete),
       on(LogicalKeyboardKey.keyZ, meta: true): _controller.undoDelete,
@@ -333,6 +336,8 @@ class _LibraryViewState extends ConsumerState<LibraryView> {
                 _controller.select(item.id);
               },
               onOpen: () => _controller.openInEditor(item),
+              onDismissRecovered: () =>
+                  unawaited(_controller.dismissRecovered(item)),
               onDrag: () => unawaited(
                 ref.read(platformBridgeProvider).startFileDrag([
                   item.mediaPath,
@@ -430,6 +435,7 @@ class _Tile extends StatelessWidget {
     required this.selected,
     required this.onSelect,
     required this.onOpen,
+    required this.onDismissRecovered,
     required this.onDrag,
   });
 
@@ -438,6 +444,7 @@ class _Tile extends StatelessWidget {
   final bool selected;
   final VoidCallback onSelect;
   final VoidCallback onOpen;
+  final VoidCallback onDismissRecovered;
   final VoidCallback onDrag;
 
   @override
@@ -471,9 +478,22 @@ class _Tile extends StatelessWidget {
                   children: [
                     _Thumbnail(path: item.thumbPath, generation: generation),
                     if (item.kind == CaptureKind.video)
-                      const Align(
+                      Align(
                         alignment: Alignment.bottomLeft,
-                        child: _Badge('Video'),
+                        child: _Badge(
+                          item.durationMs == null
+                              ? 'Video'
+                              : formatDuration(item.durationMs!),
+                          icon: Icons.videocam,
+                          semanticsLabel: item.durationMs == null
+                              ? 'Video'
+                              : 'Video, ${formatDuration(item.durationMs!)}',
+                        ),
+                      ),
+                    if (item.recovered)
+                      Align(
+                        alignment: Alignment.topLeft,
+                        child: _RecoveredBadge(onDismiss: onDismissRecovered),
                       ),
                     if (item.edited)
                       const Align(
@@ -538,22 +558,90 @@ class _Thumbnail extends StatelessWidget {
 }
 
 class _Badge extends StatelessWidget {
-  const _Badge(this.label);
+  const _Badge(this.label, {this.icon, this.semanticsLabel});
 
   final String label;
+  final IconData? icon;
+  final String? semanticsLabel;
 
   @override
   Widget build(BuildContext context) {
+    return Semantics(
+      label: semanticsLabel,
+      container: semanticsLabel != null,
+      child: Container(
+        margin: const EdgeInsets.all(4),
+        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+        decoration: BoxDecoration(
+          color: const Color(0xB3000000),
+          borderRadius: BorderRadius.circular(4),
+        ),
+        child: ExcludeSemantics(
+          excluding: semanticsLabel != null,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (icon != null) ...[
+                Icon(icon, size: 11, color: const Color(0xFFFFFFFF)),
+                const SizedBox(width: 3),
+              ],
+              Text(
+                label,
+                style: const TextStyle(
+                  fontSize: 10.5,
+                  color: Color(0xFFFFFFFF),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Marks a recording finished after a crash, until it is opened or this is
+/// dismissed.
+class _RecoveredBadge extends StatelessWidget {
+  const _RecoveredBadge({required this.onDismiss});
+
+  final VoidCallback onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
     return Container(
       margin: const EdgeInsets.all(4),
-      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+      padding: const EdgeInsets.only(left: 6, right: 2),
       decoration: BoxDecoration(
-        color: const Color(0xB3000000),
+        color: c.accent,
         borderRadius: BorderRadius.circular(4),
       ),
-      child: Text(
-        label,
-        style: const TextStyle(fontSize: 10.5, color: Color(0xFFFFFFFF)),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            'Recovered',
+            style: TextStyle(fontSize: 10.5, color: c.onAccent),
+          ),
+          Semantics(
+            button: true,
+            label: 'Dismiss recovered',
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              // A raw listener: the tile's double-tap recogniser would
+              // otherwise hold this tap back.
+              child: Listener(
+                behavior: HitTestBehavior.opaque,
+                onPointerUp: (_) => onDismiss(),
+                child: Padding(
+                  padding: const EdgeInsets.all(2),
+                  child: Icon(Icons.close, size: 11, color: c.onAccent),
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -642,7 +730,7 @@ class _Preview extends StatelessWidget {
               children: [
                 Expanded(
                   child: Image.file(
-                    // A video's frames arrive with recording; show its poster.
+                    // No video player here: a recording shows its poster.
                     File(still ? item.mediaPath : item.thumbPath),
                     key: ValueKey((item.mediaPath, generation)),
                     fit: BoxFit.contain,
@@ -668,7 +756,10 @@ class _Preview extends StatelessWidget {
                 Text(
                   [
                     formatCaptureTime(item.created),
+                    if (item.recovered) 'Recovered',
                     if (item.edited) 'Edited',
+                    if (item.durationMs != null)
+                      formatDuration(item.durationMs!),
                     '${item.widthPx} × ${item.heightPx} px',
                     formatBytes(item.bytes),
                     if (source.isNotEmpty) source,
@@ -721,7 +812,7 @@ class _ActionBar extends StatelessWidget {
                     onPressed: item == null ? null : onPreview,
                   ),
                   ActionButton(
-                    label: 'Edit',
+                    label: item?.kind == CaptureKind.video ? 'Open' : 'Edit',
                     shortcut: 'Return',
                     onPressed: on(controller.openInEditor),
                   ),
@@ -746,6 +837,12 @@ class _ActionBar extends StatelessWidget {
                     danger: true,
                     onPressed: on(controller.delete),
                   ),
+                  if (item != null && item.recovered)
+                    ActionButton(
+                      label: 'Dismiss Recovered',
+                      shortcut: '⌘D',
+                      onPressed: on(controller.dismissRecovered),
+                    ),
                 ],
               ),
             ),
@@ -869,6 +966,15 @@ String formatCaptureTime(DateTime time, {DateTime? now}) {
   if (days == 1) return 'Yesterday $clock';
   final date = '${time.day} ${_months[time.month - 1]}';
   return time.year == now.year ? '$date $clock' : '$date ${time.year}';
+}
+
+/// A recording's length: `0:07`, `12:30`, `1:02:03`.
+String formatDuration(int ms) {
+  final total = ms ~/ 1000;
+  final h = total ~/ 3600;
+  final m = total % 3600 ~/ 60;
+  final s = (total % 60).toString().padLeft(2, '0');
+  return h > 0 ? '$h:${m.toString().padLeft(2, '0')}:$s' : '$m:$s';
 }
 
 /// A file size, briefly.

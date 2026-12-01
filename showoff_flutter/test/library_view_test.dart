@@ -25,7 +25,9 @@ void main() {
     expect(find.text('12 captures'), findsOneWidget);
     expect(find.text(newest), findsNWidgets(2));
     expect(find.text('Xcode: AppDelegate.swift'), findsNWidgets(2));
-    expect(find.text('Video'), findsNWidgets(2));
+    // The two videos show their length.
+    expect(find.text('0:43'), findsOneWidget);
+    expect(find.text('1:28'), findsOneWidget);
     expect(container.read(libraryProvider).selectedId, core.items.first.id);
     // Every action shows its shortcut.
     for (final keys in [
@@ -78,7 +80,7 @@ void main() {
 
     await pressCommand(tester, LogicalKeyboardKey.digit2);
     expect(find.text('10 captures'), findsOneWidget);
-    expect(find.text('Video'), findsNothing);
+    expect(find.byIcon(Icons.videocam), findsNothing);
 
     await pressCommand(tester, LogicalKeyboardKey.digit1);
     expect(find.text('12 captures'), findsOneWidget);
@@ -409,5 +411,129 @@ void main() {
     expect(formatCaptureTime(DateTime(2026, 3, 2, 8), now: now), '2 Mar 08:00');
     expect(formatCaptureTime(DateTime(2025, 3, 2, 8), now: now), '2 Mar 2025');
     expect(formatBytes(2400000), '2.4 MB');
+  });
+
+  group('recordings', () {
+    testWidgets('a video shows its length and opens in the player', (
+      tester,
+    ) async {
+      final core = FakeCore.seeded(count: 2);
+      final video = core.addItem(
+        title: 'Screen recording',
+        kind: CaptureKind.video,
+        durationMs: 3723000,
+      );
+      final container = await pumpWindow(tester, core, const LibraryView());
+      expect(container.read(libraryProvider).selectedId, video.id);
+      expect(find.text('1:02:03'), findsOneWidget);
+      expect(semanticsLabelled('Video, 1:02:03'), findsOneWidget);
+      expect(find.text('Open'), findsOneWidget, reason: 'not Edit');
+      expect(find.text('Edit'), findsNothing);
+
+      await press(tester, LogicalKeyboardKey.space);
+      expect(find.textContaining('1:02:03 · '), findsWidgets);
+      await press(tester, LogicalKeyboardKey.escape);
+
+      await press(tester, LogicalKeyboardKey.enter);
+      expect(core.opened, [video.id]);
+      expect(core.uiRequests, isEmpty, reason: 'no still editor');
+      expect(core.sessions, isEmpty);
+      expect(find.textContaining('in the default player'), findsOneWidget);
+
+      // A still still opens the editor.
+      await press(tester, LogicalKeyboardKey.arrowRight);
+      expect(find.text('Edit'), findsOneWidget);
+      await tester.tap(find.text('Edit'));
+      await tester.pumpAndSettle();
+      expect(core.uiRequests.single.action, UiAction.editorOpen);
+    });
+
+    testWidgets('copy, save as, reveal and delete work on a video', (
+      tester,
+    ) async {
+      final core = FakeCore();
+      final info = await core.info();
+      final video = core.addItem(title: 'Clip', kind: CaptureKind.video);
+      final bridge = FakeBridge(savePath: '${info.dataDir}/out.mp4');
+      await pumpWindow(tester, core, const LibraryView(), bridge: bridge);
+
+      await pressCommand(tester, LogicalKeyboardKey.keyC);
+      expect(core.clipboard, [video.id]);
+      await pressCommand(tester, LogicalKeyboardKey.keyS);
+      await tester.pump(PlatformBridge.panelKeyGrace);
+      expect(bridge.suggestedNames, ['Clip.mp4']);
+      expect(core.exported, ['${info.dataDir}/out.mp4']);
+      await pressCommand(tester, LogicalKeyboardKey.keyR);
+      expect(core.revealed, [video.id]);
+
+      await pressCommand(tester, LogicalKeyboardKey.backspace);
+      await tester.pump(LibraryController.undoWindow);
+      await tester.pumpAndSettle();
+      expect(core.items, isEmpty);
+      expect(find.text('No captures yet'), findsOneWidget);
+    });
+
+    testWidgets('a recovered recording is marked until it is opened', (
+      tester,
+    ) async {
+      final core = FakeCore.seeded(count: 2);
+      await pumpWindow(tester, core, const LibraryView());
+      final item = core.addRecovered(title: 'Cut-off recording');
+      await tester.pumpAndSettle();
+      expect(find.text('Recovered'), findsOneWidget);
+      expect(find.text('Dismiss Recovered'), findsNothing);
+
+      // Select it (it is the newest), then open it.
+      await press(tester, LogicalKeyboardKey.home);
+      expect(find.text('Dismiss Recovered'), findsOneWidget);
+      await press(tester, LogicalKeyboardKey.enter);
+      expect(core.opened, [item.id]);
+      expect(core.items.firstWhere((i) => i.id == item.id).recovered, isFalse);
+      expect(find.text('Recovered'), findsNothing);
+      expect(find.text('Dismiss Recovered'), findsNothing);
+    });
+
+    testWidgets('a recovered mark can be dismissed by click or by ⌘D', (
+      tester,
+    ) async {
+      final core = FakeCore();
+      final older = core.addRecovered(title: 'Older');
+      final newer = core.addRecovered(title: 'Newer');
+      await pumpWindow(tester, core, const LibraryView());
+      expect(find.text('Recovered'), findsNWidgets(2));
+
+      // The newest is selected: ⌘D dismisses its mark.
+      await pressCommand(tester, LogicalKeyboardKey.keyD);
+      expect(core.items.firstWhere((i) => i.id == newer.id).recovered, isFalse);
+      expect(find.text('Recovered'), findsOneWidget);
+      expect(find.text('Kept “Newer”'), findsOneWidget);
+
+      await tester.tap(semanticsLabelled('Dismiss recovered'));
+      await tester.pumpAndSettle();
+      expect(core.items.firstWhere((i) => i.id == older.id).recovered, isFalse);
+      expect(find.text('Recovered'), findsNothing);
+      expect(core.opened, isEmpty, reason: 'dismissed, not opened');
+    });
+
+    testWidgets('a recording finished elsewhere appears at once', (
+      tester,
+    ) async {
+      final core = FakeCore.seeded(count: 1);
+      await pumpWindow(tester, core, const LibraryView());
+      await core.recordStart(const CaptureTarget.display(1));
+      core.advanceRecording(const Duration(seconds: 5));
+      await core.recordStop();
+      await tester.pumpAndSettle();
+      expect(find.text('Display recording'), findsOneWidget);
+      expect(find.text('0:05'), findsOneWidget);
+      expect(find.text('2 captures'), findsOneWidget);
+    });
+
+    test('lengths read briefly', () {
+      expect(formatDuration(0), '0:00');
+      expect(formatDuration(7400), '0:07');
+      expect(formatDuration(750000), '12:30');
+      expect(formatDuration(3723000), '1:02:03');
+    });
   });
 }

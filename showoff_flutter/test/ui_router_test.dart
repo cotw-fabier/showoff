@@ -60,6 +60,14 @@ void main() {
     await core.close();
   });
 
+  // editor.open looks the capture up first (a recording goes to the
+  // player), so the router answers after a round trip to the core, whose
+  // stream was made outside the test's fake clock.
+  Future<void> routed(WidgetTester tester) async {
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pump();
+  }
+
   Future<void> show(WidgetTester tester, _Window window) async {
     tester.view.physicalSize = const Size(900, 640);
     tester.view.devicePixelRatio = 1;
@@ -114,7 +122,7 @@ void main() {
     await core.uiRequest(UiAction.editorOpen, args: {'id': first.id});
     await core.uiRequest(UiAction.editorOpen, args: {'id': first.id});
     await core.uiRequest(UiAction.editorOpen, args: {'id': second.id});
-    await tester.pump();
+    await routed(tester);
     expect(windows.opened, hasLength(2), reason: 'one editor per capture');
     expect(windows.opened.first.shown, 1);
 
@@ -137,11 +145,24 @@ void main() {
       UiAction.editorOpen,
       args: {'id': core.items.first.id},
     );
-    await tester.pump();
+    await routed(tester);
     await show(tester, windows.opened.single);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pump();
     expect(windows.opened.single.isDestroyed, isTrue);
+  });
+
+  testWidgets('editor.open on a recording opens it in the player, and '
+      'acknowledges a recovered one', (tester) async {
+    final video = core.addItem(title: 'Clip', kind: CaptureKind.video);
+    final recovered = core.addRecovered();
+    await core.uiRequest(UiAction.editorOpen, args: {'id': video.id});
+    await core.uiRequest(UiAction.editorOpen, args: {'id': recovered.id});
+    await routed(tester);
+    expect(windows.opened, isEmpty, reason: 'no editor for a video yet');
+    expect(core.opened, [video.id, recovered.id]);
+    expect((await core.libraryGet(recovered.id)).recovered, isFalse);
+    expect(core.sessions, isEmpty);
   });
 
   testWidgets('a closed window opens again', (tester) async {
@@ -159,7 +180,7 @@ void main() {
     await core.uiRequest(UiAction.overlayOpen, args: {'mode': 'window'});
     await core.uiRequest(UiAction.editorOpen);
     await core.uiRequest('from.the.future');
-    await tester.pump();
+    await routed(tester);
     expect(windows.opened, isEmpty);
   });
 
