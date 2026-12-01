@@ -2,8 +2,10 @@ import CoreGraphics
 import Foundation
 
 // The contract of wave 20261130153507 (docs/notes/WAVE_20261130153507.md), with
-// the additions of waves 20261130195709 (WAVE_20261130195709.md) and
-// 20261130221546 (WAVE_20261130221546.md, the video editor), as Swift sees it. Field names are the wire names in camelCase; the coders
+// the additions of waves 20261130195709 (WAVE_20261130195709.md),
+// 20261130221546 (WAVE_20261130221546.md, the video editor) and later (the
+// live annotation types of wave 20261201065826 are in LiveLogic.swift), as
+// Swift sees it. Field names are the wire names in camelCase; the coders
 // convert to and from snake_case. Fields Swift does not read are left out or
 // optional, so an addition on the core side never breaks decoding here.
 
@@ -99,6 +101,21 @@ enum CoreOp: UInt32 {
   case showStop = 172
   case showCancel = 173
   case showHitTest = 174
+  // Live annotation (wave 20261201065826). All Swift's: the overlay, the
+  // toolbar, the status menu. 193 to 199 are reserved.
+  case liveStart = 180
+  case liveMode = 181
+  case liveTool = 182
+  case liveGesture = 183
+  case liveAnnot = 184
+  case liveClear = 185
+  case liveUndo = 186
+  case liveRedo = 187
+  case liveHitTest = 188
+  case livePointer = 189
+  case liveStop = 190
+  case liveScene = 191
+  case liveLens = 192
 }
 
 /// An error from the core, or from the transport (`code == "transport"`).
@@ -288,6 +305,19 @@ struct CoreSettings: Codable {
   // The live show (wave 20261201054417).
   var showStageDisplay: UInt32?
   var showHotkeyMods: String?
+  // Live annotation (wave 20261201065826).
+  var liveDrawShortcut: String?
+  var liveFade: Bool?
+  var liveFadeHoldMs: UInt32?
+  var liveFadeOutMs: UInt32?
+  var liveColor: String?
+  var liveWidth: Double?
+  var liveLensZoom: Double?
+  /// Diameter in points.
+  var liveLensSize: UInt32?
+  /// Diameter in points.
+  var liveSpotlightSize: UInt32?
+  var liveKeepInRecording: Bool?
 
   /// What Swift assumes until the core has answered `settings.get`.
   static let fallback = CoreSettings(primaryShortcut: "cmd+shift+2", showThumbnail: true)
@@ -621,4 +651,8 @@ enum CoreEvent {
   case exportProgress(ExportJob)
   // Wave 20261201054417.
   case showState(ShowState?)
+  // Wave 20261201065826 (types in LiveLogic.swift).
+  case liveState(LiveState?)
+  case liveScene(LiveScene)
+  case liveGeometry(LiveGeometry)
 }

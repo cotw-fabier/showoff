@@ -398,6 +398,11 @@ final class RecordingController {
 
   var keyModeActive: Bool { model.keyMode }
 
+  /// Live annotation runs: the HUD's "Drawing" chip.
+  func setDrawing(_ on: Bool) {
+    if model.drawing != on { model.drawing = on }
+  }
+
   /// The primary shortcut while recording.
   func toggleKeyMode() {
     if model.keyMode { leaveKeyMode() } else { enterKeyMode() }

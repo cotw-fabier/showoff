@@ -53,6 +53,9 @@ final class OverlayController {
   var onRecord: ((CaptureTarget) -> Void)?
   /// Video mode was chosen: warm the recorder (`record.prepare`).
   var onVideoChosen: (() -> Void)?
+  /// The overlay opened (true) or closed (false). Live annotation's drawing
+  /// keys step aside while it is up (wave 20261201065826).
+  var onOpenChanged: ((Bool) -> Void)?
 
   // Hooks for the latency bench (OverlayBench.swift). Unused otherwise.
   var benchPatch = false
@@ -170,6 +173,7 @@ final class OverlayController {
       return
     }
     isOpen = true
+    onOpenChanged?(true)
     session += 1
     mode = requested
     video = startInVideo && pick == nil
@@ -204,6 +208,7 @@ final class OverlayController {
     }
     CATransaction.flush()
     keys.deactivate()
+    onOpenChanged?(false)
     if let pending = pick {
       pick = nil
       pending(nil, nil)

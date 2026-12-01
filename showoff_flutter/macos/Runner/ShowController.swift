@@ -391,6 +391,11 @@ final class ShowController {
 
   var keyModeActive: Bool { model.keyMode }
 
+  /// Live annotation runs: the HUD's "Drawing" chip.
+  func setDrawing(_ on: Bool) {
+    if model.drawing != on { model.drawing = on }
+  }
+
   func toggleKeyMode() {
     if model.keyMode { leaveKeyMode() } else { enterKeyMode() }
   }

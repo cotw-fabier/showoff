@@ -32,6 +32,13 @@ final class StatusItemController: NSObject, NSMenuDelegate {
   // The live show (wave 20261201054417).
   var onStopShow: (() -> Void)?
   var onToggleShowPause: (() -> Void)?
+  // Live annotation (wave 20261201065826).
+  var onAnnotate: (() -> Void)?
+  var onClearDrawings: (() -> Void)?
+  /// `live_draw_shortcut`, shown beside "Annotate Screen".
+  var liveShortcut = "ctrl+alt+a"
+  /// The live annotation state, nil when it is off.
+  private var live: LiveState?
   /// A short message in the corner (the thumbnail's notice).
   var onNotice: ((String) -> Void)?
 
@@ -95,6 +102,10 @@ final class StatusItemController: NSObject, NSMenuDelegate {
   }
 
   /// One `export.progress` event, or a job from `export.jobs`.
+  func setLive(_ state: LiveState?) {
+    live = state
+  }
+
   func updateJob(_ job: ExportJob) {
     let before = jobs[job.id]
     jobs[job.id] = job
@@ -260,6 +271,17 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     add(menu, "Capture Last Region", #selector(captureLastRegion))
     let record = add(menu, "Record Video\u{2026}", #selector(recordVideo))
     record.isEnabled = recording == nil && showPhase == nil
+    menu.addItem(.separator())
+    // Live annotation: on, or flips drawing mode and click-through.
+    let annotate = add(menu, "Annotate Screen", #selector(annotate))
+    Self.applyShortcut(liveShortcut, to: annotate)
+    annotate.state = live?.isDrawing == true ? .on : .off
+    annotate.toolTip =
+      live == nil
+      ? "Draw over every display. Press it again for click-through."
+      : live?.isDrawing == true ? "Drawing now: switch to click-through." : "Click-through now: draw again."
+    let clearDrawings = add(menu, "Clear Drawings", #selector(clearDrawings))
+    clearDrawings.isEnabled = (live?.objects ?? 0) > 0
     menu.addItem(.separator())
 
     let header = NSMenuItem(title: "Recent Captures", action: nil, keyEquivalent: "")
@@ -430,6 +452,8 @@ final class StatusItemController: NSObject, NSMenuDelegate {
   @objc private func captureDisplay() { onOpenOverlay?(.display) }
   @objc private func captureLastRegion() { onCaptureLastRegion?() }
   @objc private func recordVideo() { onRecordVideo?() }
+  @objc private func annotate() { onAnnotate?() }
+  @objc private func clearDrawings() { onClearDrawings?() }
   @objc private func stopRecording() { onStopRecording?() }
   @objc private func togglePause() { onTogglePause?() }
   @objc private func addMarker() { onMarker?() }

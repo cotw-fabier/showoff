@@ -1,4 +1,5 @@
 import AppKit
+import CoreVideo
 import IOSurface
 
 // ============================================================================
@@ -74,6 +75,25 @@ import IOSurface
 // source as failed.
 //   SHOWOFF_SWIFT_FAKE_SCRIPT="1=show,6=showkey:2,9=showkey:3,12=shownext,14=hot:capture.overlay,14.3=hot:showhud.key.1,18=hot:showhud.key.s,22=quit"
 //
+// Live annotation (wave 20261201065826): live.* (180 to 192). A fake session
+// in global points: gestures make objects whose display lists are built here
+// (stroke outlines flattened to polygons, ellipses, text, mattes), one undo
+// step per gesture, select / move / remove / set_text, clear, undo, redo,
+// hit test, fade (objects removed after hold + out), the end of the session
+// when the screen is empty, no pointer tool is on and the mode is pointing.
+// `live.lens` presents a generated test-pattern IOSurface on the lens token
+// 30 times a second (no screen is captured). Script entries: `live` (start,
+// drawing), `livepoint` (click-through), `livedraw` (drawing), `livestroke`
+// (a wave across the main display as gestures would make it), `liveshapes`
+// (a rectangle, an ellipse, an arrow, a highlight, a step, a text and a
+// spotlight), `livefade` (fade on, then a stroke), `livegeom:<dx>:<dy>`
+// (every object so far belongs to fake window 4242, offset by dx, dy and
+// clipped to the main display's left half), `livehide` (that window
+// minimised), `livetext` (a text object being typed), `livelaser`,
+// `livespot`, `livelens` (pointer tools), `liverec` (as if a recording
+// kept the strokes), `liveclear`, `liveundo`, `livestop`.
+//   SHOWOFF_SWIFT_FAKE_SCRIPT="1=live,2=liveshapes,3=livestroke,5=livegeom:120:40,7=livehide,8=livegeom:0:0,9=livepoint,10=livelaser,12=liveclear,13=livestop,14=quit"
+//
 // Files go under SHOWOFF_DATA_DIR (or the temp directory) in `swift-fake/`.
 // Nothing touches the pasteboard, Finder or the real library.
 // ============================================================================
@@ -136,6 +156,8 @@ final class CoreFake {
   private var showSwitches: [[String: Any]] = []
   private var showHotkeysFailed: [String] = []
   private var showLost = false
+  // The fake live annotation (wave 20261201065826).
+  private var liveFake = FakeLive()
 
   init(client: CoreClient, scenario: String) {
     self.client = client
@@ -220,6 +242,8 @@ final class CoreFake {
           } else if what == "showlost" {
             showLost = true
             showEmit()
+          } else if what.hasPrefix("live") {
+            liveScript(what)
           } else if what.hasPrefix("hot:") {
             event("hotkey.pressed", ["id": String(what.dropFirst(4)), "at_unix_us": Int(Date().timeIntervalSince1970 * 1e6)])
           }
@@ -418,6 +442,9 @@ final class CoreFake {
     case .showCreate, .showGet, .showStart, .showSwitch, .showNext, .showPrev, .showPause, .showResume, .showMarker,
       .showStop, .showCancel:
       answerShow(op, id: id, request: request)
+    case .liveStart, .liveMode, .liveTool, .liveGesture, .liveAnnot, .liveClear, .liveUndo, .liveRedo, .liveHitTest,
+      .livePointer, .liveStop, .liveScene, .liveLens:
+      answerLive(op, id: id, request: request)
     default:
       fail(id, "unsupported", "the Swift fake does not implement \(op)")
     }
@@ -507,7 +534,7 @@ final class CoreFake {
       ok(id, [:])
       event("show.state", ["state": NSNull()])
     default:
-      fail(id, "unsupported", "the Swift fake does not implement \(op)")
+      answerLive(op, id: id, request: request)
     }
   }
 
@@ -1211,5 +1238,553 @@ final class CoreFake {
     guard let image = context.makeImage() else { return }
     let rep = NSBitmapImageRep(cgImage: image)
     try? rep.representation(using: .png, properties: [:])?.write(to: url)
+  }
+}
+
+// MARK: - The fake live annotation (wave 20261201065826)
+
+/// The fake live session's state. DEBUG STAND-IN.
+struct FakeLive {
+  var on = false
+  var mode = "drawing"
+  var tool = "pen"
+  var color = "#ff3b30ff"
+  var width = 6.0
+  var fade = false
+  var pointer = "none"
+  var recording = false
+  var objects: [[String: Any]] = []
+  var undo: [[[String: Any]]] = []
+  var redo: [[[String: Any]]] = []
+  var selection: [UInt64] = []
+  var editing: UInt64?
+  var nextId: UInt64 = 1
+  var gestureTool = ""
+  var gesturePoints: [CGPoint] = []
+  var gestureObject: UInt64?
+  var owner: UInt32?
+  var geometry: [String: Any]?
+  var lensTimer: Timer?
+  var lensToken: Int64 = 0
+  var lensSurface: IOSurface?
+}
+
+extension CoreFake {
+  fileprivate func answerLive(_ op: CoreOp, id: UInt64, request: [String: Any]) {
+    switch op {
+    case .liveStart:
+      if !liveFake.on {
+        liveFake.on = true
+        liveFake.mode = request["mode"] as? String ?? "drawing"
+        if let pointer = request["pointer"] as? String { liveFake.pointer = pointer }
+      }
+      ok(id, liveState())
+      liveEmit()
+    case .liveMode:
+      guard liveFake.on else { return fail(id, "invalid_state", "live annotation is off") }
+      liveFake.mode = request["mode"] as? String ?? liveFake.mode
+      if liveFake.mode == "pointing" { liveFake.editing = nil }
+      ok(id, liveState())
+      liveEmit()
+    case .liveTool:
+      guard liveFake.on else { return fail(id, "invalid_state", "live annotation is off") }
+      if let tool = request["tool"] as? String { liveFake.tool = tool }
+      if let color = request["color"] as? String { liveFake.color = color }
+      if let width = request["width"] as? Double { liveFake.width = width }
+      if let fade = request["fade"] as? Bool { liveFake.fade = fade }
+      if let pointer = request["pointer"] as? String { liveFake.pointer = pointer }
+      ok(id, liveState())
+      liveEmit()
+    case .liveGesture:
+      guard liveFake.on else { return fail(id, "invalid_state", "live annotation is off") }
+      let point = request["point"] as? [String: Any] ?? [:]
+      let p = CGPoint(x: point["x"] as? Double ?? 0, y: point["y"] as? Double ?? 0)
+      let changed = liveGesture(request["phase"] as? String ?? "", p)
+      ok(id, ["state": liveState(), "scene_changed": changed])
+      if changed { liveEmit() }
+    case .liveAnnot:
+      guard liveFake.on else { return fail(id, "invalid_state", "live annotation is off") }
+      let command = request["command"] as? [String: Any] ?? [:]
+      var touched: [UInt64] = []
+      liveAnnot(command, touched: &touched)
+      ok(id, ["state": liveState(), "touched": touched])
+      liveEmit()
+    case .liveClear:
+      guard liveFake.on else { return fail(id, "invalid_state", "live annotation is off") }
+      liveSnapshot()
+      liveFake.objects = []
+      liveFake.selection = []
+      ok(id, liveState())
+      liveEmit()
+    case .liveUndo, .liveRedo:
+      guard liveFake.on else { return fail(id, "invalid_state", "live annotation is off") }
+      if op == .liveUndo, let previous = liveFake.undo.popLast() {
+        liveFake.redo.append(liveFake.objects)
+        liveFake.objects = previous
+      } else if op == .liveRedo, let next = liveFake.redo.popLast() {
+        liveFake.undo.append(liveFake.objects)
+        liveFake.objects = next
+      }
+      liveFake.selection = []
+      ok(id, liveState())
+      liveEmit()
+    case .liveHitTest:
+      let point = request["point"] as? [String: Any] ?? [:]
+      let p = CGPoint(x: point["x"] as? Double ?? 0, y: point["y"] as? Double ?? 0)
+      ok(id, ["ids": liveHit(p).map { [$0] } ?? []])
+    case .livePointer:
+      ok(id, [:])
+    case .liveStop:
+      liveEnd()
+      ok(id, [:])
+    case .liveScene:
+      ok(id, liveScene())
+    case .liveLens:
+      liveLens(request, reply: id)
+    default:
+      fail(id, "unsupported", "the Swift fake does not implement \(op)")
+    }
+  }
+
+  fileprivate func liveScript(_ what: String) {
+    let main = CGDisplayBounds(CGMainDisplayID())
+    func at(_ fx: Double, _ fy: Double) -> CGPoint {
+      CGPoint(x: main.minX + main.width * fx, y: main.minY + main.height * fy)
+    }
+    func drag(_ tool: String, _ points: [CGPoint]) {
+      liveFake.tool = tool
+      for (i, p) in points.enumerated() {
+        _ = liveGesture(i == 0 ? "begin" : i == points.count - 1 ? "end" : "move", p)
+      }
+    }
+    switch what {
+    case "live":
+      liveFake.on = true
+      liveFake.mode = "drawing"
+    case "livepoint": liveFake.mode = "pointing"
+    case "livedraw": liveFake.mode = "drawing"
+    case "livestroke":
+      drag("pen", (0...60).map { i in at(0.15 + 0.6 * Double(i) / 60, 0.55 + 0.08 * sin(Double(i) / 5)) })
+    case "liveshapes":
+      drag("rectangle", [at(0.1, 0.15), at(0.2, 0.2), at(0.3, 0.3)])
+      drag("ellipse", [at(0.35, 0.15), at(0.5, 0.32)])
+      drag("arrow", [at(0.55, 0.35), at(0.7, 0.18)])
+      drag("highlight", [at(0.1, 0.38), at(0.3, 0.42)])
+      drag("step", [at(0.75, 0.2), at(0.75, 0.2)])
+      drag("text", [at(0.1, 0.45), at(0.1, 0.45)])
+      if let id = liveFake.editing { liveSetText(id, "Hello from the fake") }
+      liveFake.editing = nil
+      drag("spotlight", [at(0.6, 0.6), at(0.85, 0.85)])
+    case "livefade":
+      liveFake.fade = true
+      drag("pen", (0...30).map { i in at(0.2 + 0.4 * Double(i) / 30, 0.7) })
+    case "livetext":
+      drag("text", [at(0.4, 0.5), at(0.4, 0.5)])
+    case "livehide":
+      if var g = liveFake.geometry {
+        g["visible"] = false
+        liveFake.geometry = g
+        event("live.geometry", ["windows": [g]])
+      }
+    case "livelaser": liveFake.pointer = liveFake.pointer == "laser" ? "none" : "laser"
+    case "livespot": liveFake.pointer = liveFake.pointer == "spotlight" ? "none" : "spotlight"
+    case "livelens": liveFake.pointer = liveFake.pointer == "lens" ? "none" : "lens"
+    case "liverec": liveFake.recording.toggle()
+    case "liveclear":
+      liveSnapshot()
+      liveFake.objects = []
+    case "liveundo":
+      if let previous = liveFake.undo.popLast() { liveFake.objects = previous }
+    case "livestop":
+      liveEnd()
+      return
+    default:
+      if what.hasPrefix("livegeom:") {
+        let parts = what.dropFirst(9).split(separator: ":").compactMap { Double($0) }
+        let dx = parts.first ?? 0
+        let dy = parts.count > 1 ? parts[1] : 0
+        liveFake.owner = 4242
+        for i in liveFake.objects.indices { liveFake.objects[i]["owner"] = ["window": 4242] }
+        let clip = CGRect(x: main.minX, y: main.minY, width: main.width / 2, height: main.height)
+        let g: [String: Any] = [
+          "window": 4242, "dx": dx, "dy": dy, "visible": true,
+          "clip": [["x": clip.minX, "y": clip.minY, "width": clip.width, "height": clip.height]],
+        ]
+        liveFake.geometry = g
+        liveEmit()
+        event("live.geometry", ["windows": [g]])
+        return
+      }
+      return log("\(what): unknown live script entry")
+    }
+    liveEmit()
+  }
+
+  private func liveState() -> [String: Any] {
+    var state: [String: Any] = [
+      "state": liveFake.mode, "tool": liveFake.tool, "color": liveFake.color, "width": liveFake.width,
+      "fade": liveFake.fade, "pointer": liveFake.pointer, "objects": liveFake.objects.count,
+      "can_undo": !liveFake.undo.isEmpty, "can_redo": !liveFake.redo.isEmpty, "recording": liveFake.recording,
+      "hotkeys_failed": [String](),
+    ]
+    if let editing = liveFake.editing { state["editing_text"] = editing }
+    return state
+  }
+
+  private func liveScene() -> [String: Any] {
+    ["objects": liveFake.objects, "selection": liveFake.selection]
+  }
+
+  /// `live.state` and `live.scene`; the session ends when the screen is
+  /// empty, no pointer tool is on and the mode is click-through.
+  private func liveEmit() {
+    guard liveFake.on else { return }
+    if liveFake.mode == "pointing", liveFake.objects.isEmpty, liveFake.pointer == "none" {
+      liveEnd()
+      return
+    }
+    event("live.state", ["state": liveState()])
+    event("live.scene", liveScene())
+  }
+
+  private func liveEnd() {
+    let was = liveFake.on
+    liveFake.lensTimer?.invalidate()
+    liveFake = FakeLive()
+    if was { event("live.state", ["state": NSNull()]) }
+  }
+
+  private func liveSnapshot() {
+    liveFake.undo.append(liveFake.objects)
+    liveFake.redo = []
+  }
+
+  // MARK: Gestures
+
+  private func liveGesture(_ phase: String, _ p: CGPoint) -> Bool {
+    switch phase {
+    case "begin":
+      liveFake.gestureTool = liveFake.tool
+      liveFake.gesturePoints = [p]
+      liveFake.gestureObject = nil
+      if liveFake.tool == "select" {
+        liveFake.selection = liveHit(p).map { [$0] } ?? []
+        return true
+      }
+      if ["text", "callout", "step"].contains(liveFake.tool) { return false }
+      liveSnapshot()
+      return liveBuild()
+    case "move":
+      guard !liveFake.gesturePoints.isEmpty else { return false }
+      let last = liveFake.gesturePoints.last ?? p
+      liveFake.gesturePoints.append(p)
+      if liveFake.gestureTool == "select" {
+        guard let id = liveFake.selection.first else { return false }
+        liveMove(id, dx: p.x - last.x, dy: p.y - last.y)
+        return true
+      }
+      return liveBuild()
+    case "end":
+      guard !liveFake.gesturePoints.isEmpty else { return false }
+      liveFake.gesturePoints.append(p)
+      defer { liveFake.gesturePoints = [] }
+      switch liveFake.gestureTool {
+      case "select": return false
+      case "text", "callout", "step":
+        liveSnapshot()
+        _ = liveBuild()
+        if liveFake.gestureTool != "step" { liveFake.editing = liveFake.gestureObject }
+        return true
+      default:
+        let changed = liveBuild()
+        if liveFake.fade, let id = liveFake.gestureObject { liveScheduleFade(id) }
+        return changed
+      }
+    case "cancel":
+      if liveFake.gestureObject != nil, let previous = liveFake.undo.popLast() { liveFake.objects = previous }
+      liveFake.gesturePoints = []
+      return true
+    default:
+      return false
+    }
+  }
+
+  /// (Re)builds the object the running gesture makes.
+  private func liveBuild() -> Bool {
+    let points = liveFake.gesturePoints
+    guard let first = points.first, let last = points.last else { return false }
+    let color = liveFake.color
+    let width = liveFake.width
+    let box = CGRect(
+      x: min(first.x, last.x), y: min(first.y, last.y), width: abs(last.x - first.x), height: abs(last.y - first.y))
+    var prims: [[String: Any]] = []
+    switch liveFake.gestureTool {
+    case "pen":
+      let path = CGMutablePath()
+      path.addLines(between: points.count == 1 ? [first, first.applying(.init(translationX: 0.01, y: 0))] : points)
+      prims = Self.strokePolygons(path, width: width).map { ["kind": "polygon", "points": $0, "fill": color] }
+    case "line", "arrow":
+      let path = CGMutablePath()
+      path.move(to: first)
+      path.addLine(to: last)
+      prims = Self.strokePolygons(path, width: width).map { ["kind": "polygon", "points": $0, "fill": color] }
+      if liveFake.gestureTool == "arrow", first != last {
+        let angle = atan2(last.y - first.y, last.x - first.x)
+        let len = max(width * 4, 14)
+        let head = [
+          [last.x + cos(angle) * len * 0.3, last.y + sin(angle) * len * 0.3],
+          [last.x - cos(angle - 0.5) * len, last.y - sin(angle - 0.5) * len],
+          [last.x - cos(angle + 0.5) * len, last.y - sin(angle + 0.5) * len],
+        ]
+        prims.append(["kind": "polygon", "points": head, "fill": color])
+      }
+    case "rectangle":
+      prims = [["kind": "rect", "rect": rect(box), "corner_radius": 8, "stroke": ["color": color, "width": width]]]
+    case "ellipse":
+      prims = [["kind": "ellipse", "rect": rect(box), "stroke": ["color": color, "width": width]]]
+    case "highlight":
+      prims = [
+        [
+          "kind": "polygon", "blend": "translucent", "fill": color,
+          "points": [[box.minX, box.minY], [box.maxX, box.minY], [box.maxX, box.maxY], [box.minX, box.maxY]],
+        ]
+      ]
+    case "spotlight":
+      prims = [["kind": "matte", "dim": 0.6, "holes": [["rect": rect(box), "shape": "ellipse", "corner_radius": 0]]]]
+    case "step":
+      let n = liveFake.objects.filter { ($0["fake_tool"] as? String) == "step" }.count + 1
+      let r = 18.0
+      prims = [
+        ["kind": "ellipse", "rect": rect(CGRect(x: first.x - r, y: first.y - r, width: 2 * r, height: 2 * r)), "fill": color],
+        [
+          "kind": "text", "rect": rect(CGRect(x: first.x - 6, y: first.y - 11, width: 12, height: 22)), "text": "\(n)",
+          "size": 18, "font": "bold", "color": "#ffffffff", "align": "center",
+        ],
+      ]
+    case "text", "callout":
+      let r = CGRect(x: first.x, y: first.y, width: 240, height: 34)
+      if liveFake.gestureTool == "callout" {
+        prims.append([
+          "kind": "polygon", "fill": color, "stroke": ["color": "#ffffffff", "width": 2],
+          "points": [
+            [r.minX - 8, r.minY - 6], [r.maxX + 8, r.minY - 6], [r.maxX + 8, r.maxY + 6], [r.minX + 40, r.maxY + 6],
+            [r.minX + 10, r.maxY + 30], [r.minX + 20, r.maxY + 6], [r.minX - 8, r.maxY + 6],
+          ],
+        ])
+      }
+      prims.append([
+        "kind": "text", "rect": rect(r), "text": "", "size": 24, "font": "regular",
+        "color": liveFake.gestureTool == "callout" ? "#ffffffff" : color, "align": "left",
+        "wrap": liveFake.gestureTool == "callout",
+      ])
+    default:
+      return false
+    }
+    if let id = liveFake.gestureObject, let index = liveFake.objects.firstIndex(where: { $0["id"] as? UInt64 == id }) {
+      liveFake.objects[index]["prims"] = prims
+    } else {
+      let id = liveFake.nextId
+      liveFake.nextId += 1
+      liveFake.gestureObject = id
+      var object: [String: Any] = ["id": id, "prims": prims, "fake_tool": liveFake.gestureTool]
+      if let owner = liveFake.owner { object["owner"] = ["window": owner] }
+      liveFake.objects.append(object)
+    }
+    return true
+  }
+
+  private func liveScheduleFade(_ id: UInt64) {
+    let hold = 2500
+    let out = 500
+    let start = UInt64(LiveLogic.localClockMs())
+    guard let index = liveFake.objects.firstIndex(where: { $0["id"] as? UInt64 == id }) else { return }
+    liveFake.objects[index]["fade"] = ["start_ms": start, "hold_ms": hold, "out_ms": out]
+    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(hold + out)) { [self] in
+      MainActor.assumeIsolated {
+        liveFake.objects.removeAll { $0["id"] as? UInt64 == id }
+        liveEmit()
+      }
+    }
+  }
+
+  private func liveAnnot(_ command: [String: Any], touched: inout [UInt64]) {
+    let id = (command["id"] as? NSNumber)?.uint64Value
+    switch command["kind"] as? String {
+    case "select":
+      liveFake.selection = (command["ids"] as? [NSNumber])?.map(\.uint64Value) ?? []
+    case "move":
+      guard let id else { return }
+      liveSnapshot()
+      liveMove(id, dx: command["dx"] as? Double ?? 0, dy: command["dy"] as? Double ?? 0)
+      touched = [id]
+    case "remove":
+      guard let id else { return }
+      liveSnapshot()
+      liveFake.objects.removeAll { $0["id"] as? UInt64 == id }
+      liveFake.selection.removeAll { $0 == id }
+      touched = [id]
+    case "set_text":
+      guard let id else { return }
+      liveSetText(id, command["text"] as? String ?? "")
+      liveFake.editing = nil
+      touched = [id]
+    case "update":
+      guard let id, let shape = command["shape"] as? [String: Any], shape["kind"] as? String == "text" else { return }
+      liveSetText(id, shape["text"] as? String ?? "")
+      liveFake.editing = nil
+      touched = [id]
+    default:
+      log("live.annot: \(command["kind"] ?? "?") not faked")
+    }
+  }
+
+  private func liveSetText(_ id: UInt64, _ text: String) {
+    guard let index = liveFake.objects.firstIndex(where: { $0["id"] as? UInt64 == id }) else { return }
+    if text.isEmpty {
+      liveFake.objects.remove(at: index)
+      return
+    }
+    var prims = liveFake.objects[index]["prims"] as? [[String: Any]] ?? []
+    for i in prims.indices where prims[i]["kind"] as? String == "text" { prims[i]["text"] = text }
+    liveFake.objects[index]["prims"] = prims
+  }
+
+  private func liveMove(_ id: UInt64, dx: Double, dy: Double) {
+    guard let index = liveFake.objects.firstIndex(where: { $0["id"] as? UInt64 == id }) else { return }
+    func shift(_ r: [String: Any]) -> [String: Any] {
+      var out = r
+      out["x"] = (r["x"] as? Double ?? 0) + dx
+      out["y"] = (r["y"] as? Double ?? 0) + dy
+      return out
+    }
+    var prims = liveFake.objects[index]["prims"] as? [[String: Any]] ?? []
+    for i in prims.indices {
+      if let points = prims[i]["points"] as? [[Double]] { prims[i]["points"] = points.map { [$0[0] + dx, $0[1] + dy] } }
+      if let r = prims[i]["rect"] as? [String: Any] { prims[i]["rect"] = shift(r) }
+      if let holes = prims[i]["holes"] as? [[String: Any]] {
+        prims[i]["holes"] = holes.map { hole in
+          var h = hole
+          if let r = hole["rect"] as? [String: Any] { h["rect"] = shift(r) }
+          return h
+        }
+      }
+    }
+    liveFake.objects[index]["prims"] = prims
+  }
+
+  private func liveHit(_ p: CGPoint) -> UInt64? {
+    for object in liveFake.objects.reversed() {
+      guard let data = try? JSONSerialization.data(withJSONObject: object["prims"] ?? []),
+        let prims = try? JSONDecoder().decode([LivePrim].self, from: data),
+        let box = LiveLogic.bounds(of: prims), box.insetBy(dx: -6, dy: -6).contains(p)
+      else { continue }
+      return object["id"] as? UInt64
+    }
+    return nil
+  }
+
+  /// The outline of `path` stroked at `width` (round caps and joins), as
+  /// polygons for a non-zero fill.
+  static func strokePolygons(_ path: CGPath, width: Double) -> [[[Double]]] {
+    let outline = path.copy(strokingWithWidth: width, lineCap: .round, lineJoin: .round, miterLimit: 10)
+    var out: [[[Double]]] = []
+    var current: [[Double]] = []
+    var last = CGPoint.zero
+    func close() {
+      if current.count >= 3 { out.append(current) }
+      current = []
+    }
+    outline.applyWithBlock { element in
+      let e = element.pointee
+      switch e.type {
+      case .moveToPoint:
+        close()
+        last = e.points[0]
+        current = [[last.x, last.y]]
+      case .addLineToPoint:
+        last = e.points[0]
+        current.append([last.x, last.y])
+      case .addQuadCurveToPoint:
+        let c = e.points[0]
+        let end = e.points[1]
+        for i in 1...6 {
+          let t = Double(i) / 6
+          let x = (1 - t) * (1 - t) * last.x + 2 * (1 - t) * t * c.x + t * t * end.x
+          let y = (1 - t) * (1 - t) * last.y + 2 * (1 - t) * t * c.y + t * t * end.y
+          current.append([x, y])
+        }
+        last = end
+      case .addCurveToPoint:
+        let c1 = e.points[0]
+        let c2 = e.points[1]
+        let end = e.points[2]
+        for i in 1...8 {
+          let t = Double(i) / 8
+          let u = 1 - t
+          let x = u * u * u * last.x + 3 * u * u * t * c1.x + 3 * u * t * t * c2.x + t * t * t * end.x
+          let y = u * u * u * last.y + 3 * u * u * t * c1.y + 3 * u * t * t * c2.y + t * t * t * end.y
+          current.append([x, y])
+        }
+        last = end
+      case .closeSubpath:
+        close()
+      @unknown default:
+        break
+      }
+    }
+    close()
+    return out
+  }
+
+  // MARK: Lens
+
+  /// A test pattern on the lens token, 30 times a second (no capture).
+  private func liveLens(_ request: [String: Any], reply id: UInt64) {
+    liveFake.lensTimer?.invalidate()
+    liveFake.lensTimer = nil
+    guard request["on"] as? Bool == true else { return ok(id, ["token": liveFake.lensToken, "width": 0, "height": 0]) }
+    let token = (request["token"] as? NSNumber)?.int64Value ?? -77
+    let display = (request["display"] as? NSNumber)?.uint32Value ?? CGMainDisplayID()
+    let bounds = CGDisplayBounds(display)
+    let scale = NSScreen.screens.first { $0.displayID == display }?.backingScaleFactor ?? 2
+    let width = Int(bounds.width * scale)
+    let height = Int(bounds.height * scale)
+    liveFake.lensToken = token
+    if liveFake.lensSurface.map({ IOSurfaceGetWidth($0) != width || IOSurfaceGetHeight($0) != height }) ?? true {
+      liveFake.lensSurface = Self.testPattern(width: width, height: height)
+    }
+    ok(id, ["token": token, "width": width, "height": height])
+    guard let surface = liveFake.lensSurface else { return }
+    liveFake.lensTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { _ in
+      _ = LiveLensSink.shared.present(token, surface)
+    }
+  }
+
+  /// BGRA: a grid every 100 px, a colour per quadrant and a red top band,
+  /// so orientation and position can be checked by pixels.
+  static func testPattern(width: Int, height: Int) -> IOSurface? {
+    guard width > 0, height > 0,
+      let surface = IOSurface(properties: [
+        .width: width, .height: height, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,
+      ])
+    else { return nil }
+    surface.lock(options: [], seed: nil)
+    let base = surface.baseAddress.assumingMemoryBound(to: UInt8.self)
+    let row = surface.bytesPerRow
+    for y in 0..<height {
+      for x in 0..<width {
+        let p = base + y * row + x * 4
+        var (r, g, b): (UInt8, UInt8, UInt8) =
+          x < width / 2 ? (y < height / 2 ? (40, 90, 200) : (40, 160, 60)) : (y < height / 2 ? (200, 160, 40) : (120, 40, 160))
+        if y < height / 20 { (r, g, b) = (230, 30, 30) }
+        if x % 100 < 3 || y % 100 < 3 { (r, g, b) = (255, 255, 255) }
+        p[0] = b
+        p[1] = g
+        p[2] = r
+        p[3] = 255
+      }
+    }
+    surface.unlock(options: [], seed: nil)
+    return surface
   }
 }

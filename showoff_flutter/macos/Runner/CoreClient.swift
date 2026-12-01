@@ -22,10 +22,15 @@ final class CoreClient {
   var onHotkeyArrival: ((_ id: String, _ atUnixUs: UInt64) -> Void)?
 
   /// `SHOWOFF_TRACE=1` prints every request, reply and event to stderr,
-  /// except `record.levels` (about 15 a second) and `video.playhead` (about
-  /// 30 a second while the editor plays), which `SHOWOFF_TRACE=all` adds.
+  /// except `record.levels` (about 15 a second), `video.playhead` (about
+  /// 30 a second while the editor plays) and live annotation's `live.scene`,
+  /// `live.geometry` and the gesture and pointer requests (up to 120 a
+  /// second while drawing), which `SHOWOFF_TRACE=all` adds.
   private let trace = ProcessInfo.processInfo.environment["SHOWOFF_TRACE"]
-  private static let noisyMarkers = [Data("\"record.levels\"".utf8), Data("\"video.playhead\"".utf8)]
+  private static let noisyMarkers = [
+    Data("\"record.levels\"".utf8), Data("\"video.playhead\"".utf8), Data("\"live.scene\"".utf8),
+    Data("\"live.geometry\"".utf8), Data("\"live.pointer\"".utf8),
+  ]
 
   private func traceLine(_ direction: String, _ data: Data?) {
     guard let trace else { return }
@@ -145,7 +150,7 @@ final class CoreClient {
       let id = nextRequestId
       nextRequestId += 1
       pending[id] = { continuation.resume(returning: $0) }
-      traceLine("-> #\(id) \(op)", payload)
+      if trace == "all" || (op != .liveGesture && op != .livePointer) { traceLine("-> #\(id) \(op)", payload) }
       if let fake, fake.handles(op) {
         fake.handle(op, id: id, payload: payload)
         return
@@ -207,6 +212,10 @@ final class CoreClient {
 
   private struct ShowStateEvent: Decodable {
     let state: ShowState?
+  }
+
+  private struct LiveStateEvent: Decodable {
+    let state: LiveState?
   }
 
   private struct ExportProgress: Decodable {
@@ -271,6 +280,12 @@ final class CoreClient {
       return body(ExportProgress.self).map { .exportProgress($0.job) }
     case "show.state":
       return body(ShowStateEvent.self).map { .showState($0.state) }
+    case "live.state":
+      return body(LiveStateEvent.self).map { .liveState($0.state) }
+    case "live.scene":
+      return body(LiveScene.self).map { .liveScene($0) }
+    case "live.geometry":
+      return body(LiveGeometry.self).map { .liveGeometry($0) }
     default:
       // Includes video.changed, video.playhead and video.closed: the video
       // editor is Dart's, and Swift has nothing to do with them.

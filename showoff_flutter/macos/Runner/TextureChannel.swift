@@ -101,6 +101,9 @@ final class TextureChannel {
 let editorSurfacePresenter: CoreLibrary.SurfacePresenter = { _, texture, surface in
   guard let surface else { return }
   let borrowed = Unmanaged<IOSurfaceRef>.fromOpaque(surface).takeUnretainedValue()
+  // The live annotation lens's frames share the presenter (wave
+  // 20261201065826, decision 10) on its own token.
+  if LiveLensSink.shared.present(texture, borrowed) { return }
   if let target = EditorTextureTable.get(texture) {
     target.present(borrowed)
   } else {

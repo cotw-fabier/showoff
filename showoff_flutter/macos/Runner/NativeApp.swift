@@ -26,6 +26,8 @@ final class NativeApp {
   let recovered: RecoveredNotice
   /// The live show's stage, HUD and key mode (wave 20261201054417).
   let show: ShowController
+  /// Live annotation's overlay, toolbar and pointer tools (wave 20261201065826).
+  let live: LiveOverlayController
   private var settings = CoreSettings.fallback
   private var registeredShortcut: String?
   private var capturesInFlight = 0
@@ -52,6 +54,7 @@ final class NativeApp {
     recording = RecordingController(client: client, permission: permission)
     recovered = RecoveredNotice(client: client)
     show = ShowController(client: client)
+    live = LiveOverlayController(client: client)
     show.accessibilityGranted = { [weak permission] in permission?.accessibilityGranted ?? false }
 
     if environment["SHOWOFF_BENCH"] != nil {
@@ -62,6 +65,20 @@ final class NativeApp {
     overlay.onCapture = { [weak self] target in self?.capture(target) }
     overlay.onRecord = { [weak self] target in self?.record(target) }
     overlay.onVideoChosen = { [weak self] in self?.prepareRecorder() }
+    // The capture overlay opens over a live annotation (decision 11) and
+    // takes the plain keys while it is up.
+    overlay.onOpenChanged = { [weak self] open in
+      if open { self?.live.suspendKeys() } else { self?.live.resumeKeys() }
+    }
+    live.onState = { [weak self] state in
+      guard let self else { return }
+      self.statusItem.setLive(state)
+      self.recording.setDrawing(state != nil)
+      self.show.setDrawing(state != nil)
+    }
+    live.onNotice = { [weak self] text in self?.thumbnail.showMessage(text) }
+    statusItem.onAnnotate = { [weak self] in self?.live.toggleDrawing() }
+    statusItem.onClearDrawings = { [weak self] in self?.live.clear() }
     statusItem.onOpenOverlay = { [weak self] mode in self?.requestOverlay(mode) }
     statusItem.onCaptureLastRegion = { [weak self] in self?.capture(.lastRegion) }
     statusItem.onRecordVideo = { [weak self] in self?.requestOverlay(.region, video: true) }
@@ -112,6 +129,7 @@ final class NativeApp {
     thumbnail.dismiss()
     recording.leaveKeyMode()
     show.leaveKeyMode()
+    live.shutdown()
     client.stop()
   }
 
@@ -124,6 +142,9 @@ final class NativeApp {
         let parts = [
           self.recording.hudWindowNumber.map { "hud=\($0)" }, self.recovered.windowNumber.map { "notice=\($0)" },
           self.show.hudWindowNumber.map { "showhud=\($0)" }, self.show.stageWindowNumber.map { "stage=\($0)" },
+          self.live.panelWindowNumbers.isEmpty
+            ? nil : "live=\(self.live.panelWindowNumbers.map(String.init).joined(separator: "+"))",
+          self.live.toolbarWindowNumber.map { "livebar=\($0)" },
           self.thumbnail.isVisible ? "thumbnail=\(self.thumbnail.windowNumber)" : nil,
           self.statusItem.shownTitle.isEmpty ? nil : "status=\"\(self.statusItem.shownTitle)\"",
           self.statusItem.shownTitle.isEmpty
@@ -151,6 +172,14 @@ final class NativeApp {
   /// `showoff/files`.
   func sendDebugOpen(_ spec: String) {
     for entry in spec.split(separator: ",").map({ $0.trimmingCharacters(in: .whitespaces) }) where !entry.isEmpty {
+      // Wave 20261201065826: `live` starts live annotation in drawing mode,
+      // `live:pointing` in click-through, for scripted runs.
+      if entry == "live" || entry.hasPrefix("live:") {
+        let mode = entry.hasPrefix("live:") ? String(entry.dropFirst(5)) : "drawing"
+        FileHandle.standardError.write(Data("showoff[swift] SHOWOFF_DEBUG_OPEN -> live.start \(mode)\n".utf8))
+        live.start(mode: mode)
+        continue
+      }
       var request: UiRequest
       if let colon = entry.firstIndex(of: ":") {
         let action = String(entry[..<colon])
@@ -183,6 +212,8 @@ final class NativeApp {
 
   private func applySettings() async {
     statusItem.shortcut = settings.primaryShortcut
+    statusItem.liveShortcut = settings.liveDrawShortcut ?? "ctrl+alt+a"
+    live.settings = settings
     recording.settings = settings
     show.settings = settings
     let wanted = settings.primaryShortcut
@@ -215,12 +246,14 @@ final class NativeApp {
           overlay.close()
         } else if show.isActive {
           show.toggleKeyMode()
+          if show.keyModeActive { live.suspendKeys(for: ShowController.keyModeLifetime + 0.2) } else { live.resumeKeys() }
         } else if recording.isActive {
           recording.toggleKeyMode()
+          if recording.keyModeActive { live.suspendKeys(for: 3.2) } else { live.resumeKeys() }
         } else {
           requestOverlay(.region)
         }
-      } else if !overlay.handleHotkey(id: id), !show.handleHotkey(id: id, atUnixUs: at),
+      } else if !overlay.handleHotkey(id: id), !live.handleHotkey(id: id), !show.handleHotkey(id: id, atUnixUs: at),
         !recording.handleHotkey(id: id)
       {
         _ = thumbnail.handleHotkey(id: id)
@@ -284,6 +317,12 @@ final class NativeApp {
         recording.leaveKeyMode()
       }
       show.apply(state)
+    case .liveState(let state):
+      live.apply(state)
+    case .liveScene(let scene):
+      live.apply(scene)
+    case .liveGeometry(let geometry):
+      live.apply(geometry)
     }
   }
 

@@ -50,6 +50,8 @@ final class ShowHUDModel: ObservableObject {
   /// `show_hotkey_mods` as symbols (`⌃⌥`).
   @Published var modsLabel = "\u{2303}\u{2325}"
   @Published var shortcutLabel = "\u{2318}\u{21E7}2"
+  /// Live annotation runs (wave 20261201065826): the "Drawing" chip.
+  @Published var drawing = false
   var actions = ShowHUDActions()
 }
 
@@ -63,6 +65,7 @@ struct ShowHUDView: View {
       HStack(spacing: 8) {
         time
         Spacer(minLength: 4)
+        if model.drawing { DrawingChip() }
         if model.phase != "countdown" && model.phase != "stopping" {
           Text("Scene \(model.currentIndex + 1)/\(max(model.sceneCount, model.scenes.count))  \(model.sceneElapsedText)")
             .font(.system(size: 11, weight: .medium).monospacedDigit())

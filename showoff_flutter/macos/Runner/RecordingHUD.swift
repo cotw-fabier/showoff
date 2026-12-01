@@ -47,6 +47,8 @@ final class HUDModel: ObservableObject {
   @Published var messageIsError = false
   /// The primary shortcut as symbols, for the key hint.
   @Published var shortcutLabel = "\u{2318}\u{21E7}2"
+  /// Live annotation runs (wave 20261201065826): the "Drawing" chip.
+  @Published var drawing = false
   var actions = HUDActions()
 }
 
@@ -60,6 +62,7 @@ struct HUDView: View {
       HStack(spacing: 8) {
         time
         Spacer(minLength: 4)
+        if model.drawing { DrawingChip() }
         separator
         HUDButton(
           symbol: model.phase == "paused" ? "play.fill" : "pause.fill",
@@ -197,6 +200,23 @@ struct HUDView: View {
     }
     text.foregroundColor = colour
     return Text(text).lineLimit(1).frame(maxWidth: .infinity)
+  }
+}
+
+/// "Drawing": live annotation runs, and its strokes are kept in this
+/// recording or show (wave 20261201065826, decision 12).
+struct DrawingChip: View {
+  var body: some View {
+    HStack(spacing: 4) {
+      Image(systemName: "pencil.tip").font(.system(size: 10, weight: .semibold))
+      Text("Drawing").font(.system(size: 10, weight: .semibold))
+    }
+    .foregroundColor(.black)
+    .padding(.horizontal, 6)
+    .padding(.vertical, 2)
+    .background(Capsule().fill(Color.yellow.opacity(0.9)))
+    .fixedSize()
+    .help("Live annotation is on; strokes are kept as annotations")
   }
 }
 
