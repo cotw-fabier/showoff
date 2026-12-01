@@ -157,7 +157,7 @@ void main() {
       final core = FakeCore();
       await pumpWindow(tester, core, const SettingsView(), size: size);
 
-      expect(find.text('RECORDING'), findsOneWidget);
+      expect(find.text('Recording'), findsOneWidget);
       for (final label in [
         'HEVC',
         'H.264',
@@ -376,7 +376,7 @@ void main() {
     final core = FakeCore();
     await pumpWindow(tester, core, const SettingsView(), size: size);
 
-    expect(find.text('STORYBOARDS AND NARRATION'), findsOneWidget);
+    expect(find.text('Storyboards and narration'), findsOneWidget);
     Future<void> pick(String key, String item) async {
       await tester.tap(find.byKey(ValueKey(key)));
       await tester.pumpAndSettle();
@@ -403,7 +403,7 @@ void main() {
     final core = FakeCore();
     await pumpWindow(tester, core, const SettingsView(), size: size);
 
-    expect(find.text('DRAWING ON THE SCREEN'), findsOneWidget);
+    expect(find.text('Drawing on the screen'), findsOneWidget);
     expect(find.widgetWithText(TextField, 'ctrl+alt+a'), findsOneWidget);
     expect(find.textContaining('Now ⌃⌥A, from any app'), findsOneWidget);
     expect(find.textContaining('⌃⌥C clears them'), findsOneWidget);

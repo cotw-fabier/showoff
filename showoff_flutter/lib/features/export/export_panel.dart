@@ -294,7 +294,10 @@ class _ExportPanelState extends ConsumerState<ExportPanel> {
     final draft = _draft;
     return Dialog(
       backgroundColor: c.surface,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(ShowOffRadius.md),
+        side: BorderSide(color: c.border),
+      ),
       child: Focus(
         autofocus: true,
         onKeyEvent: _onKey,
@@ -334,7 +337,10 @@ class _ExportPanelState extends ConsumerState<ExportPanel> {
                             _error!,
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 11.5, color: c.danger),
+                            style: TextStyle(
+                              fontSize: ShowOffFontSize.caption,
+                              color: c.danger,
+                            ),
                           ),
                         ),
                       )
@@ -512,7 +518,7 @@ class _ExportPanelState extends ConsumerState<ExportPanel> {
                   key: ExportPanel.presetNameKey,
                   controller: _name,
                   autofocus: true,
-                  style: const TextStyle(fontSize: 13),
+                  style: const TextStyle(fontSize: ShowOffFontSize.body),
                   decoration: const InputDecoration(hintText: 'Preset name'),
                   onSubmitted: (_) => _savePreset(),
                 ),
@@ -525,7 +531,10 @@ class _ExportPanelState extends ConsumerState<ExportPanel> {
             if (isDefault)
               Text(
                 'The default preset',
-                style: TextStyle(fontSize: 11.5, color: c.secondary),
+                style: TextStyle(
+                  fontSize: ShowOffFontSize.caption,
+                  color: c.secondary,
+                ),
               ),
           ],
         ),
@@ -559,7 +568,10 @@ class _ExportPanelState extends ConsumerState<ExportPanel> {
                       'Export folder${settings == null ? '' : ' (${settings.exportDir})'}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 12.5, color: c.secondary),
+                  style: TextStyle(
+                    fontSize: ShowOffFontSize.caption,
+                    color: c.secondary,
+                  ),
                 ),
               ),
               ActionButton(label: 'Choose…', onPressed: _chooseFile),
@@ -577,7 +589,10 @@ class _ExportPanelState extends ConsumerState<ExportPanel> {
           child: Text(
             'The file is rendered into the export folder and put on the '
             'clipboard.',
-            style: TextStyle(fontSize: 11.5, color: c.secondary),
+            style: TextStyle(
+              fontSize: ShowOffFontSize.caption,
+              color: c.secondary,
+            ),
           ),
         ),
     ];
@@ -616,7 +631,7 @@ class _Line extends StatelessWidget {
                     child: Text(
                       help!,
                       style: TextStyle(
-                        fontSize: 11,
+                        fontSize: ShowOffFontSize.caption,
                         color: context.colors.secondary,
                       ),
                     ),

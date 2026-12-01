@@ -446,7 +446,7 @@ class _PresenterScreenState extends ConsumerState<PresenterScreen> {
       autofocus: true,
       onKeyEvent: _onKey,
       child: ColoredBox(
-        color: const Color(0xFF000000),
+        color: ShowOffPalette.mediaBlack,
         child: _failure != null ? _failed() : _presenter(),
       ),
     );
@@ -459,7 +459,10 @@ class _PresenterScreenState extends ConsumerState<PresenterScreen> {
         Text(
           _failure!,
           textAlign: TextAlign.center,
-          style: const TextStyle(color: Color(0xFFEDEDF0), fontSize: 18),
+          style: const TextStyle(
+            color: ShowOffPalette.floatText,
+            fontSize: ShowOffFontSize.heading,
+          ),
         ),
         const SizedBox(height: 16),
         const PresenterHint(keys: 'Esc', label: 'Close'),
@@ -546,7 +549,10 @@ class _PresenterScreenState extends ConsumerState<PresenterScreen> {
               const Center(
                 child: Text(
                   'Getting ready…',
-                  style: TextStyle(color: Color(0xFFB0B0B8), fontSize: 18),
+                  style: TextStyle(
+                    color: ShowOffPalette.floatSecondary,
+                    fontSize: ShowOffFontSize.heading,
+                  ),
                 ),
               ),
             if (_paused)
@@ -590,7 +596,9 @@ class _PresenterScreenState extends ConsumerState<PresenterScreen> {
         PresenterBadge(
           key: const ValueKey('presenter.elapsed'),
           text: formatElapsed(_elapsedMs),
-          dot: s?.state == NarratePhase.live ? const Color(0xFFFF453A) : null,
+          dot: s?.state == NarratePhase.live
+              ? ShowOffPalette.recordingRed
+              : null,
           semantics: '$rec, ${formatElapsed(_elapsedMs)}',
         ),
         const SizedBox(width: 8),
@@ -606,10 +614,7 @@ class _PresenterScreenState extends ConsumerState<PresenterScreen> {
       child: FittedBox(
         fit: BoxFit.scaleDown,
         child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: const Color(0xCC1C1C20),
-            borderRadius: BorderRadius.circular(10),
-          ),
+          decoration: floatPanelDecoration(context.colors),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
             child: Row(
@@ -620,6 +625,7 @@ class _PresenterScreenState extends ConsumerState<PresenterScreen> {
                     tool: tool,
                     selected: _a.tool == tool,
                     keyLabel: presenterToolKey(tool),
+                    onFloat: true,
                     onTap: () {
                       _a.setTool(tool);
                       _focus.requestFocus();
@@ -674,10 +680,7 @@ class PresenterBadge extends StatelessWidget {
       label: semantics ?? text,
       child: ExcludeSemantics(
         child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: const Color(0xCC1C1C20),
-            borderRadius: BorderRadius.circular(large ? 12 : 8),
-          ),
+          decoration: floatPanelDecoration(context.colors),
           child: Padding(
             padding: EdgeInsets.symmetric(
               horizontal: large ? 20 : 10,
@@ -700,8 +703,10 @@ class PresenterBadge extends StatelessWidget {
                 Text(
                   text,
                   style: TextStyle(
-                    color: const Color(0xFFEDEDF0),
-                    fontSize: large ? 22 : 13,
+                    color: ShowOffPalette.floatText,
+                    fontSize: large
+                        ? StageFontSize.badge
+                        : ShowOffFontSize.body,
                     fontFeatures: const [FontFeature.tabularFigures()],
                   ),
                 ),
@@ -728,11 +733,18 @@ class PresenterHint extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Keycap(keys),
+          Keycap(
+            keys,
+            color: ShowOffPalette.floatSecondary,
+            borderColor: context.colors.floatBorder,
+          ),
           const SizedBox(width: 4),
           Text(
             label,
-            style: const TextStyle(color: Color(0xFFB0B0B8), fontSize: 12),
+            style: const TextStyle(
+              color: ShowOffPalette.floatSecondary,
+              fontSize: ShowOffFontSize.caption,
+            ),
           ),
         ],
       ),
@@ -757,10 +769,10 @@ class PresenterLevelMeter extends StatelessWidget {
         ? 0.0
         : ((dbfs! + 60) / 60).clamp(0.0, 1.0);
     final color = level > 0.9
-        ? const Color(0xFFFF453A)
+        ? ShowOffPalette.meterClip
         : level > 0.7
-        ? const Color(0xFFFFD60A)
-        : const Color(0xFF30D158);
+        ? ShowOffPalette.meterHot
+        : ShowOffPalette.meterOk;
     return Semantics(
       label: dbfs == null
           ? 'Microphone level unknown'
@@ -770,8 +782,9 @@ class PresenterLevelMeter extends StatelessWidget {
         width: 90,
         height: 8,
         decoration: BoxDecoration(
-          color: const Color(0xCC1C1C20),
-          borderRadius: BorderRadius.circular(4),
+          color: context.colors.floatBg,
+          border: Border.all(color: context.colors.floatBorder),
+          borderRadius: BorderRadius.circular(ShowOffRadius.xs),
         ),
         alignment: Alignment.centerLeft,
         child: FractionallySizedBox(
@@ -779,7 +792,7 @@ class PresenterLevelMeter extends StatelessWidget {
           child: Container(
             decoration: BoxDecoration(
               color: color,
-              borderRadius: BorderRadius.circular(4),
+              borderRadius: BorderRadius.circular(ShowOffRadius.xs),
             ),
           ),
         ),
@@ -801,16 +814,17 @@ class PresenterCountdown extends StatelessWidget {
         key: const ValueKey('presenter.countdown'),
         width: 180,
         height: 180,
-        decoration: const BoxDecoration(
-          color: Color(0xCC1C1C20),
+        decoration: BoxDecoration(
+          color: context.colors.floatBg,
+          border: Border.all(color: context.colors.floatBorder),
           shape: BoxShape.circle,
         ),
         alignment: Alignment.center,
         child: Text(
           seconds <= 0 ? '' : '$seconds',
           style: const TextStyle(
-            color: Color(0xFFEDEDF0),
-            fontSize: 96,
+            color: ShowOffPalette.floatText,
+            fontSize: StageFontSize.countdown,
             fontWeight: FontWeight.w300,
           ),
         ),

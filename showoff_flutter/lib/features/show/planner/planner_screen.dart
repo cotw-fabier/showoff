@@ -580,7 +580,7 @@ class _ShowPlannerScreenState extends ConsumerState<ShowPlannerScreen> {
                   focusNode: _titleFocus,
                   enabled: !_live,
                   style: const TextStyle(
-                    fontSize: 17,
+                    fontSize: ShowOffFontSize.title,
                     fontWeight: FontWeight.w600,
                   ),
                   decoration: const InputDecoration(
@@ -655,7 +655,10 @@ class _ShowPlannerScreenState extends ConsumerState<ShowPlannerScreen> {
                 Text(
                   'Recorded, ${_duration(info.durationUs! ~/ 1000)}. '
                   'Going live again replaces the take.',
-                  style: TextStyle(color: c.secondary, fontSize: 12),
+                  style: TextStyle(
+                    color: c.secondary,
+                    fontSize: ShowOffFontSize.caption,
+                  ),
                 ),
             ],
           ),
@@ -668,7 +671,10 @@ class _ShowPlannerScreenState extends ConsumerState<ShowPlannerScreen> {
             Text(
               'This show is live. The plan can be changed after it.',
               key: const ValueKey('planner.live'),
-              style: TextStyle(color: c.danger, fontSize: 12.5),
+              style: TextStyle(
+                color: c.danger,
+                fontSize: ShowOffFontSize.caption,
+              ),
             ),
           ],
         ],
@@ -735,7 +741,10 @@ class _ShowPlannerScreenState extends ConsumerState<ShowPlannerScreen> {
             Expanded(
               child: Text(
                 _kindLabel(scene),
-                style: TextStyle(color: c.secondary, fontSize: 12),
+                style: TextStyle(
+                  color: c.secondary,
+                  fontSize: ShowOffFontSize.caption,
+                ),
               ),
             ),
           ],
@@ -792,7 +801,10 @@ class _ShowPlannerScreenState extends ConsumerState<ShowPlannerScreen> {
           const SizedBox(height: 12),
           Text(
             available.reason ?? 'Not available now.',
-            style: TextStyle(color: c.danger, fontSize: 12.5),
+            style: TextStyle(
+              color: c.danger,
+              fontSize: ShowOffFontSize.caption,
+            ),
           ),
         ],
         const SizedBox(height: 14),
@@ -835,7 +847,10 @@ class _ShowPlannerScreenState extends ConsumerState<ShowPlannerScreen> {
     padding: const EdgeInsets.only(bottom: 4),
     child: Text(
       text,
-      style: TextStyle(color: context.colors.secondary, fontSize: 12),
+      style: TextStyle(
+        color: context.colors.secondary,
+        fontSize: ShowOffFontSize.caption,
+      ),
     ),
   );
 
@@ -881,7 +896,7 @@ class _ShowPlannerScreenState extends ConsumerState<ShowPlannerScreen> {
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   color: _statusIsError ? c.danger : c.secondary,
-                  fontSize: 12,
+                  fontSize: ShowOffFontSize.caption,
                 ),
               ),
             ),
@@ -965,7 +980,7 @@ class _SceneRow extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
           decoration: BoxDecoration(
             color: selected ? c.selection : null,
-            borderRadius: BorderRadius.circular(6),
+            borderRadius: BorderRadius.circular(ShowOffRadius.sm),
           ),
           child: Row(
             children: [
@@ -985,7 +1000,7 @@ class _SceneRow extends StatelessWidget {
                 height: 40,
                 decoration: BoxDecoration(
                   color: c.well,
-                  borderRadius: BorderRadius.circular(4),
+                  borderRadius: BorderRadius.circular(ShowOffRadius.xs),
                 ),
                 clipBehavior: Clip.antiAlias,
                 child: image != null && File(image).existsSync()
@@ -1020,14 +1035,17 @@ class _SceneRow extends StatelessWidget {
                         if (scene.fill) 'Fill',
                         if (scene.notes != null) 'Notes',
                       ].join(' · '),
-                      style: TextStyle(color: c.secondary, fontSize: 11.5),
+                      style: TextStyle(
+                        color: c.secondary,
+                        fontSize: ShowOffFontSize.caption,
+                      ),
                     ),
                   ],
                 ),
               ),
               if (!available)
-                Tooltip(
-                  message: reason ?? 'Not available now',
+                ShowOffTooltip(
+                  name: reason ?? 'Not available now',
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -1038,7 +1056,10 @@ class _SceneRow extends StatelessWidget {
                         child: Text(
                           reason ?? 'Not available',
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(color: c.danger, fontSize: 11.5),
+                          style: TextStyle(
+                            color: c.danger,
+                            fontSize: ShowOffFontSize.caption,
+                          ),
                         ),
                       ),
                     ],

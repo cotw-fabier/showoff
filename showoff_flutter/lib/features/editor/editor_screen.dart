@@ -495,10 +495,10 @@ class EditorChromePainter extends CustomPainter {
           Path()..addRect(whole),
           Path()..addRect(frame),
         ),
-        Paint()..color = const Color(0x8C000000),
+        Paint()..color = ShowOffCanvas.scrim,
       );
       final thin = Paint()
-        ..color = const Color(0x66FFFFFF)
+        ..color = ShowOffCanvas.guide
         ..strokeWidth = 1;
       for (var i = 1; i < 3; i++) {
         final x = frame.left + frame.width * i / 3;
@@ -512,7 +512,7 @@ class EditorChromePainter extends CustomPainter {
         Paint()
           ..style = PaintingStyle.stroke
           ..strokeWidth = 1.5
-          ..color = const Color(0xFFFFFFFF),
+          ..color = ShowOffCanvas.handle,
       );
       for (final p in cropHandles.values) {
         _square(canvas, view.toView(p), accent);
@@ -528,7 +528,7 @@ class EditorChromePainter extends CustomPainter {
         Paint()
           ..style = PaintingStyle.stroke
           ..strokeWidth = 3
-          ..color = const Color(0x99FFFFFF),
+          ..color = ShowOffCanvas.halo,
       )
       ..drawRect(
         r,
@@ -541,7 +541,7 @@ class EditorChromePainter extends CustomPainter {
       final at = view.toView(value);
       if (key == Handle.from || key == Handle.to || key == Handle.tip) {
         canvas
-          ..drawCircle(at, 5, Paint()..color = const Color(0xFFFFFFFF))
+          ..drawCircle(at, 5, Paint()..color = ShowOffCanvas.handle)
           ..drawCircle(
             at,
             5,
@@ -559,7 +559,7 @@ class EditorChromePainter extends CustomPainter {
   void _square(Canvas canvas, Offset at, Color accent) {
     final r = Rect.fromCenter(center: at, width: 8, height: 8);
     canvas
-      ..drawRect(r, Paint()..color = const Color(0xFFFFFFFF))
+      ..drawRect(r, Paint()..color = ShowOffCanvas.handle)
       ..drawRect(
         r,
         Paint()
@@ -665,7 +665,7 @@ class _EditorInlineTextState extends State<EditorInlineText> {
             v.scale,
         Color(shape.color.argb),
       ),
-      _ => (Offset.zero, 14.0, null, const Color(0xFF000000)),
+      _ => (Offset.zero, 14.0, null, ShowOffPalette.mediaBlack),
     };
     final background = shape is CalloutShape
         ? Color(shape.fill.argb)
@@ -683,7 +683,7 @@ class _EditorInlineTextState extends State<EditorInlineText> {
         decoration: BoxDecoration(
           color: background,
           border: Border.all(color: context.colors.accent),
-          borderRadius: BorderRadius.circular(3),
+          borderRadius: BorderRadius.circular(ShowOffRadius.xs),
         ),
         child: IntrinsicWidth(
           child: TextField(
@@ -726,7 +726,13 @@ class EditorBanner extends StatelessWidget {
           border: Border.all(color: c.border),
           borderRadius: BorderRadius.circular(controlRadius),
         ),
-        child: Text(text, style: TextStyle(fontSize: 11.5, color: c.secondary)),
+        child: Text(
+          text,
+          style: TextStyle(
+            fontSize: ShowOffFontSize.caption,
+            color: c.secondary,
+          ),
+        ),
       ),
     );
   }
@@ -808,6 +814,7 @@ class EditorToolButton extends StatelessWidget {
     required this.selected,
     required this.onTap,
     this.keyLabel,
+    this.onFloat = false,
   });
 
   /// The tool.
@@ -823,12 +830,25 @@ class EditorToolButton extends StatelessWidget {
   /// own ([EditorTool.keyLabel]).
   final String? keyLabel;
 
+  /// Drawn on a float (the presenter's bar): float colours in either
+  /// appearance, and the accent fill for the armed tool.
+  final bool onFloat;
+
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
     final keyLabel = this.keyLabel ?? tool.keyLabel;
-    return Tooltip(
-      message: '${tool.label} ($keyLabel)',
+    final fill = onFloat ? c.floatAccent : c.selection;
+    final edge = onFloat ? c.floatAccent : c.accent;
+    final icon = selected
+        ? (onFloat ? c.onFloatAccent : c.accent)
+        : (onFloat ? c.floatText : c.text);
+    final keyColor = selected && onFloat
+        ? c.onFloatAccent
+        : (onFloat ? c.floatSecondary : c.secondary);
+    return ShowOffTooltip(
+      name: tool.label,
+      shortcut: keyLabel,
       child: Semantics(
         button: true,
         selected: selected,
@@ -843,27 +863,23 @@ class EditorToolButton extends StatelessWidget {
               height: 34,
               margin: const EdgeInsets.only(right: 2),
               decoration: BoxDecoration(
-                color: selected ? c.selection : null,
+                color: selected ? fill : null,
                 borderRadius: BorderRadius.circular(controlRadius),
                 border: Border.all(
-                  color: selected ? c.accent : const Color(0x00000000),
+                  color: selected ? edge : ShowOffPalette.transparent,
                 ),
               ),
               child: ExcludeSemantics(
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    Icon(
-                      tool.icon,
-                      size: 16,
-                      color: selected ? c.accent : c.text,
-                    ),
+                    Icon(tool.icon, size: 16, color: icon),
                     Text(
                       keyLabel,
                       style: TextStyle(
-                        fontSize: 9.5,
+                        fontSize: ShowOffFontSize.micro,
                         height: 1.1,
-                        color: c.secondary,
+                        color: keyColor,
                       ),
                     ),
                   ],
@@ -896,8 +912,9 @@ class EditorIconAction extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.colors;
     final enabled = onTap != null;
-    return Tooltip(
-      message: '$label ($keys)',
+    return ShowOffTooltip(
+      name: label,
+      shortcut: keys,
       child: Semantics(
         button: true,
         enabled: enabled,
@@ -933,7 +950,10 @@ class EditorStyleBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    final small = TextStyle(fontSize: 11.5, color: colors.secondary);
+    final small = TextStyle(
+      fontSize: ShowOffFontSize.caption,
+      color: colors.secondary,
+    );
     Widget body;
     if (c.tool == EditorTool.crop) {
       final draft = c.cropDraft;
@@ -991,7 +1011,10 @@ class EditorStyleBar extends StatelessWidget {
       padding: const EdgeInsets.only(right: 6, left: 10),
       child: Text(
         text,
-        style: TextStyle(fontSize: 11.5, color: colors.secondary),
+        style: TextStyle(
+          fontSize: ShowOffFontSize.caption,
+          color: colors.secondary,
+        ),
       ),
     );
     String n(double v) => v == v.roundToDouble() ? '${v.round()}' : '$v';
@@ -1001,7 +1024,10 @@ class EditorStyleBar extends StatelessWidget {
           c.selected != null
               ? 'Selected ${tool.label.toLowerCase()}'
               : tool.label,
-          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+          style: const TextStyle(
+            fontSize: ShowOffFontSize.body,
+            fontWeight: FontWeight.w600,
+          ),
         ),
         if (controls.contains(StyleControl.color)) ...[
           label('Colour'),
@@ -1149,7 +1175,7 @@ class _CustomColourState extends State<_CustomColour> {
       height: controlHeight,
       child: TextField(
         controller: _text,
-        style: const TextStyle(fontSize: 12),
+        style: const TextStyle(fontSize: ShowOffFontSize.body),
         decoration: const InputDecoration(hintText: '#rrggbb'),
         onSubmitted: (value) {
           final colour = AnnotColor.tryParse(value);
@@ -1169,7 +1195,10 @@ class _StatusBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    final small = TextStyle(fontSize: 11.5, color: colors.secondary);
+    final small = TextStyle(
+      fontSize: ShowOffFontSize.caption,
+      color: colors.secondary,
+    );
     final size = c.outputSize;
     return Container(
       color: colors.bar,
@@ -1205,8 +1234,8 @@ class _StatusBar extends StatelessWidget {
               onTap: () => c.zoomStep(1),
             ),
             const SizedBox(width: 4),
-            Tooltip(
-              message: 'Fit (⌘0)  ·  100 % (⌘1)',
+            ShowOffTooltip.entries(
+              entries: const [('Fit', '⌘0'), ('100 %', '⌘1')],
               child: Text('⌘0 fit  ⌘1 100 %', style: small),
             ),
           ],

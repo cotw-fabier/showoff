@@ -3,30 +3,102 @@ import 'package:showoff_core_api/showoff_core_api.dart';
 
 import 'theme.dart';
 
-/// A shortcut, drawn as a key legend.
+/// A shortcut, drawn as a key legend: Micro in Secondary inside a 1-point
+/// Border box with a 4 pt radius.
 class Keycap extends StatelessWidget {
   /// Creates a legend reading [keys], for example `⌘C`.
-  const Keycap(this.keys, {super.key, this.color});
+  const Keycap(this.keys, {super.key, this.color, this.borderColor});
 
   /// The glyphs to show.
   final String keys;
 
-  /// The text colour; secondary text by default.
+  /// The text colour; Secondary by default.
   final Color? color;
+
+  /// The box's colour; Border by default, or [color] faded when [color] is
+  /// given.
+  final Color? borderColor;
 
   @override
   Widget build(BuildContext context) {
-    final color = this.color ?? context.colors.secondary;
+    final c = context.colors;
+    final color = this.color ?? c.secondary;
+    final border =
+        borderColor ??
+        (this.color == null ? c.border : color.withValues(alpha: 0.45));
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+      padding: const EdgeInsets.symmetric(
+        horizontal: ShowOffSpace.xs,
+        vertical: 1,
+      ),
       decoration: BoxDecoration(
-        border: Border.all(color: color.withValues(alpha: 0.45)),
-        borderRadius: BorderRadius.circular(4),
+        border: Border.all(color: border),
+        borderRadius: BorderRadius.circular(ShowOffRadius.xs),
       ),
-      child: Text(
-        keys,
-        style: TextStyle(fontSize: 11, height: 1.2, color: color),
-      ),
+      child: Text(keys, style: ShowOffType.micro.copyWith(color: color)),
+    );
+  }
+}
+
+/// The float tooltip, the same in every window: the name, then the shortcut
+/// as a keycap ("Pen  ⇧P"), on the dark float backing.
+///
+/// [entries] are name and shortcut pairs, shown one after another, separated
+/// by a middle dot; most tooltips have one.
+class ShowOffTooltip extends StatelessWidget {
+  /// A tooltip reading [name], then [shortcut] as a keycap.
+  ShowOffTooltip({
+    super.key,
+    required String name,
+    String? shortcut,
+    required this.child,
+  }) : entries = [(name, shortcut)];
+
+  /// A tooltip with several name and shortcut pairs.
+  const ShowOffTooltip.entries({
+    super.key,
+    required this.entries,
+    required this.child,
+  });
+
+  /// The names and their shortcuts.
+  final List<(String, String?)> entries;
+
+  /// What the tooltip is for.
+  final Widget child;
+
+  /// The tooltip as words, for VoiceOver and tests: "Pen, ⇧P".
+  String get message => [
+    for (final (name, shortcut) in entries)
+      shortcut == null ? name : '$name, $shortcut',
+  ].join('; ');
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final spans = <InlineSpan>[];
+    for (final (i, (name, shortcut)) in entries.indexed) {
+      if (i > 0) spans.add(const TextSpan(text: '  ·  '));
+      spans.add(TextSpan(text: name));
+      if (shortcut != null) {
+        spans
+          ..add(const TextSpan(text: '  '))
+          ..add(
+            WidgetSpan(
+              alignment: PlaceholderAlignment.middle,
+              child: Keycap(
+                shortcut,
+                color: c.floatSecondary,
+                borderColor: c.floatBorder,
+              ),
+            ),
+          );
+      }
+    }
+    return Tooltip(
+      richMessage: TextSpan(children: spans),
+      excludeFromSemantics: true,
+      child: Semantics(tooltip: message, child: child),
     );
   }
 }
@@ -180,13 +252,13 @@ class _SegmentState extends State<_Segment> {
             alignment: Alignment.center,
             decoration: BoxDecoration(
               color: widget.selected ? c.surface : null,
-              borderRadius: BorderRadius.circular(controlRadius - 2),
+              borderRadius: BorderRadius.circular(ShowOffRadius.xs),
               border: Border.all(
                 color: _focused
                     ? c.accent
                     : widget.selected
                     ? c.border
-                    : const Color(0x00000000),
+                    : ShowOffPalette.transparent,
               ),
             ),
             child: ExcludeSemantics(
@@ -195,20 +267,13 @@ class _SegmentState extends State<_Segment> {
                 children: [
                   Text(
                     widget.label,
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: widget.selected
-                          ? FontWeight.w600
-                          : FontWeight.w400,
+                    style: ShowOffType.control.copyWith(
                       color: widget.selected ? c.text : c.secondary,
                     ),
                   ),
                   if (widget.shortcut != null) ...[
                     const SizedBox(width: 5),
-                    Text(
-                      widget.shortcut!,
-                      style: TextStyle(fontSize: 11, color: c.secondary),
-                    ),
+                    Keycap(widget.shortcut!),
                   ],
                 ],
               ),
@@ -258,9 +323,12 @@ class PickerBox<T> extends StatelessWidget {
           value: items.any((i) => i.$1 == selected) ? selected : null,
           isExpanded: true,
           isDense: true,
-          style: TextStyle(fontSize: 13, color: enabled ? c.text : c.secondary),
+          style: ShowOffType.body.copyWith(
+            color: enabled ? c.text : c.secondary,
+          ),
           dropdownColor: c.surface,
-          focusColor: const Color(0x00000000),
+          borderRadius: BorderRadius.circular(ShowOffRadius.md),
+          focusColor: ShowOffPalette.transparent,
           onChanged: !enabled
               ? null
               : (v) {
@@ -324,23 +392,12 @@ class _ValueSliderState extends State<ValueSlider> {
 
   @override
   Widget build(BuildContext context) {
-    final c = context.colors;
     final value = (_dragging ?? widget.value).clamp(widget.min, widget.max);
     return Row(
       children: [
         Expanded(
           child: SliderTheme(
-            data: SliderThemeData(
-              trackHeight: 3,
-              activeTrackColor: c.accent,
-              inactiveTrackColor: c.border,
-              thumbColor: const Color(0xFFF4F4F6),
-              overlayShape: SliderComponentShape.noOverlay,
-              thumbShape: const RoundSliderThumbShape(
-                enabledThumbRadius: 8,
-                elevation: 2,
-              ),
-            ),
+            data: showOffSliderTheme(context),
             child: Slider(
               value: value,
               min: widget.min,
@@ -418,5 +475,67 @@ class ColorSwatches extends StatelessWidget {
           ),
       ],
     );
+  }
+}
+
+/// The slider look: a 3-point accent track and a flat knob with a hairline,
+/// no shadow and no overlay.
+SliderThemeData showOffSliderTheme(BuildContext context) {
+  final c = context.colors;
+  final dark = Theme.of(context).brightness == Brightness.dark;
+  return SliderThemeData(
+    trackHeight: 3,
+    activeTrackColor: c.accent,
+    inactiveTrackColor: c.border,
+    overlayShape: SliderComponentShape.noOverlay,
+    thumbShape: HairlineThumb(
+      fill: dark ? ShowOffPalette.textDark : c.surface,
+      edge: dark ? c.surface : c.border,
+    ),
+  );
+}
+
+/// A round slider knob: a fill and a 1-point edge, flat.
+class HairlineThumb extends SliderComponentShape {
+  /// Creates the knob.
+  const HairlineThumb({required this.fill, required this.edge});
+
+  /// Radius of the knob.
+  static const double radius = 8;
+
+  /// The knob's fill.
+  final Color fill;
+
+  /// Its edge.
+  final Color edge;
+
+  @override
+  Size getPreferredSize(bool isEnabled, bool isDiscrete) =>
+      const Size.fromRadius(radius);
+
+  @override
+  void paint(
+    PaintingContext context,
+    Offset center, {
+    required Animation<double> activationAnimation,
+    required Animation<double> enableAnimation,
+    required bool isDiscrete,
+    required TextPainter labelPainter,
+    required RenderBox parentBox,
+    required SliderThemeData sliderTheme,
+    required TextDirection textDirection,
+    required double value,
+    required double textScaleFactor,
+    required Size sizeWithOverflow,
+  }) {
+    context.canvas
+      ..drawCircle(center, radius, Paint()..color = fill)
+      ..drawCircle(
+        center,
+        radius - 0.5,
+        Paint()
+          ..color = edge
+          ..style = PaintingStyle.stroke,
+      );
   }
 }

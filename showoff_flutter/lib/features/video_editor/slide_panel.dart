@@ -58,7 +58,10 @@ class SlidePage extends StatelessWidget {
     final d = c.document;
     final colors = context.colors;
     if (d == null) return const SizedBox.shrink();
-    final hint = TextStyle(fontSize: 11.5, color: colors.secondary);
+    final hint = TextStyle(
+      fontSize: ShowOffFontSize.caption,
+      color: colors.secondary,
+    );
     if (!d.isStoryboard) {
       return Text(
         'Slides belong to storyboards. Select captures in the library and '
@@ -247,7 +250,10 @@ class _LengthFieldState extends State<_LengthField> {
           width: 64,
           child: Text(
             'Length',
-            style: TextStyle(fontSize: 12, color: colors.secondary),
+            style: TextStyle(
+              fontSize: ShowOffFontSize.caption,
+              color: colors.secondary,
+            ),
           ),
         ),
         SizedBox(
@@ -263,14 +269,20 @@ class _LengthFieldState extends State<_LengthField> {
                 controller: _text,
                 focusNode: c.durationFocus,
                 enabled: widget.enabled,
-                style: const TextStyle(fontSize: 12),
+                style: const TextStyle(fontSize: ShowOffFontSize.body),
                 onSubmitted: (_) => _commit(),
               ),
             ),
           ),
         ),
         const SizedBox(width: 6),
-        Text('s', style: TextStyle(fontSize: 12, color: colors.secondary)),
+        Text(
+          's',
+          style: TextStyle(
+            fontSize: ShowOffFontSize.caption,
+            color: colors.secondary,
+          ),
+        ),
         const SizedBox(width: 8),
         Keycap(widget.enabled ? 'D' : formatTimecode(widget.clip.durationUs)),
       ],
@@ -342,7 +354,7 @@ class _NotesFieldState extends State<_NotesField> {
             focusNode: c.notesFocus,
             minLines: 3,
             maxLines: 8,
-            style: const TextStyle(fontSize: 12),
+            style: const TextStyle(fontSize: ShowOffFontSize.body),
             decoration: const InputDecoration(
               hintText: 'What to say on this slide',
             ),
@@ -410,7 +422,7 @@ class _BackgroundPickerState extends State<_BackgroundPicker> {
                   height: 22,
                   decoration: BoxDecoration(
                     color: Color(s.argb),
-                    borderRadius: BorderRadius.circular(4),
+                    borderRadius: BorderRadius.circular(ShowOffRadius.xs),
                     border: Border.all(
                       width: s == widget.current ? 2 : 1,
                       color: s == widget.current
@@ -434,7 +446,7 @@ class _BackgroundPickerState extends State<_BackgroundPicker> {
                 key: const ValueKey('background colour'),
                 controller: _text,
                 focusNode: c.backgroundFocus,
-                style: const TextStyle(fontSize: 12),
+                style: const TextStyle(fontSize: ShowOffFontSize.body),
                 onSubmitted: (_) => _commit(),
               ),
             ),

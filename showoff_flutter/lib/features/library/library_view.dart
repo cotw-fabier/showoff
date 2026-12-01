@@ -172,7 +172,12 @@ class _LibraryViewState extends ConsumerState<LibraryView> {
       height: 30,
       child: Row(
         children: [
-          Expanded(child: Text(label, style: const TextStyle(fontSize: 13))),
+          Expanded(
+            child: Text(
+              label,
+              style: const TextStyle(fontSize: ShowOffFontSize.body),
+            ),
+          ),
           const SizedBox(width: 16),
           Keycap(keys),
         ],
@@ -394,7 +399,9 @@ class _LibraryViewState extends ConsumerState<LibraryView> {
                           decoration: BoxDecoration(
                             color: c.accent.withValues(alpha: 0.08),
                             border: Border.all(color: c.accent, width: 2),
-                            borderRadius: BorderRadius.circular(10),
+                            borderRadius: BorderRadius.circular(
+                              ShowOffRadius.md,
+                            ),
                           ),
                           alignment: Alignment.center,
                           child: Text(
@@ -539,7 +546,7 @@ class _Toolbar extends StatelessWidget {
                 controller: search,
                 focusNode: searchFocus,
                 onChanged: onQuery,
-                style: const TextStyle(fontSize: 13),
+                style: const TextStyle(fontSize: ShowOffFontSize.body),
                 decoration: InputDecoration(
                   hintText: 'Search',
                   prefixIcon: Icon(Icons.search, size: 16, color: c.secondary),
@@ -632,10 +639,10 @@ class _Tile extends StatelessWidget {
         child: Container(
           decoration: BoxDecoration(
             color: selected ? c.selection : null,
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: BorderRadius.circular(ShowOffRadius.sm),
             border: Border.all(
               width: 2,
-              color: selected ? c.accent : const Color(0x00000000),
+              color: selected ? c.accent : ShowOffPalette.transparent,
             ),
           ),
           padding: const EdgeInsets.all(4),
@@ -737,7 +744,7 @@ class _Tile extends StatelessWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
-                  fontSize: 12.5,
+                  fontSize: ShowOffFontSize.body,
                   fontWeight: FontWeight.w500,
                 ),
               ),
@@ -746,7 +753,10 @@ class _Tile extends StatelessWidget {
                 '${item.widthPx} × ${item.heightPx}',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 11, color: c.secondary),
+                style: TextStyle(
+                  fontSize: ShowOffFontSize.caption,
+                  color: c.secondary,
+                ),
               ),
             ],
           ),
@@ -766,7 +776,7 @@ class _Thumbnail extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.colors;
     return ClipRRect(
-      borderRadius: BorderRadius.circular(5),
+      borderRadius: BorderRadius.circular(ShowOffRadius.xs),
       child: ColoredBox(
         color: c.well,
         child: Image.file(
@@ -801,8 +811,8 @@ class _Badge extends StatelessWidget {
         margin: const EdgeInsets.all(4),
         padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
         decoration: BoxDecoration(
-          color: const Color(0xB3000000),
-          borderRadius: BorderRadius.circular(4),
+          color: ShowOffPalette.floatBg,
+          borderRadius: BorderRadius.circular(ShowOffRadius.xs),
         ),
         child: ExcludeSemantics(
           excluding: semanticsLabel != null,
@@ -810,7 +820,7 @@ class _Badge extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               if (icon != null) ...[
-                Icon(icon, size: 11, color: const Color(0xFFFFFFFF)),
+                Icon(icon, size: 11, color: ShowOffPalette.floatText),
                 const SizedBox(width: 3),
               ],
               Flexible(
@@ -818,9 +828,8 @@ class _Badge extends StatelessWidget {
                   label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 10.5,
-                    color: Color(0xFFFFFFFF),
+                  style: ShowOffType.micro.copyWith(
+                    color: ShowOffPalette.floatText,
                   ),
                 ),
               ),
@@ -847,14 +856,14 @@ class _RecoveredBadge extends StatelessWidget {
       padding: const EdgeInsets.only(left: 6, right: 2),
       decoration: BoxDecoration(
         color: c.accent,
-        borderRadius: BorderRadius.circular(4),
+        borderRadius: BorderRadius.circular(ShowOffRadius.xs),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           Text(
             'Recovered',
-            style: TextStyle(fontSize: 10.5, color: c.onAccent),
+            style: ShowOffType.micro.copyWith(color: c.onAccent),
           ),
           Semantics(
             button: true,
@@ -1012,7 +1021,10 @@ class _Preview extends StatelessWidget {
                   ].join(' · '),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 11.5, color: c.secondary),
+                  style: TextStyle(
+                    fontSize: ShowOffFontSize.caption,
+                    color: c.secondary,
+                  ),
                 ),
               ],
             ),
@@ -1158,7 +1170,10 @@ class _StatusBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.colors;
     final notice = state.notice;
-    final small = TextStyle(fontSize: 11.5, color: c.secondary);
+    final small = TextStyle(
+      fontSize: ShowOffFontSize.caption,
+      color: c.secondary,
+    );
     return Container(
       color: c.bar,
       height: 26,
@@ -1220,7 +1235,7 @@ class _MarkBadge extends StatelessWidget {
       child: Text(
         '$n',
         style: TextStyle(
-          fontSize: 11,
+          fontSize: ShowOffFontSize.caption,
           fontWeight: FontWeight.w600,
           color: c.onAccent,
         ),
@@ -1260,7 +1275,10 @@ class _ImportProgressBar extends ConsumerWidget {
                     text,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 11.5, color: c.secondary),
+                    style: TextStyle(
+                      fontSize: ShowOffFontSize.caption,
+                      color: c.secondary,
+                    ),
                   ),
                 ),
               ),
@@ -1270,7 +1288,7 @@ class _ImportProgressBar extends ConsumerWidget {
                 child: LinearProgressIndicator(
                   value: p?.fraction,
                   minHeight: 4,
-                  borderRadius: BorderRadius.circular(2),
+                  borderRadius: BorderRadius.circular(ShowOffRadius.xs),
                 ),
               ),
             ],
@@ -1302,7 +1320,7 @@ class _UndoLink extends StatelessWidget {
               Text(
                 'Undo',
                 style: TextStyle(
-                  fontSize: 11.5,
+                  fontSize: ShowOffFontSize.caption,
                   fontWeight: FontWeight.w600,
                   color: c.accent,
                 ),

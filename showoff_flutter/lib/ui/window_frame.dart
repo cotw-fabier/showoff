@@ -1,11 +1,14 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../app/appearance.dart';
 import '../app/platform_bridge.dart';
 import 'theme.dart';
 
 /// The root of every ShowOff window: theme (light and dark, following the
-/// system) and ⌘W to close.
+/// system, in the system's accent and accessibility options) and ⌘W to
+/// close.
 class WindowFrame extends StatelessWidget {
   /// Creates the frame around [child].
   const WindowFrame({
@@ -13,6 +16,7 @@ class WindowFrame extends StatelessWidget {
     required this.title,
     required this.child,
     this.onClose,
+    this.appearance,
   });
 
   /// The window's title.
@@ -24,13 +28,26 @@ class WindowFrame extends StatelessWidget {
   /// Closes the window; ⌘W calls it.
   final VoidCallback? onClose;
 
+  /// Where the accent and accessibility flags come from;
+  /// [AppearanceSource.instance] by default. Tests pass their own.
+  final ValueListenable<Appearance>? appearance;
+
   @override
   Widget build(BuildContext context) {
+    return ValueListenableBuilder<Appearance>(
+      valueListenable: appearance ?? AppearanceSource.instance,
+      builder: (context, appearance, _) => _app(appearance),
+    );
+  }
+
+  Widget _app(Appearance appearance) {
     return MaterialApp(
       title: title,
       debugShowCheckedModeBanner: false,
-      theme: showOffTheme(Brightness.light),
-      darkTheme: showOffTheme(Brightness.dark),
+      theme: showOffTheme(Brightness.light, appearance),
+      darkTheme: showOffTheme(Brightness.dark, appearance),
+      // Theme changes (an accent switched in System Settings) apply at once.
+      themeAnimationDuration: Duration.zero,
       home: CallbackShortcuts(
         bindings: {
           if (onClose != null)

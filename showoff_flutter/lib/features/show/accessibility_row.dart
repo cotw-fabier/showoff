@@ -74,7 +74,7 @@ class _AccessibilityRowState extends ConsumerState<AccessibilityRow> {
       return Text(
         'On: a window scene brings its exact window to the front.',
         key: const ValueKey('accessibility.granted'),
-        style: TextStyle(color: c.secondary, fontSize: 12),
+        style: TextStyle(color: c.secondary, fontSize: ShowOffFontSize.caption),
       );
     }
     return Row(
@@ -85,7 +85,7 @@ class _AccessibilityRowState extends ConsumerState<AccessibilityRow> {
         Expanded(
           child: Text(
             'Raise the exact window (needs Accessibility)',
-            style: TextStyle(color: c.text, fontSize: 12.5),
+            style: TextStyle(color: c.text, fontSize: ShowOffFontSize.body),
           ),
         ),
         ActionButton(

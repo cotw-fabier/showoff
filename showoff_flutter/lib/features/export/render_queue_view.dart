@@ -187,7 +187,7 @@ class _RenderQueueViewState extends ConsumerState<RenderQueueView> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 11.5,
+                    fontSize: ShowOffFontSize.caption,
                     color: state.noticeIsError ? c.danger : c.secondary,
                   ),
                 ),
@@ -252,7 +252,7 @@ class _JobRow extends StatelessWidget {
                       Padding(
                         padding: const EdgeInsets.only(bottom: 3),
                         child: ClipRRect(
-                          borderRadius: BorderRadius.circular(2),
+                          borderRadius: BorderRadius.circular(ShowOffRadius.xs),
                           child: LinearProgressIndicator(
                             value: job.progress.clamp(0.0, 1.0),
                             minHeight: 4,
@@ -270,7 +270,7 @@ class _JobRow extends StatelessWidget {
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 11.5,
+                        fontSize: ShowOffFontSize.caption,
                         color: failed ? c.danger : c.secondary,
                       ),
                     ),
@@ -304,10 +304,12 @@ class _RowIcon extends StatelessWidget {
   final VoidCallback onPressed;
 
   @override
-  Widget build(BuildContext context) => IconButton(
-    icon: Icon(icon, size: 16),
-    tooltip: tooltip,
-    visualDensity: VisualDensity.compact,
-    onPressed: onPressed,
+  Widget build(BuildContext context) => ShowOffTooltip(
+    name: tooltip,
+    child: IconButton(
+      icon: Icon(icon, size: 16),
+      visualDensity: VisualDensity.compact,
+      onPressed: onPressed,
+    ),
   );
 }

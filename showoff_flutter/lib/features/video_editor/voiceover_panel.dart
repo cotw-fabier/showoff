@@ -31,7 +31,10 @@ class VoiceoverPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    final small = TextStyle(fontSize: 11.5, color: colors.secondary);
+    final small = TextStyle(
+      fontSize: ShowOffFontSize.caption,
+      color: colors.secondary,
+    );
     final v = c.voice;
     final recording = v != null;
     final phase = v?.state;
@@ -47,12 +50,15 @@ class VoiceoverPanel extends StatelessWidget {
             Icon(
               Icons.mic,
               size: 16,
-              color: recording ? colors.danger : colors.secondary,
+              color: recording ? colors.recording : colors.secondary,
             ),
             const SizedBox(width: 6),
             Text(
               'Voiceover',
-              style: TextStyle(fontSize: 12.5, color: colors.text),
+              style: TextStyle(
+                fontSize: ShowOffFontSize.body,
+                color: colors.text,
+              ),
             ),
             const SizedBox(width: 10),
             ActionButton(
@@ -84,7 +90,7 @@ class VoiceoverPanel extends StatelessWidget {
                   },
                   style: small.copyWith(
                     color: phase == VoicePhase.recording
-                        ? colors.danger
+                        ? colors.recording
                         : colors.secondary,
                   ),
                 ),
@@ -161,7 +167,7 @@ class LevelMeter extends StatelessWidget {
         height: 8,
         decoration: BoxDecoration(
           color: colors.well,
-          borderRadius: BorderRadius.circular(4),
+          borderRadius: BorderRadius.circular(ShowOffRadius.xs),
           border: Border.all(color: colors.border),
         ),
         alignment: Alignment.centerLeft,
@@ -172,9 +178,9 @@ class LevelMeter extends StatelessWidget {
               color: f > 0.9
                   ? colors.danger
                   : f > 0.75
-                  ? const Color(0xFFF2C14E)
-                  : const Color(0xFF2E9A6A),
-              borderRadius: BorderRadius.circular(4),
+                  ? ShowOffPalette.meterHot
+                  : colors.ok,
+              borderRadius: BorderRadius.circular(ShowOffRadius.xs),
             ),
           ),
         ),

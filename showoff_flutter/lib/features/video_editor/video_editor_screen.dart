@@ -686,7 +686,7 @@ class _VideoEditorScreenState extends ConsumerState<VideoEditorScreen>
                   if (_c.cameraTool)
                     Positioned.fromRect(
                       rect: frame.rectToView(d.sourceRect),
-                      child: const ColoredBox(color: Color(0xFF202024)),
+                      child: const ColoredBox(color: ShowOffPalette.wellDark),
                     ),
                   if (_texture != null)
                     Positioned.fromRect(
@@ -699,7 +699,9 @@ class _VideoEditorScreenState extends ConsumerState<VideoEditorScreen>
                   else ...[
                     Positioned.fromRect(
                       rect: out,
-                      child: const ColoredBox(color: Color(0xFF2A2A30)),
+                      child: const ColoredBox(
+                        color: ShowOffPalette.surfaceDark,
+                      ),
                     ),
                     CustomPaint(
                       painter: FallbackPainter(
@@ -800,10 +802,10 @@ class _CameraPainter extends CustomPainter {
         Path()..addRect(view.rectToView(src)),
         Path()..addRect(r),
       ),
-      Paint()..color = const Color(0x8C000000),
+      Paint()..color = ShowOffCanvas.scrim,
     );
     final thin = Paint()
-      ..color = const Color(0x66FFFFFF)
+      ..color = ShowOffCanvas.guide
       ..strokeWidth = 1;
     for (var i = 1; i < 3; i++) {
       final x = r.left + r.width * i / 3, y = r.top + r.height * i / 3;
@@ -816,12 +818,12 @@ class _CameraPainter extends CustomPainter {
       Paint()
         ..style = PaintingStyle.stroke
         ..strokeWidth = 1.5
-        ..color = const Color(0xFFFFFFFF),
+        ..color = ShowOffCanvas.handle,
     );
     for (final p in handles.values) {
       final h = Rect.fromCenter(center: view.toView(p), width: 8, height: 8);
       canvas
-        ..drawRect(h, Paint()..color = const Color(0xFFFFFFFF))
+        ..drawRect(h, Paint()..color = ShowOffCanvas.handle)
         ..drawRect(
           h,
           Paint()
@@ -974,8 +976,9 @@ class _ToolChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    return Tooltip(
-      message: '$label ($keys)',
+    return ShowOffTooltip(
+      name: label,
+      shortcut: keys,
       child: Semantics(
         button: true,
         selected: selected,
@@ -992,7 +995,7 @@ class _ToolChip extends StatelessWidget {
                 color: selected ? c.selection : null,
                 borderRadius: BorderRadius.circular(controlRadius),
                 border: Border.all(
-                  color: selected ? c.accent : const Color(0x00000000),
+                  color: selected ? c.accent : ShowOffPalette.transparent,
                 ),
               ),
               child: ExcludeSemantics(
@@ -1003,7 +1006,7 @@ class _ToolChip extends StatelessWidget {
                     Text(
                       keys,
                       style: TextStyle(
-                        fontSize: 9.5,
+                        fontSize: ShowOffFontSize.micro,
                         height: 1.1,
                         color: c.secondary,
                       ),
@@ -1043,7 +1046,10 @@ class _CameraBar extends StatelessWidget {
               '${key ? 'Camera key at the playhead' : 'Crop'}'
               '${f == null ? '' : ' ${f.w.round()} × ${f.h.round()} px'}. '
               'Drag the frame or its handles${key ? ' (the aspect is kept)' : ''}.',
-              style: TextStyle(fontSize: 11.5, color: colors.secondary),
+              style: TextStyle(
+                fontSize: ShowOffFontSize.caption,
+                color: colors.secondary,
+              ),
             ),
             const SizedBox(width: 8),
             ActionButton(
@@ -1075,7 +1081,10 @@ class _Transport extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = context.colors;
     final ready = c.ready;
-    final small = TextStyle(fontSize: 11.5, color: colors.secondary);
+    final small = TextStyle(
+      fontSize: ShowOffFontSize.caption,
+      color: colors.secondary,
+    );
     final rate = c.rate;
     return Container(
       color: colors.bar,
@@ -1131,10 +1140,7 @@ class _Transport extends StatelessWidget {
             child: Text(
               '${formatTimecode(c.playheadUs)} / ${formatTimecode(c.durationUs)}',
               key: VideoEditorScreen.timecodeKey,
-              style: const TextStyle(
-                fontSize: 13,
-                fontFeatures: [FontFeature.tabularFigures()],
-              ),
+              style: ShowOffType.timecode,
             ),
           ),
           const SizedBox(width: 8),
@@ -1227,7 +1233,10 @@ class _StatusBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    final small = TextStyle(fontSize: 11.5, color: colors.secondary);
+    final small = TextStyle(
+      fontSize: ShowOffFontSize.caption,
+      color: colors.secondary,
+    );
     final d = c.document;
     return Container(
       color: colors.bar,
@@ -1320,7 +1329,10 @@ class _SpeedDialog extends StatelessWidget {
               Text(
                 'Press a digit, or click. The clip gets longer or shorter; '
                 'later clips follow.',
-                style: TextStyle(fontSize: 12, color: context.colors.secondary),
+                style: TextStyle(
+                  fontSize: ShowOffFontSize.caption,
+                  color: context.colors.secondary,
+                ),
               ),
               const SizedBox(height: 10),
               Wrap(

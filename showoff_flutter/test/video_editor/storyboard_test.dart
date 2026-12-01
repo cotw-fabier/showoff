@@ -15,6 +15,7 @@ import 'package:showoff_flutter/features/video_editor/timeline_layout.dart';
 import 'package:showoff_flutter/features/video_editor/timeline_model.dart';
 import 'package:showoff_flutter/features/video_editor/video_editor_controller.dart';
 import 'package:showoff_flutter/features/video_editor/video_editor_screen.dart';
+import 'package:showoff_flutter/ui/controls.dart';
 
 import 'support.dart';
 
@@ -314,7 +315,8 @@ void main() {
           find.textContaining(keys).evaluate().isNotEmpty ||
           find
               .byWidgetPredicate(
-                (w) => w is Tooltip && (w.message ?? '').contains('($keys)'),
+                (w) =>
+                    w is ShowOffTooltip && w.entries.any((e) => e.$2 == keys),
               )
               .evaluate()
               .isNotEmpty;

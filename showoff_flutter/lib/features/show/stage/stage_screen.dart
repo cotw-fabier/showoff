@@ -489,14 +489,16 @@ class _StageScreenState extends ConsumerState<StageScreen> {
       autofocus: true,
       onKeyEvent: _onKey,
       child: ColoredBox(
-        color: Color(_plan?.background.argb ?? 0xFF000000),
+        color: _plan == null
+            ? ShowOffPalette.mediaBlack
+            : Color(_plan!.background.argb),
         child: _failure != null ? _failed() : _stage(),
       ),
     );
   }
 
   Widget _failed() => ColoredBox(
-    color: const Color(0xFF000000),
+    color: ShowOffPalette.mediaBlack,
     child: Center(
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -507,7 +509,10 @@ class _StageScreenState extends ConsumerState<StageScreen> {
               _failure!,
               key: const ValueKey('stage.failure'),
               textAlign: TextAlign.center,
-              style: const TextStyle(color: Color(0xFFEDEDF0), fontSize: 18),
+              style: const TextStyle(
+                color: ShowOffPalette.floatText,
+                fontSize: ShowOffFontSize.heading,
+              ),
             ),
           ),
           const SizedBox(height: 16),
@@ -605,7 +610,10 @@ class _StageScreenState extends ConsumerState<StageScreen> {
               const Center(
                 child: Text(
                   'Getting ready…',
-                  style: TextStyle(color: Color(0xFFB0B0B8), fontSize: 18),
+                  style: TextStyle(
+                    color: ShowOffPalette.floatSecondary,
+                    fontSize: ShowOffFontSize.heading,
+                  ),
                 ),
               ),
             if (_paused && !_asking)
@@ -636,10 +644,7 @@ class _StageScreenState extends ConsumerState<StageScreen> {
 
   Widget _askStop() => DecoratedBox(
     key: const ValueKey('stage.ask'),
-    decoration: BoxDecoration(
-      color: const Color(0xEE1C1C20),
-      borderRadius: BorderRadius.circular(12),
-    ),
+    decoration: floatPanelDecoration(context.colors),
     child: const Padding(
       padding: EdgeInsets.symmetric(horizontal: 28, vertical: 20),
       child: Column(
@@ -647,7 +652,10 @@ class _StageScreenState extends ConsumerState<StageScreen> {
         children: [
           Text(
             'Stop the show?',
-            style: TextStyle(color: Color(0xFFEDEDF0), fontSize: 22),
+            style: TextStyle(
+              color: ShowOffPalette.floatText,
+              fontSize: StageFontSize.badge,
+            ),
           ),
           SizedBox(height: 14),
           Row(
@@ -688,7 +696,7 @@ class _StageScreenState extends ConsumerState<StageScreen> {
         PresenterBadge(
           key: const ValueKey('stage.elapsed'),
           text: formatElapsed(_elapsedMs),
-          dot: s?.state == ShowPhase.live ? const Color(0xFFFF453A) : null,
+          dot: s?.state == ShowPhase.live ? ShowOffPalette.recordingRed : null,
           semantics: '$rec, ${formatElapsed(_elapsedMs)}',
         ),
         const SizedBox(width: 8),
@@ -720,10 +728,7 @@ class _StageScreenState extends ConsumerState<StageScreen> {
       child: FittedBox(
         fit: BoxFit.scaleDown,
         child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: const Color(0xCC1C1C20),
-            borderRadius: BorderRadius.circular(10),
-          ),
+          decoration: floatPanelDecoration(context.colors),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
             child: Column(
@@ -753,6 +758,7 @@ class _StageScreenState extends ConsumerState<StageScreen> {
                         tool: tool,
                         selected: _a.tool == tool,
                         keyLabel: presenterToolKey(tool),
+                        onFloat: true,
                         onTap: () {
                           _a.setTool(tool);
                           _focus.requestFocus();
@@ -803,6 +809,7 @@ class _SceneChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final c = context.colors;
     return Semantics(
       selected: on,
       label: '${scene.label}${scene.key == null ? '' : ', key ${scene.key}'}',
@@ -810,25 +817,29 @@ class _SceneChip extends StatelessWidget {
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
           decoration: BoxDecoration(
-            color: on ? const Color(0xFFFF453A) : const Color(0x33FFFFFF),
-            borderRadius: BorderRadius.circular(6),
+            // Red: this scene is the one on air (the Red Means Live Rule).
+            color: on ? c.recording : c.floatHover,
+            borderRadius: BorderRadius.circular(ShowOffRadius.sm),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               if (scene.key != null) ...[
-                Keycap('${scene.key}'),
+                Keycap(
+                  '${scene.key}',
+                  color: c.floatText,
+                  borderColor: c.floatBorder,
+                ),
                 const SizedBox(width: 5),
               ],
-              Icon(
-                sceneIcon(scene.kind),
-                size: 13,
-                color: const Color(0xFFEDEDF0),
-              ),
+              Icon(sceneIcon(scene.kind), size: 13, color: c.floatText),
               const SizedBox(width: 4),
               Text(
                 scene.label,
-                style: const TextStyle(color: Color(0xFFEDEDF0), fontSize: 12),
+                style: TextStyle(
+                  color: c.floatText,
+                  fontSize: ShowOffFontSize.body,
+                ),
               ),
             ],
           ),

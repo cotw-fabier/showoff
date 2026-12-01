@@ -82,7 +82,7 @@ class _NotesPanelState extends ConsumerState<NotesPanel> {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: c.text,
-                    fontSize: 15,
+                    fontSize: ShowOffFontSize.title,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
@@ -90,9 +90,10 @@ class _NotesPanelState extends ConsumerState<NotesPanel> {
               const SizedBox(width: 12),
               Text(
                 '$state  ${formatElapsed(s.elapsedMs)}',
-                style: TextStyle(
-                  color: s.state == NarratePhase.live ? c.danger : c.secondary,
-                  fontFeatures: const [FontFeature.tabularFigures()],
+                style: ShowOffType.timecode.copyWith(
+                  color: s.state == NarratePhase.live
+                      ? c.recording
+                      : c.secondary,
                 ),
               ),
             ],
@@ -106,14 +107,20 @@ class _NotesPanelState extends ConsumerState<NotesPanel> {
                 key: const ValueKey('notes.current'),
                 style: TextStyle(
                   color: s.notes?.isNotEmpty ?? false ? c.text : c.secondary,
-                  fontSize: 20,
+                  fontSize: ShowOffFontSize.heading,
                   height: 1.35,
                 ),
               ),
             ),
           ),
           Divider(color: c.border),
-          Text('Next', style: TextStyle(color: c.secondary, fontSize: 12)),
+          Text(
+            'Next',
+            style: TextStyle(
+              color: c.secondary,
+              fontSize: ShowOffFontSize.caption,
+            ),
+          ),
           const SizedBox(height: 4),
           Expanded(
             child: SingleChildScrollView(
@@ -124,7 +131,10 @@ class _NotesPanelState extends ConsumerState<NotesPanel> {
                     ? s.nextNotes!
                     : 'No notes.',
                 key: const ValueKey('notes.next'),
-                style: TextStyle(color: c.secondary, fontSize: 15),
+                style: TextStyle(
+                  color: c.secondary,
+                  fontSize: ShowOffFontSize.title,
+                ),
               ),
             ),
           ),

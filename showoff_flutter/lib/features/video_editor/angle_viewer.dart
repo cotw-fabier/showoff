@@ -50,15 +50,8 @@ class AngleTile {
 /// The colour a tile is marked with on the program track and in the
 /// viewer: one per angle, a muted one for slides and clips.
 Color angleTint(int index, {bool live = true}) {
-  const tints = [
-    Color(0xFF3F6FD8),
-    Color(0xFF2E9A6A),
-    Color(0xFFB0478F),
-    Color(0xFFC07A1E),
-    Color(0xFF5E58C9),
-    Color(0xFF2F8FA3),
-  ];
-  if (!live) return const Color(0xFF6B6F7A);
+  const tints = ShowOffTimeline.angles;
+  if (!live) return ShowOffTimeline.angleOffline;
   return tints[index % tints.length];
 }
 
@@ -136,14 +129,20 @@ class AngleViewer extends StatelessWidget {
               children: [
                 Text(
                   'Angles',
-                  style: TextStyle(fontSize: 12, color: colors.text),
+                  style: TextStyle(
+                    fontSize: ShowOffFontSize.body,
+                    color: colors.text,
+                  ),
                 ),
                 const SizedBox(height: 4),
                 Text(
                   playing
                       ? '1–9 or a click cuts here'
                       : '1–9 or a click switches the clip at the playhead',
-                  style: TextStyle(fontSize: 10.5, color: colors.secondary),
+                  style: TextStyle(
+                    fontSize: ShowOffFontSize.caption,
+                    color: colors.secondary,
+                  ),
                 ),
               ],
             ),
@@ -160,7 +159,10 @@ class AngleViewer extends StatelessWidget {
               child: Center(
                 child: Text(
                   'This show has no live sources.',
-                  style: TextStyle(fontSize: 11.5, color: colors.secondary),
+                  style: TextStyle(
+                    fontSize: ShowOffFontSize.caption,
+                    color: colors.secondary,
+                  ),
                 ),
               ),
             ),
@@ -273,7 +275,10 @@ class AngleViewer extends StatelessWidget {
                   problem!,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 10, color: colors.secondary),
+                  style: TextStyle(
+                    fontSize: ShowOffFontSize.micro,
+                    color: colors.secondary,
+                  ),
                 ),
               ),
           ],
@@ -337,11 +342,11 @@ class _AngleTileView extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 11,
-                        color: const Color(0xFFFFFFFF),
+                        fontSize: ShowOffFontSize.caption,
+                        color: ShowOffPalette.floatText,
                         fontWeight: lit ? FontWeight.w600 : FontWeight.w400,
                         shadows: const [
-                          Shadow(color: Color(0xCC000000), blurRadius: 3),
+                          Shadow(color: ShowOffCanvas.scrim, blurRadius: 3),
                         ],
                       ),
                     ),
@@ -359,13 +364,13 @@ class _AngleTileView extends StatelessWidget {
 Widget _keycap(String text) => Container(
   padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
   decoration: BoxDecoration(
-    color: const Color(0xCC000000),
-    borderRadius: BorderRadius.circular(3),
-    border: Border.all(color: const Color(0x66FFFFFF)),
+    color: ShowOffPalette.floatBg,
+    borderRadius: BorderRadius.circular(ShowOffRadius.xs),
+    border: Border.all(color: ShowOffPalette.floatBorder),
   ),
   child: Text(
     text,
-    style: const TextStyle(fontSize: 10.5, color: Color(0xFFFFFFFF)),
+    style: ShowOffType.micro.copyWith(color: ShowOffPalette.floatText),
   ),
 );
 
@@ -404,7 +409,7 @@ class _SceneChip extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 6),
               decoration: BoxDecoration(
                 color: lit ? colors.selection : colors.surface,
-                borderRadius: BorderRadius.circular(4),
+                borderRadius: BorderRadius.circular(ShowOffRadius.sm),
                 border: Border.all(color: lit ? colors.accent : colors.border),
               ),
               child: ExcludeSemantics(
@@ -421,7 +426,10 @@ class _SceneChip extends StatelessWidget {
                         tile.label,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 11, color: colors.text),
+                        style: TextStyle(
+                          fontSize: ShowOffFontSize.caption,
+                          color: colors.text,
+                        ),
                       ),
                     ),
                     if (tile.key != null) _keycap('${tile.key}'),

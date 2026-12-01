@@ -13,6 +13,7 @@ import 'dart:ui' as ui;
 import 'package:material_ui/material_ui.dart';
 import 'package:showoff_core_api/showoff_core_api.dart';
 
+import '../../ui/theme.dart';
 import 'editor_controller.dart';
 
 /// Paints [objects] over the base image, approximately. See the file
@@ -89,9 +90,9 @@ class FallbackPainter extends CustomPainter {
 
   void _effect(Canvas canvas, AnnotShape s) {
     final r = _r(s.estimatedBounds());
-    canvas.drawRect(r, Paint()..color = const Color(0x99808080));
+    canvas.drawRect(r, Paint()..color = ShowOffCanvas.effect);
     final hatch = Paint()
-      ..color = const Color(0x66FFFFFF)
+      ..color = ShowOffCanvas.effectHatch
       ..strokeWidth = 2;
     canvas
       ..save()

@@ -121,7 +121,10 @@ class _LibraryPickerState extends State<LibraryPicker> {
               Text(
                 'Click captures and imports in the order they should play. '
                 'Return adds them after the selected slide.',
-                style: TextStyle(fontSize: 11.5, color: colors.secondary),
+                style: TextStyle(
+                  fontSize: ShowOffFontSize.caption,
+                  color: colors.secondary,
+                ),
               ),
               const SizedBox(height: 8),
               Expanded(
@@ -179,7 +182,7 @@ class _LibraryPickerState extends State<LibraryPicker> {
         child: Container(
           decoration: BoxDecoration(
             color: picked ? colors.selection : colors.surface,
-            borderRadius: BorderRadius.circular(6),
+            borderRadius: BorderRadius.circular(ShowOffRadius.sm),
             border: Border.all(
               width: picked ? 2 : 1,
               color: picked ? colors.accent : colors.border,
@@ -212,7 +215,7 @@ class _LibraryPickerState extends State<LibraryPicker> {
                             child: Text(
                               '${n + 1}',
                               style: TextStyle(
-                                fontSize: 10,
+                                fontSize: ShowOffFontSize.micro,
                                 color: colors.onAccent,
                               ),
                             ),
@@ -226,7 +229,7 @@ class _LibraryPickerState extends State<LibraryPicker> {
                               ? Icons.movie_outlined
                               : Icons.image_outlined,
                           size: 13,
-                          color: const Color(0xCCFFFFFF),
+                          color: ShowOffPalette.floatSecondary,
                         ),
                       ),
                     ],
@@ -237,7 +240,7 @@ class _LibraryPickerState extends State<LibraryPicker> {
                   item.title,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 11),
+                  style: const TextStyle(fontSize: ShowOffFontSize.caption),
                 ),
               ],
             ),

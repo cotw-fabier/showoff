@@ -9,6 +9,7 @@ import 'package:showoff_flutter/features/video_editor/timeline_layout.dart';
 import 'package:showoff_flutter/features/video_editor/timeline_model.dart';
 import 'package:showoff_flutter/features/video_editor/video_editor_controller.dart';
 import 'package:showoff_flutter/features/video_editor/video_editor_screen.dart';
+import 'package:showoff_flutter/ui/controls.dart';
 
 import 'support.dart';
 
@@ -639,27 +640,28 @@ void main() {
           find.text(keys).evaluate().isNotEmpty ||
           find
               .byWidgetPredicate(
-                (w) => w is Tooltip && (w.message ?? '').contains('($keys)'),
+                (w) =>
+                    w is ShowOffTooltip && w.entries.any((e) => e.$2 == keys),
               )
               .evaluate()
               .isNotEmpty;
       expect(shown, isTrue, reason: '$keys is not shown');
     }
     for (final tip in [
-      '(Space)',
-      '(J)',
-      '(L)',
-      '(←)',
-      '(→)',
-      '(Home)',
-      '(End)',
-      '(⌘0)',
-      '(⌘+)',
-      '(⌘-)',
+      'Space',
+      'J',
+      'L',
+      '←',
+      '→',
+      'Home',
+      'End',
+      '⌘0',
+      '⌘+',
+      '⌘-',
     ]) {
       expect(
         find.byWidgetPredicate(
-          (w) => w is Tooltip && (w.message ?? '').contains(tip),
+          (w) => w is ShowOffTooltip && w.entries.any((e) => e.$2 == tip),
         ),
         findsWidgets,
         reason: tip,

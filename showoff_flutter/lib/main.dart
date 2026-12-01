@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -6,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:showoff_core/showoff_core.dart';
 import 'package:showoff_core_api/showoff_core_api.dart';
 
+import 'app/appearance.dart';
 import 'app/core_provider.dart';
 import 'app/import_center.dart';
 import 'app/ui_router.dart';
@@ -23,6 +25,9 @@ Future<void> main() async {
   // After the router: the runner sends `SHOWOFF_DEBUG_OPEN` once this
   // answers `ping` on `showoff/files`.
   final imports = ImportCenter(core)..attach();
+  // The system accent and accessibility options; the fallback until the
+  // runner answers.
+  unawaited(AppearanceSource.instance.attach());
 
   _debugHooks(core);
 

@@ -104,7 +104,7 @@ class _Tab extends StatelessWidget {
                   Text(
                     label,
                     style: TextStyle(
-                      fontSize: 12,
+                      fontSize: ShowOffFontSize.body,
                       fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
                       color: selected ? c.text : c.secondary,
                     ),
@@ -112,7 +112,10 @@ class _Tab extends StatelessWidget {
                   const SizedBox(width: 4),
                   Text(
                     keys,
-                    style: TextStyle(fontSize: 10, color: c.secondary),
+                    style: TextStyle(
+                      fontSize: ShowOffFontSize.micro,
+                      color: c.secondary,
+                    ),
                   ),
                 ],
               ),
@@ -133,7 +136,10 @@ Widget _hint(BuildContext context, String text) => Padding(
   padding: const EdgeInsets.only(bottom: 6),
   child: Text(
     text,
-    style: TextStyle(fontSize: 11.5, color: context.colors.secondary),
+    style: TextStyle(
+      fontSize: ShowOffFontSize.caption,
+      color: context.colors.secondary,
+    ),
   ),
 );
 
@@ -145,10 +151,18 @@ Widget _line(BuildContext context, String label, String value) => Padding(
         width: 92,
         child: Text(
           label,
-          style: TextStyle(fontSize: 12, color: context.colors.secondary),
+          style: TextStyle(
+            fontSize: ShowOffFontSize.caption,
+            color: context.colors.secondary,
+          ),
         ),
       ),
-      Expanded(child: Text(value, style: const TextStyle(fontSize: 12))),
+      Expanded(
+        child: Text(
+          value,
+          style: const TextStyle(fontSize: ShowOffFontSize.body),
+        ),
+      ),
     ],
   ),
 );
@@ -265,7 +279,7 @@ class _DbSliderState extends State<_DbSlider> {
           width: 52,
           child: Text(
             '${v > 0 ? '+' : ''}${_n(v)} dB',
-            style: const TextStyle(fontSize: 11.5),
+            style: const TextStyle(fontSize: ShowOffFontSize.caption),
           ),
         ),
       ],
@@ -483,7 +497,10 @@ class _PropRowState extends State<_PropRow> {
             width: 64,
             child: Text(
               propLabel(prop),
-              style: TextStyle(fontSize: 12, color: colors.secondary),
+              style: TextStyle(
+                fontSize: ShowOffFontSize.caption,
+                color: colors.secondary,
+              ),
             ),
           ),
           SizedBox(
@@ -494,7 +511,7 @@ class _PropRowState extends State<_PropRow> {
               child: TextField(
                 controller: _text,
                 focusNode: _node,
-                style: const TextStyle(fontSize: 12),
+                style: const TextStyle(fontSize: ShowOffFontSize.body),
                 onSubmitted: (v) {
                   final x = double.tryParse(v.trim());
                   if (x != null) unawaited(c.setAnnotKey(prop, x));
@@ -528,7 +545,10 @@ class _PropRowState extends State<_PropRow> {
                 child: Text(
                   easeLabel(here.ease),
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 11, color: colors.accent),
+                  style: TextStyle(
+                    fontSize: ShowOffFontSize.caption,
+                    color: colors.accent,
+                  ),
                 ),
               ),
             )
@@ -537,7 +557,10 @@ class _PropRowState extends State<_PropRow> {
               child: Text(
                 '${keys.length} keys',
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 11, color: colors.secondary),
+                style: TextStyle(
+                  fontSize: ShowOffFontSize.caption,
+                  color: colors.secondary,
+                ),
               ),
             ),
         ],
@@ -664,7 +687,7 @@ class _CameraKeyRow extends StatelessWidget {
                 child: Text(
                   '${formatTimecode(k.tUs)}  ${_n(double.parse(zoom.toStringAsFixed(2)))}×'
                   '${k.auto ? '  auto' : ''}',
-                  style: const TextStyle(fontSize: 12),
+                  style: const TextStyle(fontSize: ShowOffFontSize.body),
                 ),
               ),
             ),
@@ -679,15 +702,21 @@ class _CameraKeyRow extends StatelessWidget {
             ],
             child: Text(
               easeLabel(k.ease),
-              style: TextStyle(fontSize: 11, color: colors.accent),
+              style: TextStyle(
+                fontSize: ShowOffFontSize.caption,
+                color: colors.accent,
+              ),
             ),
           ),
-          IconButton(
-            tooltip: 'Delete key (⌫ when selected)',
-            iconSize: 16,
-            visualDensity: VisualDensity.compact,
-            icon: Icon(Icons.close, color: colors.secondary),
-            onPressed: () => unawaited(c.removeCameraKey(k.tUs)),
+          ShowOffTooltip(
+            name: 'Delete key',
+            shortcut: '⌫',
+            child: IconButton(
+              iconSize: 16,
+              visualDensity: VisualDensity.compact,
+              icon: Icon(Icons.close, color: colors.secondary),
+              onPressed: () => unawaited(c.removeCameraKey(k.tUs)),
+            ),
           ),
         ],
       ),
@@ -809,7 +838,12 @@ class _Toggle extends StatelessWidget {
   Widget build(BuildContext context) {
     return Row(
       children: [
-        Expanded(child: Text(label, style: const TextStyle(fontSize: 12.5))),
+        Expanded(
+          child: Text(
+            label,
+            style: const TextStyle(fontSize: ShowOffFontSize.body),
+          ),
+        ),
         Switch(value: value, onChanged: onChanged),
       ],
     );
@@ -863,7 +897,10 @@ class _CursorSliderState extends State<_CursorSlider> {
         ),
         SizedBox(
           width: 44,
-          child: Text(widget.label(v), style: const TextStyle(fontSize: 11.5)),
+          child: Text(
+            widget.label(v),
+            style: const TextStyle(fontSize: ShowOffFontSize.caption),
+          ),
         ),
       ],
     );

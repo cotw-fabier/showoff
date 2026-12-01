@@ -54,7 +54,7 @@ class SlideStrip extends StatelessWidget {
                 unawaited(c.reorderSlide(slides[from], to));
               },
               proxyDecorator: (child, _, _) =>
-                  Material(color: const Color(0x00000000), child: child),
+                  Material(color: ShowOffPalette.transparent, child: child),
               itemBuilder: (context, i) {
                 final s = slides[i];
                 return ReorderableDragStartListener(
@@ -91,7 +91,10 @@ class SlideStrip extends StatelessWidget {
                 const SizedBox(height: 4),
                 Text(
                   'Drag to reorder, or ⌥← ⌥→',
-                  style: TextStyle(fontSize: 10.5, color: colors.secondary),
+                  style: TextStyle(
+                    fontSize: ShowOffFontSize.caption,
+                    color: colors.secondary,
+                  ),
                 ),
               ],
             ),
@@ -143,7 +146,7 @@ class _SlideTile extends StatelessWidget {
               width: 136,
               decoration: BoxDecoration(
                 color: selected ? colors.selection : colors.surface,
-                borderRadius: BorderRadius.circular(6),
+                borderRadius: BorderRadius.circular(ShowOffRadius.sm),
                 border: Border.all(
                   width: selected ? 2 : 1,
                   color: selected
@@ -160,7 +163,7 @@ class _SlideTile extends StatelessWidget {
                   children: [
                     Expanded(
                       child: ClipRRect(
-                        borderRadius: BorderRadius.circular(3),
+                        borderRadius: BorderRadius.circular(ShowOffRadius.xs),
                         child: ColoredBox(
                           color: Color(d.background.argb),
                           child: _thumb(d),
@@ -173,7 +176,7 @@ class _SlideTile extends StatelessWidget {
                         Text(
                           '${index + 1}',
                           style: TextStyle(
-                            fontSize: 11,
+                            fontSize: ShowOffFontSize.caption,
                             fontWeight: FontWeight.w600,
                             color: colors.text,
                           ),
@@ -185,7 +188,7 @@ class _SlideTile extends StatelessWidget {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              fontSize: 10.5,
+                              fontSize: ShowOffFontSize.caption,
                               color: colors.secondary,
                             ),
                           ),
@@ -201,7 +204,10 @@ class _SlideTile extends StatelessWidget {
                         const SizedBox(width: 3),
                         Text(
                           formatTimecode(clip.durationUs, hundredths: false),
-                          style: TextStyle(fontSize: 10.5, color: colors.text),
+                          style: TextStyle(
+                            fontSize: ShowOffFontSize.caption,
+                            color: colors.text,
+                          ),
                         ),
                       ],
                     ),
@@ -235,7 +241,7 @@ class _SlideTile extends StatelessWidget {
       child: Icon(
         m == null || m.isImage ? Icons.image_outlined : Icons.movie_outlined,
         size: 22,
-        color: const Color(0x99FFFFFF),
+        color: ShowOffPalette.floatSecondary,
       ),
     );
     if (path == null) return icon;

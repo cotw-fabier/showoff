@@ -98,11 +98,11 @@ class TimelinePainter extends CustomPainter {
   /// A split line preview.
   final int? cutAt;
 
-  static const _videoColor = Color(0xFF3F6FD8);
-  static const _audioColor = Color(0xFF2E9A6A);
-  static const _annotColor = Color(0xFFD9822B);
-  static const _autoKeyColor = Color(0xFF9A7BE6);
-  static const _keyColor = Color(0xFFF2C14E);
+  static const _videoColor = ShowOffTimeline.video;
+  static const _audioColor = ShowOffTimeline.audio;
+  static const _annotColor = ShowOffTimeline.annotation;
+  static const _autoKeyColor = ShowOffTimeline.autoKey;
+  static const _keyColor = ShowOffTimeline.key;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -126,7 +126,10 @@ class TimelinePainter extends CustomPainter {
     _rangeFlags(canvas);
     if (ghost != null) {
       canvas.drawRRect(
-        RRect.fromRectAndRadius(ghost!, const Radius.circular(4)),
+        RRect.fromRectAndRadius(
+          ghost!,
+          const Radius.circular(ShowOffRadius.xs),
+        ),
         Paint()
           ..style = PaintingStyle.stroke
           ..strokeWidth = 1.5
@@ -148,8 +151,8 @@ class TimelinePainter extends CustomPainter {
     _headers(canvas, size);
   }
 
-  static const _rangeColor = Color(0xFF4FA3E0);
-  static const _takeColor = Color(0xFFE5484D);
+  static const _rangeColor = ShowOffTimeline.range;
+  static const _takeColor = ShowOffTimeline.take;
 
   void _range(Canvas canvas, Size size) {
     if (rangeInUs == null && rangeOutUs == null) return;
@@ -191,7 +194,10 @@ class TimelinePainter extends CustomPainter {
       layout.x(math.max(t.$1, t.$2)),
       TimelineLayout.ruler + row.bottom - 2,
     );
-    final rr = RRect.fromRectAndRadius(r, const Radius.circular(4));
+    final rr = RRect.fromRectAndRadius(
+      r,
+      const Radius.circular(ShowOffRadius.xs),
+    );
     canvas
       ..drawRRect(rr, Paint()..color = _takeColor.withValues(alpha: 0.35))
       ..drawRRect(
@@ -244,7 +250,10 @@ class TimelinePainter extends CustomPainter {
             ? (program ? angleColor?.call(c) : null) ?? _videoColor
             : _audioColor;
         final selected = selection.clips.contains(c.id);
-        final rr = RRect.fromRectAndRadius(r, const Radius.circular(4));
+        final rr = RRect.fromRectAndRadius(
+          r,
+          const Radius.circular(ShowOffRadius.xs),
+        );
         canvas.drawRRect(
           rr,
           Paint()..color = base.withValues(alpha: track.muted ? 0.25 : 0.55),
@@ -264,14 +273,14 @@ class TimelinePainter extends CustomPainter {
             ..drawRRect(
               RRect.fromRectAndRadius(
                 Rect.fromLTWH(r.left, r.top, 5, r.height),
-                const Radius.circular(2),
+                const Radius.circular(ShowOffRadius.xs),
               ),
               h,
             )
             ..drawRRect(
               RRect.fromRectAndRadius(
                 Rect.fromLTWH(r.right - 5, r.top, 5, r.height),
-                const Radius.circular(2),
+                const Radius.circular(ShowOffRadius.xs),
               ),
               h,
             );
@@ -328,7 +337,7 @@ class TimelinePainter extends CustomPainter {
               width: 6,
               height: 14,
             ),
-            const Radius.circular(2),
+            const Radius.circular(ShowOffRadius.xs),
           ),
           Paint()..color = color,
         );
@@ -363,7 +372,10 @@ class TimelinePainter extends CustomPainter {
       final r = l.segmentRect(s);
       if (r.right < TimelineLayout.header || r.left > l.width) continue;
       final selected = selection.annot == s.annot.id;
-      final rr = RRect.fromRectAndRadius(r, const Radius.circular(3));
+      final rr = RRect.fromRectAndRadius(
+        r,
+        const Radius.circular(ShowOffRadius.xs),
+      );
       canvas
         ..drawRRect(
           rr,
@@ -496,12 +508,12 @@ class TimelinePainter extends CustomPainter {
         ..lineTo(x - 5, 17)
         ..close();
       canvas
-        ..drawPath(path, Paint()..color = const Color(0xFFE5484D))
+        ..drawPath(path, Paint()..color = ShowOffTimeline.marker)
         ..drawLine(
           Offset(x, TimelineLayout.ruler),
           Offset(x, size.height),
           Paint()
-            ..color = const Color(0x66E5484D)
+            ..color = ShowOffTimeline.marker.withValues(alpha: 0.4)
             ..strokeWidth = 1,
         );
       if (m.label != null) {
@@ -512,9 +524,11 @@ class TimelinePainter extends CustomPainter {
 
   void _playhead(Canvas canvas, Size size) {
     final x = layout.x(playheadUs);
+    // An accent line with an accent handle on the ruler (DESIGN.md,
+    // Timeline).
     final paint = Paint()
-      ..color = colors.danger
-      ..strokeWidth = 1.5;
+      ..color = colors.accent
+      ..strokeWidth = 1;
     canvas
       ..drawLine(Offset(x, 0), Offset(x, size.height), paint)
       ..drawPath(
@@ -525,7 +539,7 @@ class TimelinePainter extends CustomPainter {
           ..lineTo(x, 14)
           ..lineTo(x - 6, 8)
           ..close(),
-        Paint()..color = colors.danger,
+        Paint()..color = colors.accent,
       );
   }
 
@@ -553,7 +567,7 @@ class TimelinePainter extends CustomPainter {
         // The mute toggle.
         final box = Rect.fromLTWH(TimelineLayout.header - 30, top + 4, 24, 18);
         canvas.drawRRect(
-          RRect.fromRectAndRadius(box, const Radius.circular(4)),
+          RRect.fromRectAndRadius(box, const Radius.circular(ShowOffRadius.xs)),
           Paint()
             ..color = t.muted
                 ? colors.danger.withValues(alpha: 0.25)
@@ -594,7 +608,11 @@ class TimelinePainter extends CustomPainter {
     final tp = TextPainter(
       text: TextSpan(
         text: text,
-        style: TextStyle(fontSize: 10.5, color: color, height: 1.2),
+        style: TextStyle(
+          fontSize: ShowOffFontSize.caption,
+          color: color,
+          height: 1.2,
+        ),
       ),
       textDirection: TextDirection.ltr,
       maxLines: 1,
@@ -604,7 +622,7 @@ class TimelinePainter extends CustomPainter {
       canvas.drawRRect(
         RRect.fromRectAndRadius(
           (at & tp.size).inflate(2),
-          const Radius.circular(3),
+          const Radius.circular(ShowOffRadius.xs),
         ),
         Paint()..color = background,
       );

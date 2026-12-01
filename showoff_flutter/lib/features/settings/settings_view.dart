@@ -787,10 +787,11 @@ class _Section extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // Title in sentence case: no uppercase tracked labels (the No
+          // Shouting Rule).
           Text(
-            title.toUpperCase(),
-            style: Theme.of(context).textTheme.titleSmall
-                ?.copyWith(color: context.colors.secondary),
+            title,
+            style: ShowOffType.title.copyWith(color: context.colors.text),
           ),
           const SizedBox(height: 6),
           Divider(height: 1, thickness: 1, color: context.colors.border),
@@ -832,7 +833,7 @@ class _Row extends StatelessWidget {
                     child: Text(
                       help!,
                       style: TextStyle(
-                        fontSize: 11.5,
+                        fontSize: ShowOffFontSize.caption,
                         color: context.colors.secondary,
                       ),
                     ),
@@ -877,7 +878,7 @@ class _Toggle extends StatelessWidget {
                 checkColor: c.onAccent,
                 side: BorderSide(color: c.secondary, width: 1.2),
                 shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(4),
+                  borderRadius: BorderRadius.circular(ShowOffRadius.xs),
                 ),
                 materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
               ),
@@ -906,23 +907,12 @@ class _QualityState extends State<_Quality> {
 
   @override
   Widget build(BuildContext context) {
-    final c = context.colors;
     final value = _dragging ?? widget.value;
     return Row(
       children: [
         Expanded(
           child: SliderTheme(
-            data: SliderThemeData(
-              trackHeight: 3,
-              activeTrackColor: c.accent,
-              inactiveTrackColor: c.border,
-              thumbColor: const Color(0xFFF4F4F6),
-              overlayShape: SliderComponentShape.noOverlay,
-              thumbShape: const RoundSliderThumbShape(
-                enabledThumbRadius: 8,
-                elevation: 2,
-              ),
-            ),
+            data: showOffSliderTheme(context),
             child: Slider(
               value: value.toDouble().clamp(1, 100),
               min: 1,
@@ -1028,7 +1018,7 @@ class _CommitFieldState extends State<_CommitField> {
             focusNode: _focus,
             autocorrect: false,
             enableSuggestions: false,
-            style: const TextStyle(fontSize: 13),
+            style: const TextStyle(fontSize: ShowOffFontSize.body),
             decoration: InputDecoration(
               errorText: _error,
               hintText: widget.hint,
@@ -1128,7 +1118,10 @@ class _PermissionRow extends ConsumerWidget {
             padding: const EdgeInsets.only(top: 4),
             child: Text(
               detail,
-              style: TextStyle(fontSize: 11.5, color: c.secondary),
+              style: TextStyle(
+                fontSize: ShowOffFontSize.caption,
+                color: c.secondary,
+              ),
             ),
           ),
       ],
@@ -1159,7 +1152,7 @@ class _MicPicker extends ConsumerWidget {
     final missing =
         selected != null && !inputs.any((device) => device.id == selected);
     final style = TextStyle(
-      fontSize: 13,
+      fontSize: ShowOffFontSize.body,
       color: enabled ? c.text : c.secondary,
     );
     return Column(
@@ -1180,7 +1173,8 @@ class _MicPicker extends ConsumerWidget {
               isDense: true,
               style: style,
               dropdownColor: c.surface,
-              focusColor: const Color(0x00000000),
+              borderRadius: BorderRadius.circular(ShowOffRadius.md),
+              focusColor: ShowOffPalette.transparent,
               onChanged: (id) {
                 if (id != selected) onSelected(id);
               },
@@ -1219,7 +1213,10 @@ class _MicPicker extends ConsumerWidget {
                   ? 'The list of microphones is unavailable.'
                   : 'Until it is connected again, recordings use the system '
                         'default.',
-              style: TextStyle(fontSize: 11.5, color: c.secondary),
+              style: TextStyle(
+                fontSize: ShowOffFontSize.caption,
+                color: c.secondary,
+              ),
             ),
           ),
       ],
