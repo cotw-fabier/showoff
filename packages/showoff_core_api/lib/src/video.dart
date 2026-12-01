@@ -1509,6 +1509,9 @@ sealed class VideoCommand {
         edgeUs: _int(json['edge_us']),
       ),
       'show_take' => ShowTakeCommand(ShowTake.fromJson(_map(json['take']))),
+      'live_take' => LiveTakeCommand([
+        for (final o in _maps(json['objects'])) AnnotObject.fromJson(o),
+      ]),
       final op => throw FormatException('unknown video command op', op),
     };
   }
@@ -2439,12 +2442,15 @@ class ShowSwitch {
   Map<String, Object?> toJson() => {'at_us': atUs, 'scene': scene};
 }
 
-/// One annotation drawn live on a slide or clip scene of a show.
+/// One annotation drawn live during a show: on a slide or clip scene
+/// ([scene], [atVisit]) through the stage, or over the screen (M6) while a
+/// live scene was on, on that scene's source ([source], an angle id).
 class ShowTakeAnnotation {
   /// Creates the entry.
   const ShowTakeAnnotation({
-    required this.scene,
-    required this.atVisit,
+    this.scene,
+    this.atVisit = 0,
+    this.source,
     required this.object,
     required this.inUs,
     required this.outUs,
@@ -2453,20 +2459,25 @@ class ShowTakeAnnotation {
   /// Decodes the wire form.
   factory ShowTakeAnnotation.fromJson(Map<String, Object?> json) =>
       ShowTakeAnnotation(
-        scene: json['scene']! as String,
+        scene: json['scene'] as String?,
         atVisit: _int(json['at_visit']),
+        source: json['source'] as String?,
         object: AnnotObject.fromJson(_map(json['object'])),
         inUs: _int(json['in_us']),
         outUs: _int(json['out_us']),
       );
 
-  /// The scene it was drawn on.
-  final String scene;
+  /// The scene it was drawn on (stage annotations).
+  final String? scene;
 
   /// Which visit of the scene, from 0.
   final int atVisit;
 
-  /// The object, in the scene media's pixels.
+  /// The live source (angle id) it was drawn over (M6 live annotation).
+  final String? source;
+
+  /// The object, in the scene media's pixels (a live source's pixels for
+  /// [source]).
   final AnnotObject object;
 
   /// When the stroke began, show time.
@@ -2475,10 +2486,14 @@ class ShowTakeAnnotation {
   /// When the scene left or the stage was cleared, show time.
   final int outUs;
 
+  /// Whether it was drawn over the screen on a live source.
+  bool get isLiveSource => source != null;
+
   /// The wire form.
   Map<String, Object?> toJson() => {
-    'scene': scene,
-    'at_visit': atVisit,
+    'scene': ?scene,
+    if (scene != null) 'at_visit': atVisit,
+    'source': ?source,
     'object': object.toJson(),
     'in_us': inUs,
     'out_us': outUs,
@@ -2572,6 +2587,23 @@ final class ShowTakeCommand extends VideoCommand {
 
   @override
   Map<String, Object?> toJson() => {'op': 'show_take', 'take': take.toJson()};
+}
+
+/// Adds annotations drawn live over the screen (M6) in one undo step. Each
+/// object carries its media, in and out points and keys in its JSON, as
+/// annotations do.
+final class LiveTakeCommand extends VideoCommand {
+  /// Creates the command.
+  const LiveTakeCommand(this.objects);
+
+  /// The objects, ids ignored (the document gives new ones).
+  final List<AnnotObject> objects;
+
+  @override
+  Map<String, Object?> toJson() => {
+    'op': 'live_take',
+    'objects': [for (final o in objects) o.toJson()],
+  };
 }
 
 /// The state of a video edit session, as every `video.*` op replies it.

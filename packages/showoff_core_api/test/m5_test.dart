@@ -291,7 +291,7 @@ void main() {
         CoreErrorCode.fromWire('source_unavailable'),
         CoreErrorCode.sourceUnavailable,
       );
-      expect(showoffAbiVersion, 7);
+      expect(showoffAbiVersion, 8);
       expect(const AddScenesCommand(ids: ['01A']).toJson(), {
         'op': 'add_scenes',
         'ids': ['01A'],

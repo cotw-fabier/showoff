@@ -48,6 +48,10 @@ import 'showoff_core_api.dart';
 /// seconds). [skipLiveSources] skips the show sessions with a live display
 /// source, which record the main display for about two seconds, and the
 /// angle edits on their result.
+///
+/// [skipLive], when given, skips the live annotation session tests (M6:
+/// `live.*` with gestures in global points; nothing is recorded and no
+/// overlay is drawn by the core); the M6 settings are always tested.
 void coreApiConformance(
   String name,
   Future<CoreApi> Function() create, {
@@ -61,6 +65,7 @@ void coreApiConformance(
   String? skipShows,
   String? skipLiveShow,
   String? skipLiveSources,
+  String? skipLive,
 }) {
   group('CoreApi conformance: $name', () {
     late CoreApi core;
@@ -2284,6 +2289,204 @@ void coreApiConformance(
           expect(undone.document!.clip(left.id)!.endUs, mid);
         },
       );
+    });
+
+    group('M6 settings', () {
+      test('the live annotation settings round-trip', () async {
+        final before = await core.getSettings();
+        addTearDown(
+          () => core.setSettings(
+            SettingsPatch(
+              liveDrawShortcut: before.liveDrawShortcut,
+              liveFade: before.liveFade,
+              liveFadeHoldMs: before.liveFadeHoldMs,
+              liveFadeOutMs: before.liveFadeOutMs,
+              liveColor: before.liveColor,
+              liveWidth: before.liveWidth,
+              liveLensZoom: before.liveLensZoom,
+              liveLensSize: before.liveLensSize,
+              liveSpotlightSize: before.liveSpotlightSize,
+              liveKeepInRecording: before.liveKeepInRecording,
+            ),
+          ),
+        );
+        expect(before.liveDrawShortcut, isNotEmpty);
+        expect(before.liveLensZoom, inInclusiveRange(1.5, 4));
+        expect(before.liveWidth, greaterThan(0));
+        final after = await core.setSettings(
+          const SettingsPatch(
+            liveDrawShortcut: 'ctrl+alt+shift+a',
+            liveFade: true,
+            liveFadeHoldMs: 4000,
+            liveFadeOutMs: 800,
+            liveColor: AnnotColor(0x0a, 0x84, 0xff),
+            liveWidth: 10,
+            liveLensZoom: 3,
+            liveLensSize: 320,
+            liveSpotlightSize: 300,
+            liveKeepInRecording: false,
+          ),
+        );
+        expect(after.liveDrawShortcut, 'ctrl+alt+shift+a');
+        expect(after.liveFade, isTrue);
+        expect(after.liveFadeHoldMs, 4000);
+        expect(after.liveFadeOutMs, 800);
+        expect(after.liveColor, const AnnotColor(0x0a, 0x84, 0xff));
+        expect(after.liveWidth, 10);
+        expect(after.liveLensZoom, 3);
+        expect(after.liveLensSize, 320);
+        expect(after.liveSpotlightSize, 300);
+        expect(after.liveKeepInRecording, isFalse);
+        expect((await core.getSettings()).liveFadeHoldMs, 4000);
+        for (final bad in const [
+          SettingsPatch(liveLensZoom: 1),
+          SettingsPatch(liveLensZoom: 9),
+          SettingsPatch(liveDrawShortcut: 'not a key'),
+        ]) {
+          await expectLater(
+            core.setSettings(bad),
+            fails(CoreErrorCode.invalidArgument),
+          );
+        }
+      });
+    });
+
+    group('live annotation', skip: skipLive, () {
+      var hostNs = 1000000000;
+      setUp(() async {
+        // One core per process: start from no session.
+        await core.liveStop();
+      });
+      tearDown(() async {
+        await core.liveStop();
+      });
+
+      Future<LiveState> draw(List<PixelPoint> points) async {
+        LiveGestureReply? r;
+        for (final (i, p) in points.indexed) {
+          hostNs += 16000000;
+          r = await core.liveGesture(
+            LiveGesture(
+              phase: i == 0
+                  ? GesturePhase.begin
+                  : i == points.length - 1
+                  ? GesturePhase.end
+                  : GesturePhase.move,
+              point: p,
+              hostNs: hostNs,
+            ),
+          );
+        }
+        return r!.state;
+      }
+
+      const stroke = [
+        PixelPoint(200, 200),
+        PixelPoint(240, 220),
+        PixelPoint(280, 240),
+        PixelPoint(320, 260),
+        PixelPoint(320, 260),
+      ];
+
+      test('start, draw, undo, redo, clear and stop', () async {
+        final started = await core.liveStart();
+        expect(started.state, LiveMode.drawing);
+        expect(started.objects, 0);
+        expect(started.canUndo, isFalse);
+        expect(started.pointer, LivePointer.none);
+        await log.next<LiveStateChanged>((e) => e.state != null);
+        final again = await core.liveStart();
+        expect(again.state, LiveMode.drawing, reason: 'idempotent');
+
+        final pen = await core.liveTool(
+          tool: LiveTool.pen,
+          color: AnnotColor.blue,
+          width: 8,
+        );
+        expect(pen.tool, LiveTool.pen);
+        expect(pen.color, AnnotColor.blue);
+        expect(pen.width, 8);
+
+        final drawn = await draw(stroke);
+        expect(drawn.objects, 1);
+        expect(drawn.canUndo, isTrue);
+        final scene = await core.liveScene();
+        expect(scene.objects, hasLength(1));
+        expect(scene.objects.single.prims, isNotEmpty);
+        expect(scene.objects.single.fade, isNull);
+        await log.next<LiveSceneChanged>((e) => e.scene.objects.length == 1);
+        final id = scene.objects.single.id;
+        expect(
+          await core.liveHitTest(const PixelPoint(260, 230), tolerance: 6),
+          contains(id),
+        );
+        expect(await core.liveHitTest(const PixelPoint(900, 900)), isEmpty);
+
+        final undone = await core.liveUndo();
+        expect(undone.objects, 0);
+        expect(undone.canRedo, isTrue);
+        expect((await core.liveScene()).objects, isEmpty);
+        final redone = await core.liveRedo();
+        expect(redone.objects, 1);
+
+        final rect = await core.liveTool(tool: LiveTool.rectangle);
+        expect(rect.tool, LiveTool.rectangle);
+        expect(
+          (await draw(const [
+            PixelPoint(400, 300),
+            PixelPoint(450, 340),
+            PixelPoint(500, 380),
+          ])).objects,
+          2,
+        );
+
+        final cleared = await core.liveClear();
+        expect(cleared.objects, 0);
+        expect((await core.liveScene()).objects, isEmpty);
+
+        await core.liveStop();
+        await log.next<LiveStateChanged>((e) => e.state == null);
+      });
+
+      test('a fading stroke says when it fades', () async {
+        await core.liveStart();
+        final on = await core.liveTool(tool: LiveTool.pen, fade: true);
+        expect(on.fade, isTrue);
+        await draw(stroke);
+        final fade = (await core.liveScene()).objects.single.fade;
+        expect(fade, isNotNull);
+        expect(fade!.holdMs, greaterThan(0));
+        expect(fade.outMs, greaterThan(0));
+        final off = await core.liveTool(fade: false);
+        expect(off.fade, isFalse);
+      });
+
+      test('live.annot removes and moves objects', () async {
+        await core.liveStart();
+        await core.liveTool(tool: LiveTool.pen);
+        await draw(stroke);
+        final id = (await core.liveScene()).objects.single.id;
+        final moved = await core.liveAnnot(EditCommand.move(id, 10, 0));
+        expect(moved.touched, [id]);
+        final removed = await core.liveAnnot(EditCommand.remove(id));
+        expect(removed.state.objects, 0);
+        expect(removed.touched, [id]);
+      });
+
+      test('click-through with nothing on screen ends the session', () async {
+        await core.liveStart();
+        final laser = await core.liveTool(pointer: LivePointer.laser);
+        expect(laser.pointer, LivePointer.laser);
+        final pointing = await core.liveMode(LiveMode.pointing);
+        expect(pointing.state, LiveMode.pointing);
+        expect(pointing.pointer, LivePointer.laser);
+        await core.liveTool(pointer: LivePointer.none);
+        await log.next<LiveStateChanged>((e) => e.state == null);
+      });
+
+      test('with no session the screen is empty', () async {
+        expect((await core.liveScene()).objects, isEmpty);
+      });
     });
 
     group('recording, idle', () {

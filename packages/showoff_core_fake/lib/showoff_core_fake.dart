@@ -27,6 +27,7 @@ export 'src/video_session.dart'
 
 part 'src/m4.dart';
 part 'src/m5.dart';
+part 'src/m6.dart';
 part 'src/recording.dart';
 
 /// A core that lives in Dart.
@@ -254,6 +255,7 @@ class FakeCore implements CoreApi {
   _FakeShow? _show;
   var _nextShow = 1;
   Timer? _m5Timer;
+  _FakeLive? _live;
 
   /// Window ids taken as closed: a window scene on one is unavailable.
   final closedWindows = <int>{};
@@ -654,6 +656,7 @@ class FakeCore implements CoreApi {
         );
       }
     }
+    _checkLiveSettings(patch);
     if (patch.recordMicDevice?.value?.isEmpty ?? false) {
       throw const CoreException(
         CoreErrorCode.invalidArgument,
@@ -858,6 +861,16 @@ class FakeCore implements CoreApi {
       showSourceFps: patch.showSourceFps ?? s.showSourceFps,
       showCountdownS: patch.showCountdownS ?? s.showCountdownS,
       showHotkeyMods: patch.showHotkeyMods ?? s.showHotkeyMods,
+      liveDrawShortcut: patch.liveDrawShortcut ?? s.liveDrawShortcut,
+      liveFade: patch.liveFade ?? s.liveFade,
+      liveFadeHoldMs: patch.liveFadeHoldMs ?? s.liveFadeHoldMs,
+      liveFadeOutMs: patch.liveFadeOutMs ?? s.liveFadeOutMs,
+      liveColor: patch.liveColor ?? s.liveColor,
+      liveWidth: patch.liveWidth ?? s.liveWidth,
+      liveLensZoom: patch.liveLensZoom ?? s.liveLensZoom,
+      liveLensSize: patch.liveLensSize ?? s.liveLensSize,
+      liveSpotlightSize: patch.liveSpotlightSize ?? s.liveSpotlightSize,
+      liveKeepInRecording: patch.liveKeepInRecording ?? s.liveKeepInRecording,
     );
   }
 
@@ -2435,6 +2448,154 @@ class FakeCore implements CoreApi {
   }
 
   @override
+  Future<LiveState> liveStart({LiveMode? mode, LivePointer? pointer}) async {
+    _enter();
+    return _startLive(mode, pointer);
+  }
+
+  @override
+  Future<LiveState> liveMode(LiveMode mode) async {
+    _enter();
+    final l = _liveOn();
+    l.mode = mode;
+    final s = _liveChanged(l, scene: false);
+    _maybeEndLive(l);
+    return s;
+  }
+
+  @override
+  Future<LiveState> liveTool({
+    String? tool,
+    AnnotColor? color,
+    double? width,
+    bool? fade,
+    LivePointer? pointer,
+  }) async {
+    _enter();
+    return _liveTool(
+      tool: tool,
+      color: color,
+      width: width,
+      fade: fade,
+      pointer: pointer,
+    );
+  }
+
+  @override
+  Future<LiveGestureReply> liveGesture(LiveGesture gesture) async {
+    _enter();
+    return _gesture(gesture);
+  }
+
+  @override
+  Future<LiveAnnotReply> liveAnnot(EditCommand command, {int? gesture}) async {
+    _enter();
+    return _liveAnnot(command, gesture);
+  }
+
+  @override
+  Future<LiveState> liveClear() async {
+    _enter();
+    return _liveClear();
+  }
+
+  @override
+  Future<LiveState> liveUndo() async {
+    _enter();
+    return _liveUndoRedo(undo: true);
+  }
+
+  @override
+  Future<LiveState> liveRedo() async {
+    _enter();
+    return _liveUndoRedo(undo: false);
+  }
+
+  @override
+  Future<List<int>> liveHitTest(
+    PixelPoint point, {
+    double tolerance = 4,
+  }) async {
+    _enter();
+    return _liveHits(_liveOn(), point, tolerance);
+  }
+
+  @override
+  Future<void> livePointer(PixelPoint point, int hostNs) async {
+    _enter();
+    _liveOn();
+    livePointerSamples.add((point: point, hostNs: hostNs));
+  }
+
+  @override
+  Future<void> liveStop() async {
+    _enter();
+    _endLive();
+  }
+
+  @override
+  Future<LiveScene> liveScene() async {
+    _enter();
+    final l = _live;
+    return l == null ? const LiveScene() : _liveSceneOf(l);
+  }
+
+  @override
+  Future<LiveLens> liveLens({
+    required bool on,
+    int? display,
+    int? token,
+  }) async {
+    _enter();
+    final l = _liveOn();
+    if (!on) {
+      l.lensToken = null;
+      return LiveLens(token: token ?? 0);
+    }
+    if (screenRecording != Permission.granted) {
+      throw const CoreException(
+        CoreErrorCode.permissionDenied,
+        'Screen Recording',
+      );
+    }
+    if (display != null && display != 1) {
+      throw CoreException(CoreErrorCode.invalidArgument, 'display $display');
+    }
+    final t = l.lensToken = token ?? 9001;
+    return LiveLens(token: t, width: 3024, height: 1964);
+  }
+
+  /// The live annotation session, as `live.state` reports it; null when
+  /// none runs.
+  LiveState? get liveState => _live == null ? null : _liveState(_live!);
+
+  /// The live document (global points), or null.
+  AnnotDocument? get liveDocument => _live?.doc;
+
+  /// What each live object belongs to.
+  Map<int, LiveOwner> get liveOwners => Map.unmodifiable(_live?.owners ?? {});
+
+  /// The zoom lens's token while it streams.
+  int? get liveLensToken => _live?.lensToken;
+
+  /// Every `live.gesture` received, oldest first.
+  final liveGestures = <LiveGesture>[];
+
+  /// Every `live.pointer` sample received, oldest first.
+  final livePointerSamples = <({PixelPoint point, int hostNs})>[];
+
+  /// The session shortcuts live annotation reports it could not register.
+  List<String> liveHotkeysFailed = const [];
+
+  /// Moves live annotation's clock on by [elapsed]: fading objects whose
+  /// hold and fade times have passed leave (and the session ends if that
+  /// empties a click-through screen with no pointer tool).
+  void advanceLive(Duration elapsed) {
+    if (_events.isClosed) return;
+    _advanceLive(elapsed);
+  }
+
+  @override
   Future<void> uiRequest(String action, {Map<String, Object?>? args}) async {
     _enter();
     final event = UiRequested(action: action, args: args ?? const {});
@@ -2458,6 +2619,7 @@ class FakeCore implements CoreApi {
     _m4Timer = null;
     _m5Timer?.cancel();
     _m5Timer = null;
+    _live = null;
     await _events.close();
     if (_ownsDir && _dir.existsSync()) _dir.deleteSync(recursive: true);
   }

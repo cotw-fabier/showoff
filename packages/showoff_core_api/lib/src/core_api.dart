@@ -9,7 +9,8 @@ import 'dto.dart';
 /// `docs/notes/WAVE_20261130195709.md`, for the video editor and export
 /// `docs/notes/WAVE_20261130221546.md`, for import, storyboards, voiceover
 /// and narration `docs/notes/WAVE_20261201002821.md`, for shows and angles
-/// `docs/notes/WAVE_20261201054417.md`.
+/// `docs/notes/WAVE_20261201054417.md`, for live annotation
+/// `docs/notes/WAVE_20261201065826.md`.
 ///
 /// `capture.snapshot` (41) is not here on purpose: its reply is an IOSurface
 /// token only Swift can redeem.
@@ -452,6 +453,64 @@ abstract interface class CoreApi {
     PixelPoint point, {
     double tolerance = 4,
   });
+
+  /// `live.start` (180): starts live annotation over the screen in [mode]
+  /// (drawing when null) with [pointer] on, or returns the session already
+  /// running. [LiveStateChanged] and [LiveSceneChanged] events follow. Runs
+  /// alongside recordings, shows and narration.
+  Future<LiveState> liveStart({LiveMode? mode, LivePointer? pointer});
+
+  /// `live.mode` (181): drawing or click-through. Pointing with nothing on
+  /// screen and no pointer tool ends the session ([LiveStateChanged] null).
+  Future<LiveState> liveMode(LiveMode mode);
+
+  /// `live.tool` (182): changes the given fields: the drawing [tool]
+  /// ([LiveTool]), [color], [width], [fade] and the [pointer] tool.
+  Future<LiveState> liveTool({
+    String? tool,
+    AnnotColor? color,
+    double? width,
+    bool? fade,
+    LivePointer? pointer,
+  });
+
+  /// `live.gesture` (183): one pointer event of a drawing gesture; the core
+  /// builds the object with the current tool (one undo step per gesture).
+  Future<LiveGestureReply> liveGesture(LiveGesture gesture);
+
+  /// `live.annot` (184): an annotation command on the live document, in
+  /// global points (select, move, remove, a text edit, reorder). Calls
+  /// with the same [gesture] number are one undo step.
+  Future<LiveAnnotReply> liveAnnot(EditCommand command, {int? gesture});
+
+  /// `live.clear` (185): removes everything on screen.
+  Future<LiveState> liveClear();
+
+  /// `live.undo` (186).
+  Future<LiveState> liveUndo();
+
+  /// `live.redo` (187).
+  Future<LiveState> liveRedo();
+
+  /// `live.hit_test` (188): the objects under [point] (global points),
+  /// topmost first.
+  Future<List<int>> liveHitTest(PixelPoint point, {double tolerance = 4});
+
+  /// `live.pointer` (189): a laser or spotlight sample while a recording or
+  /// show keeps them (at most 60 a second).
+  Future<void> livePointer(PixelPoint point, int hostNs);
+
+  /// `live.stop` (190): clears the screen, releases the session's keys and
+  /// ends live annotation.
+  Future<void> liveStop();
+
+  /// `live.scene` (191): everything on screen, for a fresh panel.
+  Future<LiveScene> liveScene();
+
+  /// `live.lens` (192): starts or stops the zoom lens's display stream
+  /// (on [display], the one under the pointer when null). Frames arrive
+  /// through the surface presenter on the reply's token.
+  Future<LiveLens> liveLens({required bool on, int? display, int? token});
 
   /// `ui.request`: asks whichever front-end handles [action] to act. Arrives
   /// at every front-end, this one included, as [UiRequested].

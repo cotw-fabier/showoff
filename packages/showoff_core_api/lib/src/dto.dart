@@ -4,9 +4,10 @@ part 'record.dart';
 part 'narrate.dart';
 part 'video.dart';
 part 'show.dart';
+part 'live.dart';
 
 /// The ABI version this package speaks. Matches `showoff_types::ABI_VERSION`.
-const int showoffAbiVersion = 7;
+const int showoffAbiVersion = 8;
 
 /// Why a core call failed. Mirrors `showoff_types::ErrorCode`.
 enum CoreErrorCode {
@@ -821,6 +822,16 @@ class Settings {
     this.showSourceFps = 60,
     this.showCountdownS = 3,
     this.showHotkeyMods = 'ctrl+alt',
+    this.liveDrawShortcut = 'ctrl+alt+a',
+    this.liveFade = false,
+    this.liveFadeHoldMs = 2500,
+    this.liveFadeOutMs = 500,
+    this.liveColor = AnnotColor.red,
+    this.liveWidth = 6,
+    this.liveLensZoom = 2,
+    this.liveLensSize = 280,
+    this.liveSpotlightSize = 220,
+    this.liveKeepInRecording = true,
   });
 
   /// Decodes the wire form.
@@ -864,6 +875,18 @@ class Settings {
     showSourceFps: json['show_source_fps'] as int? ?? 60,
     showCountdownS: json['show_countdown_s'] as int? ?? 3,
     showHotkeyMods: json['show_hotkey_mods'] as String? ?? 'ctrl+alt',
+    liveDrawShortcut: json['live_draw_shortcut'] as String? ?? 'ctrl+alt+a',
+    liveFade: json['live_fade'] as bool? ?? false,
+    liveFadeHoldMs: json['live_fade_hold_ms'] as int? ?? 2500,
+    liveFadeOutMs: json['live_fade_out_ms'] as int? ?? 500,
+    liveColor: json['live_color'] == null
+        ? AnnotColor.red
+        : AnnotColor.fromJson(json['live_color']),
+    liveWidth: _f64(json['live_width'] ?? 6),
+    liveLensZoom: _f64(json['live_lens_zoom'] ?? 2),
+    liveLensSize: json['live_lens_size'] as int? ?? 280,
+    liveSpotlightSize: json['live_spotlight_size'] as int? ?? 220,
+    liveKeepInRecording: json['live_keep_in_recording'] as bool? ?? true,
   );
 
   /// The global capture shortcut, for example `cmd+shift+2`.
@@ -969,6 +992,38 @@ class Settings {
   /// The modifiers of a show's global shortcuts, for example `ctrl+alt`
   /// (then ⌃⌥1–9, ⌃⌥→ / ⌃⌥←, ⌃⌥P, ⌃⌥S).
   final String showHotkeyMods;
+
+  /// The global shortcut that turns live annotation's drawing mode on and
+  /// off, for example `ctrl+alt+a`. Held from launch.
+  final String liveDrawShortcut;
+
+  /// Whether strokes drawn live fade by themselves.
+  final bool liveFade;
+
+  /// How long a fading stroke stays fully opaque, ms.
+  final int liveFadeHoldMs;
+
+  /// How long a fading stroke takes to fade out, ms.
+  final int liveFadeOutMs;
+
+  /// The colour live annotation starts with.
+  final AnnotColor liveColor;
+
+  /// The stroke width live annotation starts with, points.
+  final double liveWidth;
+
+  /// The zoom lens's magnification, 1.5 to 4.
+  final double liveLensZoom;
+
+  /// The zoom lens's diameter, points.
+  final int liveLensSize;
+
+  /// The spotlight pointer's diameter, points.
+  final int liveSpotlightSize;
+
+  /// Whether strokes, laser trails and the spotlight drawn live while a
+  /// recording or show runs are kept as annotations on it.
+  final bool liveKeepInRecording;
 }
 
 /// A partial [Settings]: the fields given replace, the rest stay.
@@ -1009,6 +1064,16 @@ class SettingsPatch {
     this.showSourceFps,
     this.showCountdownS,
     this.showHotkeyMods,
+    this.liveDrawShortcut,
+    this.liveFade,
+    this.liveFadeHoldMs,
+    this.liveFadeOutMs,
+    this.liveColor,
+    this.liveWidth,
+    this.liveLensZoom,
+    this.liveLensSize,
+    this.liveSpotlightSize,
+    this.liveKeepInRecording,
   });
 
   /// See [Settings.primaryShortcut].
@@ -1115,6 +1180,36 @@ class SettingsPatch {
   /// See [Settings.showHotkeyMods].
   final String? showHotkeyMods;
 
+  /// See [Settings.liveDrawShortcut].
+  final String? liveDrawShortcut;
+
+  /// See [Settings.liveFade].
+  final bool? liveFade;
+
+  /// See [Settings.liveFadeHoldMs].
+  final int? liveFadeHoldMs;
+
+  /// See [Settings.liveFadeOutMs].
+  final int? liveFadeOutMs;
+
+  /// See [Settings.liveColor].
+  final AnnotColor? liveColor;
+
+  /// See [Settings.liveWidth].
+  final double? liveWidth;
+
+  /// See [Settings.liveLensZoom].
+  final double? liveLensZoom;
+
+  /// See [Settings.liveLensSize].
+  final int? liveLensSize;
+
+  /// See [Settings.liveSpotlightSize].
+  final int? liveSpotlightSize;
+
+  /// See [Settings.liveKeepInRecording].
+  final bool? liveKeepInRecording;
+
   /// The wire form: only the keys that change.
   Map<String, Object?> toJson() => {
     'primary_shortcut': ?primaryShortcut,
@@ -1153,6 +1248,16 @@ class SettingsPatch {
     'show_source_fps': ?showSourceFps,
     'show_countdown_s': ?showCountdownS,
     'show_hotkey_mods': ?showHotkeyMods,
+    'live_draw_shortcut': ?liveDrawShortcut,
+    'live_fade': ?liveFade,
+    'live_fade_hold_ms': ?liveFadeHoldMs,
+    'live_fade_out_ms': ?liveFadeOutMs,
+    'live_color': ?liveColor?.hex,
+    'live_width': ?liveWidth,
+    'live_lens_zoom': ?liveLensZoom,
+    'live_lens_size': ?liveLensSize,
+    'live_spotlight_size': ?liveSpotlightSize,
+    'live_keep_in_recording': ?liveKeepInRecording,
   };
 }
 
@@ -1501,6 +1606,11 @@ sealed class CoreEvent {
     'show.state' => ShowStateChanged(
       value['state'] == null ? null : ShowState.fromJson(_map(value['state'])),
     ),
+    'live.state' => LiveStateChanged(
+      value['state'] == null ? null : LiveState.fromJson(_map(value['state'])),
+    ),
+    'live.scene' => LiveSceneChanged(LiveScene.fromJson(value)),
+    'live.geometry' => LiveGeometryChanged(LiveGeometry.fromJson(value)),
     _ => null,
   };
 }

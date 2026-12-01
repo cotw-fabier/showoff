@@ -440,7 +440,13 @@ void _checkGain(double gainDb) {
       if (edit is UpdateCommand) {
         final old = before.object(edit.id)!;
         annotations = _withTiming(annotations, edit.id, (json) {
-          for (final key in const ['media', 'in_us', 'out_us', 'keys']) {
+          for (final key in const [
+            'media',
+            'in_us',
+            'out_us',
+            'keys',
+            'live',
+          ]) {
             final value = old.shape.extra?[key];
             if (value != null && !json.containsKey(key)) json[key] = value;
           }
@@ -465,6 +471,17 @@ void _checkGain(double gainDb) {
             json.remove('out_us');
             if (newIn != null) json['in_us'] = newIn;
             if (newOut != null) json['out_us'] = newOut;
+            // A laser's samples are own time: they stay put in source time.
+            final shift = (newIn ?? 0) - (o.inUs ?? 0);
+            if (json['kind'] == 'laser' && shift != 0) {
+              json['points'] = [
+                for (final p in (json['points'] as List?) ?? const [])
+                  {
+                    ...(p! as Map),
+                    't_us': ((p as Map)['t_us'] as num? ?? 0) - shift,
+                  },
+              ];
+            }
           }),
         ),
         [id],
@@ -653,6 +670,28 @@ void _checkGain(double gainDb) {
       return _narration(doc, take);
     case ShowTakeCommand(:final take):
       return _showTake(doc, take);
+    case LiveTakeCommand(:final objects):
+      var n = math.max(doc.nextId, doc.annotations.nextId);
+      final added = <AnnotObject>[];
+      for (final o in objects) {
+        if (o.media case final m? when doc.mediaOf(m) == null) {
+          throw _refused('no media $m');
+        }
+        if (o.inUs case final i? when o.outUs != null && o.outUs! <= i) {
+          throw _refused('out_us must be after in_us');
+        }
+        added.add(AnnotObject.fromJson(o.toJson()..['id'] = n++));
+      }
+      return (
+        doc.copyWith(
+          nextId: n,
+          annotations: doc.annotations.copyWith(
+            objects: [...doc.annotations.objects, ...added],
+            nextId: n,
+          ),
+        ),
+        [for (final o in added) o.id],
+      );
     case SwitchAngleCommand(:final clip, :final to):
       return _switchAngle(doc, clip, to);
     case CutCommand(:final atUs, :final to):

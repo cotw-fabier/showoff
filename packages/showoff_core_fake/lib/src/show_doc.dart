@@ -207,7 +207,48 @@ VideoMedia showSceneMedia(Scene scene) => switch (scene.source) {
   }
   final objects = <AnnotObject>[];
   for (final a in take.annotations) {
-    final scene = plan.scene(a.scene);
+    // M6: drawn over the screen on a live source, already in its pixels;
+    // show time becomes that source's own time.
+    if (a.source case final angle?) {
+      final src = take.sources.where((t) => t.angle == angle).firstOrNull;
+      if (src == null) throw _refused('an annotation on source $angle');
+      final m = media.firstWhere((e) => e.id == src.media.id);
+      final offset = m.showOffsetUs ?? 0;
+      final rawIn = a.inUs - offset, rawOut = a.outUs - offset;
+      // Wholly outside the media's span: dropped.
+      if (rawOut <= 0 || rawIn >= m.durationUs) continue;
+      final inUs = rawIn.clamp(0, m.durationUs - 1);
+      final outUs = rawOut.clamp(inUs + 1, m.durationUs);
+      final json = a.object.toJson()
+        ..['id'] = next++
+        ..['media'] = m.id
+        ..['in_us'] = inUs
+        ..['out_us'] = outUs;
+      // Keys are show time too.
+      if (json['keys'] case final Map<String, Object?> keys) {
+        json['keys'] = {
+          for (final MapEntry(:key, :value) in keys.entries)
+            key: [
+              for (final k in value! as List)
+                {...(k! as Map), 't_us': ((k as Map)['t_us']! as num) - offset},
+            ],
+        };
+      }
+      // Laser samples are own time (after in_us): a clamped in point moves
+      // them so they stay where they were in source time.
+      if (json['kind'] == 'laser' && inUs != rawIn) {
+        json['points'] = [
+          for (final p in (json['points'] as List?) ?? const [])
+            {
+              ...(p! as Map),
+              't_us': ((p as Map)['t_us']! as num) - (inUs - rawIn),
+            },
+        ];
+      }
+      objects.add(AnnotObject.fromJson(json));
+      continue;
+    }
+    final scene = plan.scene(a.scene ?? '');
     if (scene == null || scene.isLive) {
       throw _refused('an annotation on scene ${a.scene}');
     }

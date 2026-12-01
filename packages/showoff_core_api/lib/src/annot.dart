@@ -430,6 +430,7 @@ sealed class AnnotShape {
       'spotlight' => SpotlightShape._fromJson(json),
       'blur' => BlurShape._fromJson(json),
       'pixelate' => PixelateShape._fromJson(json),
+      'laser' => LaserShape._fromJson(json),
       _ => UnknownShape(Map.of(json)..remove('id')),
     };
   }
@@ -1545,6 +1546,208 @@ final class PixelateShape extends AnnotShape {
 
   @override
   PixelateShape withBox(PixelRect rect) => copyWith(rect: rect);
+}
+
+/// One sample of a laser pointer: a position and the time it was there, in
+/// the object's own time (`in_us` + t).
+class LaserPoint {
+  /// Creates the sample.
+  const LaserPoint(this.x, this.y, this.tUs);
+
+  /// Decodes the wire form.
+  factory LaserPoint.fromJson(Object? json) {
+    final m = _map(json);
+    return LaserPoint(
+      _f64(m['x']),
+      _f64(m['y']),
+      (m['t_us'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  /// Horizontal position.
+  final double x;
+
+  /// Vertical position.
+  final double y;
+
+  /// When, µs.
+  final int tUs;
+
+  /// The position.
+  PixelPoint get point => PixelPoint(x, y);
+
+  /// The wire form.
+  Map<String, Object?> toJson() => {'x': x, 'y': y, 't_us': tUs};
+
+  @override
+  bool operator ==(Object other) =>
+      other is LaserPoint && other.x == x && other.y == y && other.tUs == tUs;
+
+  @override
+  int get hashCode => Object.hash(x, y, tUs);
+}
+
+/// A laser pointer's path (M6): a glowing dot at the latest point and a
+/// trail of the last [trailMs] that tapers and fades.
+final class LaserShape extends AnnotShape {
+  /// Creates the laser.
+  const LaserShape({
+    required this.points,
+    this.color = AnnotColor.red,
+    this.width = 12,
+    this.trailMs = 400,
+    super.extra,
+  });
+
+  static const _known = {'kind', 'id', 'points', 'color', 'width', 'trail_ms'};
+
+  factory LaserShape._fromJson(_Json j) => LaserShape(
+    points: [
+      for (final p in (j['points'] as List?) ?? const [])
+        LaserPoint.fromJson(p),
+    ],
+    color: j['color'] == null
+        ? AnnotColor.red
+        : AnnotColor.fromJson(j['color']),
+    width: _f64(j['width'], 12),
+    trailMs: (j['trail_ms'] as num?)?.toInt() ?? 400,
+    extra: _extrasOrNull(j, _known),
+  );
+
+  /// The samples, oldest first.
+  final List<LaserPoint> points;
+
+  /// The dot's and the trail's colour.
+  final AnnotColor color;
+
+  /// The dot's diameter and the trail's widest width.
+  final double width;
+
+  /// How much of the path the trail shows, ms.
+  final int trailMs;
+
+  @override
+  String get kind => 'laser';
+
+  /// A copy with the given fields replaced.
+  LaserShape copyWith({
+    List<LaserPoint>? points,
+    AnnotColor? color,
+    double? width,
+    int? trailMs,
+  }) => LaserShape(
+    points: points ?? this.points,
+    color: color ?? this.color,
+    width: width ?? this.width,
+    trailMs: trailMs ?? this.trailMs,
+    extra: extra,
+  );
+
+  @override
+  Map<String, Object?> _fields() => {
+    'points': [for (final p in points) p.toJson()],
+    'color': color.hex,
+    'width': width,
+    'trail_ms': trailMs,
+  };
+
+  @override
+  LaserShape translate(double dx, double dy) => copyWith(
+    points: [for (final p in points) LaserPoint(p.x + dx, p.y + dy, p.tUs)],
+  );
+
+  @override
+  PixelRect estimatedBounds() =>
+      (PixelRect.bounding(points.map((p) => p.point)) ??
+              const PixelRect(0, 0, 0, 0))
+          .inflate(width / 2);
+
+  @override
+  bool hit(PixelPoint p, double tolerance) {
+    final reach = width / 2 + math.max(0, tolerance);
+    if (points.isEmpty) return false;
+    if (points.length == 1) return p.distance(points.single.point) <= reach;
+    for (var i = 1; i < points.length; i++) {
+      if (p.distanceToSegment(points[i - 1].point, points[i].point) <= reach) {
+        return true;
+      }
+    }
+    return false;
+  }
+}
+
+/// What an object drawn live over the screen belongs to (M6): a window
+/// (it follows it) or a display.
+sealed class LiveOwner {
+  const LiveOwner();
+
+  /// Owned by the window [window].
+  const factory LiveOwner.window(int window) = LiveWindowOwner;
+
+  /// Owned by the display [display].
+  const factory LiveOwner.display(int display) = LiveDisplayOwner;
+
+  /// Decodes `{"window": n}` or `{"display": n}`; null for anything else.
+  static LiveOwner? fromJson(Object? json) {
+    if (json is! Map) return null;
+    if (json['window'] case final num w) return LiveWindowOwner(w.toInt());
+    if (json['display'] case final num d) return LiveDisplayOwner(d.toInt());
+    return null;
+  }
+
+  /// The wire form.
+  Map<String, Object?> toJson();
+}
+
+/// See [LiveOwner.window].
+final class LiveWindowOwner extends LiveOwner {
+  /// Creates the owner.
+  const LiveWindowOwner(this.window);
+
+  /// The CG window id.
+  final int window;
+
+  @override
+  Map<String, Object?> toJson() => {'window': window};
+
+  @override
+  bool operator ==(Object other) =>
+      other is LiveWindowOwner && other.window == window;
+
+  @override
+  int get hashCode => window.hashCode;
+}
+
+/// See [LiveOwner.display].
+final class LiveDisplayOwner extends LiveOwner {
+  /// Creates the owner.
+  const LiveDisplayOwner(this.display);
+
+  /// The display id.
+  final int display;
+
+  @override
+  Map<String, Object?> toJson() => {'display': display};
+
+  @override
+  bool operator ==(Object other) =>
+      other is LiveDisplayOwner && other.display == display;
+
+  @override
+  int get hashCode => display.hashCode ^ 0x5f;
+}
+
+/// Whether an object was drawn live over the screen (M6). Kept in the
+/// object's JSON as `live: {owner?}` ([AnnotShape.extra] here).
+extension AnnotLive on AnnotObject {
+  /// Whether it was drawn live (the editor says "drawn live").
+  bool get drawnLive => shape.extra?['live'] is Map;
+
+  /// What it belonged to when drawn, if known.
+  LiveOwner? get liveOwner {
+    final live = shape.extra?['live'];
+    return live is Map ? LiveOwner.fromJson(live['owner']) : null;
+  }
 }
 
 /// An object in a document: an id and a shape. The wire form is flat:

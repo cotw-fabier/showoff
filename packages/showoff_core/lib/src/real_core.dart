@@ -107,6 +107,19 @@ abstract final class _Op {
   static const showStop = 172;
   static const showCancel = 173;
   static const showHitTest = 174;
+  static const liveStart = 180;
+  static const liveMode = 181;
+  static const liveTool = 182;
+  static const liveGesture = 183;
+  static const liveAnnot = 184;
+  static const liveClear = 185;
+  static const liveUndo = 186;
+  static const liveRedo = 187;
+  static const liveHitTest = 188;
+  static const livePointer = 189;
+  static const liveStop = 190;
+  static const liveScene = 191;
+  static const liveLens = 192;
 }
 
 /// The core that lives in Rust.
@@ -830,6 +843,94 @@ final class RealCore implements CoreApi {
     });
     return [for (final id in reply['ids']! as List) id as int];
   }
+
+  Future<LiveState> _live(
+    int op, [
+    Map<String, Object?> payload = const {},
+  ]) async => LiveState.fromJson(await _callMap(op, payload));
+
+  @override
+  Future<LiveState> liveStart({LiveMode? mode, LivePointer? pointer}) =>
+      _live(_Op.liveStart, {'mode': ?mode?.name, 'pointer': ?pointer?.name});
+
+  @override
+  Future<LiveState> liveMode(LiveMode mode) =>
+      _live(_Op.liveMode, {'mode': mode.name});
+
+  @override
+  Future<LiveState> liveTool({
+    String? tool,
+    AnnotColor? color,
+    double? width,
+    bool? fade,
+    LivePointer? pointer,
+  }) => _live(_Op.liveTool, {
+    'tool': ?tool,
+    'color': ?color?.hex,
+    'width': ?width,
+    'fade': ?fade,
+    'pointer': ?pointer?.name,
+  });
+
+  @override
+  Future<LiveGestureReply> liveGesture(LiveGesture gesture) async =>
+      LiveGestureReply.fromJson(
+        await _callMap(_Op.liveGesture, gesture.toJson()),
+      );
+
+  @override
+  Future<LiveAnnotReply> liveAnnot(EditCommand command, {int? gesture}) async =>
+      LiveAnnotReply.fromJson(
+        await _callMap(_Op.liveAnnot, {
+          'command': command.toJson(),
+          'gesture': ?gesture,
+        }),
+      );
+
+  @override
+  Future<LiveState> liveClear() => _live(_Op.liveClear);
+
+  @override
+  Future<LiveState> liveUndo() => _live(_Op.liveUndo);
+
+  @override
+  Future<LiveState> liveRedo() => _live(_Op.liveRedo);
+
+  @override
+  Future<List<int>> liveHitTest(
+    PixelPoint point, {
+    double tolerance = 4,
+  }) async {
+    final reply = await _callMap(_Op.liveHitTest, {
+      'point': point.toJson(),
+      'tolerance': tolerance,
+    });
+    return [for (final id in reply['ids']! as List) (id as num).toInt()];
+  }
+
+  @override
+  Future<void> livePointer(PixelPoint point, int hostNs) =>
+      _call(_Op.livePointer, {'point': point.toJson(), 'host_ns': hostNs});
+
+  @override
+  Future<void> liveStop() => _call(_Op.liveStop, const {});
+
+  @override
+  Future<LiveScene> liveScene() async =>
+      LiveScene.fromJson(await _callMap(_Op.liveScene, const {}));
+
+  @override
+  Future<LiveLens> liveLens({
+    required bool on,
+    int? display,
+    int? token,
+  }) async => LiveLens.fromJson(
+    await _callMap(_Op.liveLens, {
+      'on': on,
+      'display': ?display,
+      'token': ?token,
+    }),
+  );
 
   @override
   Future<void> uiRequest(String action, {Map<String, Object?>? args}) =>
