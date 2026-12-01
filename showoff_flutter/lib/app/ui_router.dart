@@ -7,19 +7,30 @@ import '../features/editor/editor_screen.dart';
 import '../features/export/export_panel.dart';
 import '../features/export/render_queue_view.dart';
 import '../features/library/library_view.dart';
+import '../features/narrate/notes_panel.dart';
+import '../features/narrate/presenter_screen.dart';
 import '../features/settings/settings_view.dart';
 import '../features/video_editor/video_editor_screen.dart';
 import '../ui/window_frame.dart';
+import 'platform_bridge.dart';
 import 'window/windows.dart';
 
 /// Opens the Flutter windows other front-ends ask for with `ui.request`
-/// (`library.open`, `settings.open`, `editor.open`, `export.queue`). One
-/// window per destination: asking again brings the existing one forward.
-/// `editor.open` opens a still in the still editor and a recording in the
-/// video editor.
+/// (`library.open`, `settings.open`, `editor.open`, `export.queue`,
+/// `narrate.open`). One window per destination: asking again brings the
+/// existing one forward. `editor.open` opens a still in the still editor and
+/// a recording or a storyboard in the video editor. `import.pick` is the
+/// runner's (it shows the open panel).
 class UiRouter {
   /// Creates the router. Call [start] to begin listening.
-  UiRouter({required this.core, required this.windows});
+  UiRouter({
+    required this.core,
+    required this.windows,
+    this.bridge = const PlatformBridge(),
+  });
+
+  /// The runner's services (the presenter window).
+  final PlatformBridge bridge;
 
   /// Where requests arrive from.
   final CoreApi core;
@@ -64,6 +75,10 @@ class UiRouter {
         final id = request.args['id'];
         if (id is! String || id.isEmpty) return;
         unawaited(_openEditor(id));
+      case UiAction.narrateOpen:
+        final id = request.args['id'];
+        if (id is! String || id.isEmpty) return;
+        unawaited(_openPresenter(id));
       case UiAction.exportQueue:
         _present(
           'export.queue',
@@ -84,7 +99,7 @@ class UiRouter {
     } on CoreException {
       // The editor says what is wrong with the capture.
     }
-    if (item != null && item.kind == CaptureKind.video) {
+    if (item != null && item.kind.isTimeline) {
       _present(
         'editor:$id',
         title: 'ShowOff Editor',
@@ -114,7 +129,70 @@ class UiRouter {
     );
   }
 
-  void _present(
+  /// Whether the window [key] is open.
+  bool isOpen(String key) => !(_open[key]?.isDestroyed ?? true);
+
+  /// The presenter for the storyboard [id], filling the display the
+  /// settings name (else the library's), with the speaker's notes in a
+  /// window on the library's display when there is another display.
+  Future<void> _openPresenter(String id) async {
+    final key = 'narrate:$id';
+    final existing = _open[key];
+    if (existing != null && !existing.isDestroyed) {
+      existing.show();
+      return;
+    }
+    var displays = 1;
+    int? display;
+    try {
+      displays = (await core.captureContent()).displays.length;
+      display = (await core.getSettings()).narrateDisplay;
+    } on CoreException {
+      // One display, the library's.
+    }
+    final notesKey = 'narrate.notes:$id';
+    // The notes first: a new window cascades from the newest, which is on
+    // the library's display.
+    if (displays > 1) {
+      _present(
+        notesKey,
+        title: 'ShowOff Notes',
+        size: const Size(420, 360),
+        constraints: const BoxConstraints(minWidth: 300, minHeight: 220),
+        child: (close) => NotesPanel(onClose: close),
+      );
+    }
+    final releaseSession = !isOpen('editor:$id');
+    final window = _present(
+      key,
+      title: 'ShowOff Presenter',
+      size: const Size(1280, 800),
+      constraints: const BoxConstraints(minWidth: 480, minHeight: 300),
+      child: (close) => PresenterScreen(
+        id: id,
+        releaseSession: releaseSession,
+        onClose: (end) {
+          close();
+          final notes = _open[notesKey];
+          if (notes != null && !notes.isDestroyed) notes.close();
+          // The pass is the timeline now: show it.
+          if (end == PresenterEnd.kept) {
+            unawaited(
+              core
+                  .uiRequest(UiAction.editorOpen, args: {'id': id})
+                  .catchError((_) {}),
+            );
+          }
+        },
+      ),
+    );
+    final handle = window.nativeHandle;
+    if (handle != 0) {
+      unawaited(bridge.presenterEnter(handle, display: display));
+    }
+  }
+
+  WindowHandle _present(
     String key, {
     required String title,
     required Size size,
@@ -124,7 +202,7 @@ class UiRouter {
     final existing = _open[key];
     if (existing != null && !existing.isDestroyed) {
       existing.show();
-      return;
+      return existing;
     }
     _open.removeWhere((_, window) => window.isDestroyed);
     late final WindowHandle window;
@@ -139,5 +217,6 @@ class UiRouter {
       ),
     );
     _open[key] = window;
+    return window;
   }
 }

@@ -33,6 +33,13 @@ import 'showoff_core_api.dart';
 /// unknown sessions and jobs) are always tested. [makeVideo] supplies the
 /// recording the video tests edit; by default one is recorded as the
 /// recording tests do (about 1.5 s of the main display).
+///
+/// [skipM4], when given, skips the import and storyboard tests (which
+/// import generated PNGs from a temp folder and delete what they made);
+/// the M4 settings are always tested. [skipNarration] skips the voiceover
+/// and narration tests, which record the microphone for a few seconds into
+/// the core's data root and delete it. [elapse] moves a core's clock on
+/// (a fake's); without it those tests wait in real time.
 void coreApiConformance(
   String name,
   Future<CoreApi> Function() create, {
@@ -40,6 +47,9 @@ void coreApiConformance(
   String? skipRecording,
   String? skipVideo,
   Future<CaptureItem?> Function(CoreApi core)? makeVideo,
+  String? skipM4,
+  String? skipNarration,
+  Future<void> Function(CoreApi core, Duration time)? elapse,
 }) {
   group('CoreApi conformance: $name', () {
     late CoreApi core;
@@ -1351,6 +1361,372 @@ void coreApiConformance(
       });
     });
 
+    group('M4 settings', () {
+      test('the slide, voiceover and presenter settings round-trip', () async {
+        final before = await core.getSettings();
+        addTearDown(
+          () => core.setSettings(
+            SettingsPatch(
+              slideImageMs: before.slideImageMs,
+              voicePrerollMs: before.voicePrerollMs,
+              voiceMuteTrack: before.voiceMuteTrack,
+              narrateDisplay: Change(before.narrateDisplay),
+            ),
+          ),
+        );
+        expect(before.slideImageMs, greaterThanOrEqualTo(100));
+        expect(before.voicePrerollMs, inInclusiveRange(0, 10000));
+        final after = await core.setSettings(
+          SettingsPatch(
+            slideImageMs: 3000,
+            voicePrerollMs: 0,
+            voiceMuteTrack: !before.voiceMuteTrack,
+            narrateDisplay: const Change(7),
+          ),
+        );
+        expect(after.slideImageMs, 3000);
+        expect(after.voicePrerollMs, 0);
+        expect(after.voiceMuteTrack, !before.voiceMuteTrack);
+        expect(after.narrateDisplay, 7);
+        final cleared = await core.setSettings(
+          const SettingsPatch(narrateDisplay: Change(null)),
+        );
+        expect(cleared.narrateDisplay, isNull);
+        for (final bad in const [
+          SettingsPatch(slideImageMs: 0),
+          SettingsPatch(voicePrerollMs: 10001),
+        ]) {
+          await expectLater(
+            core.setSettings(bad),
+            fails(CoreErrorCode.invalidArgument),
+          );
+        }
+      });
+    });
+
+    group('import and storyboards', skip: skipM4, () {
+      late Directory files;
+      setUp(() {
+        files = Directory.systemTemp.createTempSync('showoff-conf-import-');
+      });
+      tearDown(() {
+        if (files.existsSync()) files.deleteSync(recursive: true);
+      });
+
+      /// A generated PNG of [w] x [h] in the temp folder.
+      String png(String name, int w, int h, int rgb) {
+        final path = '${files.path}/$name';
+        File(path).writeAsBytesSync(_png(w, h, rgb));
+        return path;
+      }
+
+      /// Imports generated PNGs and deletes their items when the test ends.
+      Future<List<CaptureItem>> imported(int count) async {
+        final result = await core.libraryImport([
+          for (var i = 0; i < count; i++)
+            png('slide $i.png', 64 + 16 * i, 40, 0x336699 + i * 0x101010),
+        ]);
+        for (final item in result.items) {
+          addTearDown(() => core.libraryDelete(item.id).catchError((_) {}));
+        }
+        expect(result.failed, isEmpty);
+        return result.items;
+      }
+
+      test('files that cannot be imported are listed, not thrown', () async {
+        final text = '${files.path}/notes.txt';
+        File(text).writeAsStringSync('not a picture');
+        final result = await core.libraryImport([
+          text,
+          '${files.path}/missing.png',
+        ]);
+        expect(result.items, isEmpty);
+        expect(result.failed.map((f) => f.path), [
+          text,
+          '${files.path}/missing.png',
+        ]);
+        expect(result.failed.first.code, CoreErrorCode.unsupportedFormat);
+        expect(result.failed.last.code, isNot(CoreErrorCode.unsupportedFormat));
+      });
+
+      test('an image becomes a still of the library, announced', () async {
+        final items = await imported(1);
+        final item = items.single;
+        expect(item.kind, CaptureKind.still);
+        expect(item.source.kind, 'import');
+        expect(item.source.originalName, 'slide 0.png');
+        expect(item.widthPx, 64);
+        expect(item.heightPx, 40);
+        expect(File(item.mediaPath).existsSync(), isTrue);
+        expect((await core.libraryGet(item.id)).id, item.id);
+        await log.next<LibraryChanged>(
+          (e) => e.id == item.id && e.reason == LibraryChangeReason.imported,
+        );
+        await log.next<ImportProgress>((e) => e.done == 1 && e.total == 1);
+      });
+
+      test(
+        'a storyboard holds the items as slides and edits like a video',
+        () async {
+          final items = await imported(2);
+          await expectLater(
+            core.storyboardCreate(const []),
+            fails(CoreErrorCode.invalidArgument),
+          );
+          await expectLater(
+            core.storyboardCreate(const ['no-such-item']),
+            fails(CoreErrorCode.notFound),
+          );
+          final board = await core.storyboardCreate([
+            for (final i in items) i.id,
+          ], title: 'Conformance deck');
+          addTearDown(() => core.libraryDelete(board.id).catchError((_) {}));
+          expect(board.kind, CaptureKind.storyboard);
+          expect(board.title, 'Conformance deck');
+          expect(board.slides, 2);
+          await expectLater(
+            core.storyboardCreate([board.id]),
+            fails(CoreErrorCode.invalidArgument),
+          );
+          final listed = await core.libraryList(
+            const LibraryQuery(kind: CaptureKind.storyboard, limit: 100),
+          );
+          expect(listed.items.map((i) => i.id), contains(board.id));
+
+          final state = await core.videoOpen(board.id);
+          addTearDown(
+            () => core
+                .videoClose(state.session)
+                .then<void>((_) {})
+                .catchError((_) {}),
+          );
+          final doc = state.document!;
+          expect(doc.isStoryboard, isTrue);
+          expect(doc.primary, isNull);
+          expect(doc.slides, hasLength(2));
+          expect(
+            doc.slides.map((c) => doc.mediaOf(c.media)!.kind),
+            everyElement(MediaKind.image),
+          );
+          expect(doc.outputWidthPx, isPositive);
+          expect(state.durationUs, doc.slides.last.endUs);
+          final first = doc.slides.first;
+          final second = doc.slides.last;
+
+          final noted = await core.videoApply(
+            state.session,
+            ClipNotesCommand(clip: first.id, notes: 'Hello'),
+          );
+          expect(noted.document!.clip(first.id)!.notes, 'Hello');
+          final longer = await core.videoApply(
+            state.session,
+            SlideDurationCommand(clip: first.id, durationUs: 2000000),
+          );
+          expect(longer.document!.clip(first.id)!.durationUs, 2000000);
+          expect(longer.document!.clip(second.id)!.startUs, 2000000);
+          final moved = await core.videoApply(
+            state.session,
+            ReorderSlideCommand(clip: second.id, index: 0),
+          );
+          expect(moved.document!.slides.map((c) => c.id), [
+            second.id,
+            first.id,
+          ]);
+          expect(moved.document!.slides.first.startUs, 0);
+          final drawn = await core.videoApply(
+            state.session,
+            AnnotCommand(
+              const EditCommand.add(
+                RectangleShape(rect: PixelRect(4, 4, 20, 10)),
+              ),
+              media: first.media,
+              inUs: 0,
+              outUs: 1000000,
+            ),
+          );
+          final id = drawn.touched!.single;
+          expect(drawn.document!.annotations.object(id)!.media, first.media);
+          final undone = await core.videoUndo(state.session);
+          expect(undone.document!.annotations.object(id), isNull);
+          expect(undone.document!.slides.first.id, second.id);
+
+          final added = await core.videoAddMedia(state.session, [
+            items.first.id,
+          ]);
+          expect(added.document!.slides, hasLength(3));
+          expect(
+            added.document!.slides.last.media,
+            isNot(added.document!.slides.first.media),
+          );
+          final closed = await core.videoClose(state.session);
+          expect(closed.kind, CaptureKind.storyboard);
+          expect(closed.slides, 3);
+          expect(closed.edited, isTrue);
+          await log.next<VideoClosed>((e) => e.session == state.session);
+        },
+      );
+
+      test('an import can go straight onto an open timeline', () async {
+        final items = await imported(1);
+        final board = await core.storyboardCreate([items.single.id]);
+        addTearDown(() => core.libraryDelete(board.id).catchError((_) {}));
+        final state = await core.videoOpen(board.id);
+        addTearDown(
+          () => core
+              .videoClose(state.session)
+              .then<void>((_) {})
+              .catchError((_) {}),
+        );
+        final result = await core.libraryImport([
+          png('late.png', 32, 32, 0x884422),
+        ], openIn: state.session);
+        for (final item in result.items) {
+          addTearDown(() => core.libraryDelete(item.id).catchError((_) {}));
+        }
+        expect(result.items, hasLength(1));
+        await log.next<VideoChanged>((e) => e.session == state.session);
+        final now = await core.videoEndGesture(state.session);
+        expect(now.document!.slides, hasLength(2));
+      });
+
+      test('voice and narration need a session', () async {
+        const session = 987654321;
+        for (final op in <Future<Object?> Function()>[
+          () => core.videoAddMedia(session, const ['x']),
+          () => core.voiceStart(session),
+          () => core.narrateStart(session, 1),
+        ]) {
+          await expectLater(op(), fails(CoreErrorCode.notFound));
+        }
+      });
+    });
+
+    group('voiceover and narration', skip: skipNarration, () {
+      Future<void> wait(Duration d) =>
+          elapse == null ? Future<void>.delayed(d) : elapse(core, d);
+
+      /// A two-slide storyboard open for editing.
+      Future<VideoState> board() async {
+        final dir = Directory.systemTemp.createTempSync('showoff-conf-narr-');
+        addTearDown(() => dir.deleteSync(recursive: true));
+        final paths = [
+          for (var i = 0; i < 2; i++)
+            (File(
+              '${dir.path}/n$i.png',
+            )..writeAsBytesSync(_png(48, 32, 0x225588 + i * 0x203010))).path,
+        ];
+        final result = await core.libraryImport(paths);
+        for (final item in result.items) {
+          addTearDown(() => core.libraryDelete(item.id).catchError((_) {}));
+        }
+        final item = await core.storyboardCreate([
+          for (final i in result.items) i.id,
+        ]);
+        addTearDown(() => core.libraryDelete(item.id).catchError((_) {}));
+        final state = await core.videoOpen(item.id);
+        addTearDown(
+          () => core
+              .videoClose(state.session)
+              .then<void>((_) {})
+              .catchError((_) {}),
+        );
+        return state;
+      }
+
+      test('a voiceover take lands on the voice track as one step', () async {
+        final state = await board();
+        final started = await core.voiceStart(
+          state.session,
+          atUs: 1000000,
+          prerollMs: 0,
+        );
+        expect(started.session, state.session);
+        expect(started.atUs, 1000000);
+        await expectLater(
+          core.voiceStart(state.session),
+          fails(CoreErrorCode.busy),
+        );
+        await wait(const Duration(milliseconds: 1200));
+        await log.next<VoiceStateChanged>((e) => e.state != null);
+        final stopped = await core.voiceStop(state.session);
+        final voice = stopped.document!.voiceTrack;
+        expect(voice, isNotNull);
+        expect(voice!.clips.single.startUs, closeTo(1000000, 20000));
+        expect(voice.clips.single.durationUs, greaterThan(500000));
+        await log.next<VoiceStateChanged>((e) => e.state == null);
+        final undone = await core.videoUndo(state.session);
+        expect(undone.document!.voiceTrack?.clips ?? const [], isEmpty);
+      });
+
+      test(
+        'a narration pass replaces the timeline with what was shown',
+        () async {
+          final state = await board();
+          final slides = state.document!.slides;
+          final started = await core.narrateStart(
+            state.session,
+            1,
+            countdownS: 0,
+          );
+          expect(started.state, NarratePhase.live);
+          expect(started.slide, 0);
+          expect(started.slides, 2);
+          await wait(const Duration(milliseconds: 700));
+          final drawn = await core.narrateAnnot(
+            state.session,
+            const EditCommand.add(
+              RectangleShape(rect: PixelRect(2, 2, 10, 10)),
+            ),
+          );
+          expect(drawn.touched, hasLength(1));
+          expect(drawn.state.annotations, 1);
+          expect(
+            await core.narrateHitTest(state.session, const PixelPoint(5, 5)),
+            drawn.touched,
+          );
+          await wait(const Duration(milliseconds: 500));
+          final second = await core.narrateNext(state.session);
+          expect(second.slide, 1);
+          expect(second.annotations, 0);
+          await wait(const Duration(milliseconds: 500));
+          final back = await core.narratePrev(state.session);
+          expect(back.slide, 0);
+          await wait(const Duration(milliseconds: 400));
+          final done = await core.narrateStop(state.session);
+          final doc = done.document!;
+          expect(doc.slides, hasLength(3));
+          expect(doc.slides[0].media, slides[0].media);
+          expect(doc.slides[1].media, slides[1].media);
+          expect(doc.mediaOf(doc.slides[2].media)!.root, slides[0].media);
+          expect(doc.voiceTrack!.clips, hasLength(1));
+          final live = doc.annotations.objects.where(
+            (o) => o.media == slides[0].media && o.shape is RectangleShape,
+          );
+          expect(live, hasLength(1));
+          expect(live.single.inUs, closeTo(700000, 150000));
+          expect(live.single.outUs, closeTo(1200000, 150000));
+          await log.next<NarrateStateChanged>((e) => e.state == null);
+          final undone = await core.videoUndo(state.session);
+          expect(undone.document!.slides, hasLength(2));
+        },
+      );
+
+      test('a cancelled or too short pass changes nothing', () async {
+        final state = await board();
+        await core.narrateStart(state.session, 1, countdownS: 0);
+        final cancelled = await core.narrateCancel(state.session);
+        expect(cancelled.canUndo, isFalse);
+        await core.narrateStart(state.session, 1, countdownS: 0);
+        final short = await core.narrateStop(state.session);
+        expect(short.canUndo, isFalse);
+        // No pass runs any more: not_found, as for a closed session.
+        await expectLater(
+          core.narrateNext(state.session),
+          fails(CoreErrorCode.notFound),
+        );
+      });
+    });
+
     group('recording, idle', () {
       test('open and ack_recovered of an unknown id are not_found', () async {
         await expectLater(
@@ -1545,6 +1921,47 @@ void coreApiConformance(
       });
     });
   });
+}
+
+/// A small opaque PNG of [w] x [h] filled with [rgb] (0xRRGGBB).
+List<int> _png(int w, int h, int rgb) {
+  List<int> u32(int v) => [v >> 24 & 255, v >> 16 & 255, v >> 8 & 255, v & 255];
+  final crcTable = List<int>.generate(256, (n) {
+    var c = n;
+    for (var k = 0; k < 8; k++) {
+      c = c & 1 != 0 ? 0xedb88320 ^ (c >> 1) : c >> 1;
+    }
+    return c;
+  });
+  int crc(List<int> bytes) {
+    var c = 0xffffffff;
+    for (final b in bytes) {
+      c = crcTable[(c ^ b) & 255] ^ (c >> 8);
+    }
+    return c ^ 0xffffffff;
+  }
+
+  List<int> chunk(String type, List<int> data) {
+    final body = [...type.codeUnits, ...data];
+    return [...u32(data.length), ...body, ...u32(crc(body))];
+  }
+
+  final raw = <int>[
+    for (var y = 0; y < h; y++) ...[
+      0,
+      for (var x = 0; x < w; x++) ...[
+        rgb >> 16 & 255,
+        rgb >> 8 & 255,
+        rgb & 255,
+      ],
+    ],
+  ];
+  return [
+    137, 80, 78, 71, 13, 10, 26, 10, //
+    ...chunk('IHDR', [...u32(w), ...u32(h), 8, 2, 0, 0, 0]),
+    ...chunk('IDAT', ZLibCodec().encode(raw)),
+    ...chunk('IEND', const []),
+  ];
 }
 
 /// Records events from the moment a test starts, so an event that arrives

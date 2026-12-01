@@ -1,10 +1,11 @@
 import 'annot.dart';
 
 part 'record.dart';
+part 'narrate.dart';
 part 'video.dart';
 
 /// The ABI version this package speaks. Matches `showoff_types::ABI_VERSION`.
-const int showoffAbiVersion = 5;
+const int showoffAbiVersion = 6;
 
 /// Why a core call failed. Mirrors `showoff_types::ErrorCode`.
 enum CoreErrorCode {
@@ -61,6 +62,15 @@ enum CoreErrorCode {
 
   /// An export job id the queue does not know.
   jobNotFound('job_not_found'),
+
+  /// An imported file is not an image or video ShowOff reads.
+  unsupportedFormat('unsupported_format'),
+
+  /// An imported file is over 20 GB, or an image over 16384 px a side.
+  tooLarge('too_large'),
+
+  /// There is no microphone to record from.
+  noMicrophone('no_microphone'),
 
   /// A bug in the core.
   internal('internal');
@@ -440,11 +450,21 @@ enum CaptureKind {
   /// A screenshot.
   still,
 
-  /// A recording.
-  video;
+  /// A recording, or an imported video.
+  video,
+
+  /// Slides to narrate: a video document over stills and clips (M4).
+  storyboard;
 
   /// The value for a wire name; [still] for one this version does not know.
-  static CaptureKind fromWire(String wire) => wire == 'video' ? video : still;
+  static CaptureKind fromWire(String wire) => switch (wire) {
+    'video' => video,
+    'storyboard' => storyboard,
+    _ => still,
+  };
+
+  /// Whether it opens in the video editor (a recording or a storyboard).
+  bool get isTimeline => this != still;
 }
 
 /// Where a capture came from.
@@ -455,6 +475,7 @@ class CaptureSource {
     this.app,
     this.windowTitle,
     this.display,
+    this.originalName,
   });
 
   /// Decodes the wire form.
@@ -463,10 +484,17 @@ class CaptureSource {
     app: json['app'] as String?,
     windowTitle: json['window_title'] as String?,
     display: json['display'] as int?,
+    originalName: json['original_name'] as String?,
   );
 
-  /// `display`, `region` or `window`.
+  /// `display`, `region`, `window`, or `import` for a file from disk.
   final String kind;
+
+  /// For an import: the file's name as it was on disk.
+  final String? originalName;
+
+  /// Whether the capture was imported from a file.
+  bool get isImport => kind == 'import';
 
   /// The app, for a window capture.
   final String? app;
@@ -483,6 +511,7 @@ class CaptureSource {
     'app': ?app,
     'window_title': ?windowTitle,
     'display': ?display,
+    'original_name': ?originalName,
   };
 }
 
@@ -511,6 +540,7 @@ class CaptureItem {
     this.exportedPath,
     this.exported,
     this.editedAt,
+    this.slides,
   }) : sourcePath = sourcePath ?? mediaPath;
 
   /// Decodes the wire form.
@@ -546,6 +576,7 @@ class CaptureItem {
     editedAt: json['edited_unix_ms'] == null
         ? null
         : DateTime.fromMillisecondsSinceEpoch(json['edited_unix_ms']! as int),
+    slides: json['slides'] as int?,
   );
 
   /// The item's id.
@@ -615,6 +646,9 @@ class CaptureItem {
   /// The last change to the edit, if any.
   final DateTime? editedAt;
 
+  /// A storyboard's slide count.
+  final int? slides;
+
   /// Whether [exportedPath] is there and newer than the last edit: copy and
   /// drag-out use it instead of rendering.
   bool get exportIsCurrent =>
@@ -637,6 +671,8 @@ class CaptureItem {
     String? exportedPath,
     DateTime? exported,
     DateTime? editedAt,
+    int? slides,
+    int? durationMs,
   }) => CaptureItem(
     id: id,
     kind: kind,
@@ -652,13 +688,14 @@ class CaptureItem {
     thumbPath: thumbPath ?? this.thumbPath,
     edited: edited ?? this.edited,
     bytes: bytes ?? this.bytes,
-    durationMs: durationMs,
+    durationMs: durationMs ?? this.durationMs,
     recovered: recovered ?? this.recovered,
     tracks: tracks,
     markers: markers,
     exportedPath: exportedPath ?? this.exportedPath,
     exported: exported ?? this.exported,
     editedAt: editedAt ?? this.editedAt,
+    slides: slides ?? this.slides,
   );
 
   /// The wire form.
@@ -684,6 +721,7 @@ class CaptureItem {
     'exported_path': ?exportedPath,
     'exported_unix_ms': ?exported?.millisecondsSinceEpoch,
     'edited_unix_ms': ?editedAt?.millisecondsSinceEpoch,
+    'slides': ?slides,
   };
 }
 
@@ -751,6 +789,10 @@ class Settings {
     this.editorClickRings = true,
     this.editorHideIdleCursor = false,
     this.exportPreset = 'mp4-source',
+    this.slideImageMs = 5000,
+    this.voicePrerollMs = 2000,
+    this.voiceMuteTrack = true,
+    this.narrateDisplay,
   });
 
   /// Decodes the wire form.
@@ -786,6 +828,10 @@ class Settings {
     editorClickRings: json['editor_click_rings'] as bool? ?? true,
     editorHideIdleCursor: json['editor_hide_idle_cursor'] as bool? ?? false,
     exportPreset: json['export_preset'] as String? ?? 'mp4-source',
+    slideImageMs: json['slide_image_ms'] as int? ?? 5000,
+    voicePrerollMs: json['voice_preroll_ms'] as int? ?? 2000,
+    voiceMuteTrack: json['voice_mute_track'] as bool? ?? true,
+    narrateDisplay: json['narrate_display'] as int?,
   );
 
   /// The global capture shortcut, for example `cmd+shift+2`.
@@ -866,6 +912,18 @@ class Settings {
 
   /// The id of the default export preset.
   final String exportPreset;
+
+  /// How long an image slide shows in a new storyboard, ms.
+  final int slideImageMs;
+
+  /// How much of the program plays before a voiceover take starts, ms.
+  final int voicePrerollMs;
+
+  /// Whether the voice track is muted while a take records.
+  final bool voiceMuteTrack;
+
+  /// The display the presenter fills; null for the one the library is on.
+  final int? narrateDisplay;
 }
 
 /// A partial [Settings]: the fields given replace, the rest stay.
@@ -898,6 +956,10 @@ class SettingsPatch {
     this.editorClickRings,
     this.editorHideIdleCursor,
     this.exportPreset,
+    this.slideImageMs,
+    this.voicePrerollMs,
+    this.voiceMuteTrack,
+    this.narrateDisplay,
   });
 
   /// See [Settings.primaryShortcut].
@@ -980,6 +1042,18 @@ class SettingsPatch {
   /// See [Settings.exportPreset].
   final String? exportPreset;
 
+  /// See [Settings.slideImageMs].
+  final int? slideImageMs;
+
+  /// See [Settings.voicePrerollMs].
+  final int? voicePrerollMs;
+
+  /// See [Settings.voiceMuteTrack].
+  final bool? voiceMuteTrack;
+
+  /// See [Settings.narrateDisplay]. `Change(null)` follows the library.
+  final Change<int?>? narrateDisplay;
+
   /// The wire form: only the keys that change.
   Map<String, Object?> toJson() => {
     'primary_shortcut': ?primaryShortcut,
@@ -1010,6 +1084,10 @@ class SettingsPatch {
     'editor_click_rings': ?editorClickRings,
     'editor_hide_idle_cursor': ?editorHideIdleCursor,
     'export_preset': ?exportPreset,
+    'slide_image_ms': ?slideImageMs,
+    'voice_preroll_ms': ?voicePrerollMs,
+    'voice_mute_track': ?voiceMuteTrack,
+    if (narrateDisplay case final c?) 'narrate_display': c.value,
   };
 }
 
@@ -1215,6 +1293,13 @@ abstract final class UiAction {
 
   /// Open or focus the render queue window. Dart.
   static const exportQueue = 'export.queue';
+
+  /// Open the presenter for the storyboard `args.id`. Dart.
+  static const narrateOpen = 'narrate.open';
+
+  /// Show the open panel for images and videos to import. Swift; it calls
+  /// `library.import` with what was chosen (`args.open_in` passes through).
+  static const importPick = 'import.pick';
 }
 
 /// Why the library changed.
@@ -1235,7 +1320,10 @@ enum LibraryChangeReason {
   recovered,
 
   /// An export of the item finished ([CaptureItem.exportedPath] changed).
-  exported;
+  exported,
+
+  /// Files from disk were imported as the item.
+  imported;
 
   /// The value for a wire name; [rebuilt] (reload everything) for one this
   /// version does not know.
@@ -1249,83 +1337,92 @@ sealed class CoreEvent {
 
   /// Decodes an event envelope's `t` and `v`. Null for an event this version
   /// does not know, so an older front-end ignores what a newer core adds.
-  static CoreEvent? fromWire(String type, Map<String, Object?> value) =>
-      switch (type) {
-        'hotkey.pressed' => HotkeyPressed(
-          id: value['id']! as String,
-          at: DateTime.fromMicrosecondsSinceEpoch(value['at_unix_us']! as int),
-        ),
-        'capture.finished' => CaptureFinished(
-          item: CaptureItem.fromJson(_map(value['item'])),
-          copied: value['copied']! as bool,
-          savedPath: value['saved_path'] as String?,
-        ),
-        'capture.failed' => CaptureFailed(
-          code: CoreErrorCode.fromWire(value['code']! as String),
-          message: value['message']! as String,
-        ),
-        'library.changed' => LibraryChanged(
-          reason: LibraryChangeReason.fromWire(value['reason']! as String),
-          id: value['id'] as String?,
-        ),
-        'settings.changed' => SettingsChanged(
-          Settings.fromJson(_map(value['settings'])),
-        ),
-        'ui.requested' => UiRequested(
-          action: value['action']! as String,
-          args: value['args'] == null ? const {} : _map(value['args']),
-        ),
-        'edit.changed' => EditChanged(
-          session: value['session']! as int,
-          revision: value['revision']! as int,
-          canUndo: value['can_undo']! as bool,
-          canRedo: value['can_redo']! as bool,
-        ),
-        'edit.closed' => EditClosed(
-          session: value['session']! as int,
-          id: value['id']! as String,
-        ),
-        'record.state' => RecordStateChanged(
-          value['state'] == null
-              ? null
-              : RecordingState.fromJson(_map(value['state'])),
-        ),
-        'record.levels' => RecordLevels(
-          micDbfs: (value['mic_dbfs'] as num?)?.toDouble(),
-          systemDbfs: (value['system_dbfs'] as num?)?.toDouble(),
-        ),
-        'record.finished' => RecordFinished(
-          item: CaptureItem.fromJson(_map(value['item'])),
-          copied: value['copied']! as bool,
-          savedPath: value['saved_path'] as String?,
-          reason: RecordEndReason.fromWire(value['reason']! as String),
-        ),
-        'record.failed' => RecordFailed(
-          code: CoreErrorCode.fromWire(value['code']! as String),
-          message: value['message']! as String,
-          id: value['id'] as String?,
-        ),
-        'audio.devices' => AudioDevicesChanged(_devices(value)),
-        'video.changed' => VideoChanged(
-          session: value['session']! as int,
-          revision: value['revision']! as int,
-          canUndo: value['can_undo']! as bool,
-          canRedo: value['can_redo']! as bool,
-        ),
-        'video.playhead' => VideoPlayhead(
-          session: value['session']! as int,
-          atUs: (value['at_us']! as num).toInt(),
-          playing: value['playing']! as bool,
-        ),
-        'video.closed' => VideoClosed(
-          session: value['session']! as int,
-          id: value['id']! as String,
-        ),
-        'export.progress' => ExportProgress(
-          ExportJob.fromJson(_map(value['job'])),
-        ),
-        _ => null,
-      };
+  static CoreEvent? fromWire(
+    String type,
+    Map<String, Object?> value,
+  ) => switch (type) {
+    'hotkey.pressed' => HotkeyPressed(
+      id: value['id']! as String,
+      at: DateTime.fromMicrosecondsSinceEpoch(value['at_unix_us']! as int),
+    ),
+    'capture.finished' => CaptureFinished(
+      item: CaptureItem.fromJson(_map(value['item'])),
+      copied: value['copied']! as bool,
+      savedPath: value['saved_path'] as String?,
+    ),
+    'capture.failed' => CaptureFailed(
+      code: CoreErrorCode.fromWire(value['code']! as String),
+      message: value['message']! as String,
+    ),
+    'library.changed' => LibraryChanged(
+      reason: LibraryChangeReason.fromWire(value['reason']! as String),
+      id: value['id'] as String?,
+    ),
+    'settings.changed' => SettingsChanged(
+      Settings.fromJson(_map(value['settings'])),
+    ),
+    'ui.requested' => UiRequested(
+      action: value['action']! as String,
+      args: value['args'] == null ? const {} : _map(value['args']),
+    ),
+    'edit.changed' => EditChanged(
+      session: value['session']! as int,
+      revision: value['revision']! as int,
+      canUndo: value['can_undo']! as bool,
+      canRedo: value['can_redo']! as bool,
+    ),
+    'edit.closed' => EditClosed(
+      session: value['session']! as int,
+      id: value['id']! as String,
+    ),
+    'record.state' => RecordStateChanged(
+      value['state'] == null
+          ? null
+          : RecordingState.fromJson(_map(value['state'])),
+    ),
+    'record.levels' => RecordLevels(
+      micDbfs: (value['mic_dbfs'] as num?)?.toDouble(),
+      systemDbfs: (value['system_dbfs'] as num?)?.toDouble(),
+    ),
+    'record.finished' => RecordFinished(
+      item: CaptureItem.fromJson(_map(value['item'])),
+      copied: value['copied']! as bool,
+      savedPath: value['saved_path'] as String?,
+      reason: RecordEndReason.fromWire(value['reason']! as String),
+    ),
+    'record.failed' => RecordFailed(
+      code: CoreErrorCode.fromWire(value['code']! as String),
+      message: value['message']! as String,
+      id: value['id'] as String?,
+    ),
+    'audio.devices' => AudioDevicesChanged(_devices(value)),
+    'video.changed' => VideoChanged(
+      session: value['session']! as int,
+      revision: value['revision']! as int,
+      canUndo: value['can_undo']! as bool,
+      canRedo: value['can_redo']! as bool,
+    ),
+    'video.playhead' => VideoPlayhead(
+      session: value['session']! as int,
+      atUs: (value['at_us']! as num).toInt(),
+      playing: value['playing']! as bool,
+    ),
+    'video.closed' => VideoClosed(
+      session: value['session']! as int,
+      id: value['id']! as String,
+    ),
+    'export.progress' => ExportProgress(ExportJob.fromJson(_map(value['job']))),
+    'library.import_progress' => ImportProgress.fromJson(value),
+    'voice.state' => VoiceStateChanged(
+      value['state'] == null ? null : VoiceState.fromJson(_map(value['state'])),
+    ),
+    'narrate.state' => NarrateStateChanged(
+      value['state'] == null
+          ? null
+          : NarrateState.fromJson(_map(value['state'])),
+    ),
+    _ => null,
+  };
 }
 
 /// A registered global shortcut was pressed.

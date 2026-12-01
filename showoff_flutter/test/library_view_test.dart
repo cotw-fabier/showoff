@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
@@ -7,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:showoff_core_api/showoff_core_api.dart';
 import 'package:showoff_core_fake/showoff_core_fake.dart';
+import 'package:showoff_flutter/app/import_center.dart';
 import 'package:showoff_flutter/app/platform_bridge.dart';
 import 'package:showoff_flutter/features/export/export_panel.dart';
 import 'package:showoff_flutter/features/library/library_controller.dart';
@@ -348,7 +350,10 @@ void main() {
     await pumpWindow(tester, core, const LibraryView());
 
     expect(find.text('No captures yet'), findsOneWidget);
-    expect(find.text('Press ⇧⌘2 in any app to take one.'), findsOneWidget);
+    expect(
+      find.textContaining('Press ⇧⌘2 in any app to take one.'),
+      findsOneWidget,
+    );
     expect(find.text('Preview'), findsOneWidget);
 
     await pressCommand(tester, LogicalKeyboardKey.keyN);
@@ -356,7 +361,10 @@ void main() {
 
     await core.setSettings(const SettingsPatch(primaryShortcut: 'ctrl+alt+s'));
     await tester.pumpAndSettle();
-    expect(find.text('Press ⌃⌥S in any app to take one.'), findsOneWidget);
+    expect(
+      find.textContaining('Press ⌃⌥S in any app to take one.'),
+      findsOneWidget,
+    );
   });
 
   testWidgets('a large library loads a page at a time', (tester) async {
@@ -611,6 +619,153 @@ void main() {
       await tester.tap(find.text('Edit').last);
       await tester.pumpAndSettle();
       expect(core.uiRequests.single.args['id'], item.id);
+    });
+  });
+
+  group('storyboards and imports', () {
+    Future<void> metaKey(
+      WidgetTester tester,
+      LogicalKeyboardKey key, {
+      bool shift = false,
+    }) async {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      if (shift) await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(key);
+      if (shift) await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> clickWith(
+      WidgetTester tester,
+      String title,
+      LogicalKeyboardKey modifier,
+    ) async {
+      await tester.sendKeyDownEvent(modifier);
+      await tester.tap(find.text(title).first);
+      // The tile waits to see whether it is a double click.
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.sendKeyUpEvent(modifier);
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('⌘-click picks several; ⇧⌘N makes a storyboard of them in '
+        'that order and opens it', (tester) async {
+      final core = FakeCore.seeded(count: 4);
+      final container = await pumpWindow(tester, core, const LibraryView());
+      final titles = [for (final i in core.items) i.title];
+      await clickWith(tester, titles[2], LogicalKeyboardKey.metaLeft);
+      await clickWith(tester, titles[1], LogicalKeyboardKey.metaLeft);
+      // The first selected capture is picked too.
+      expect(container.read(libraryProvider).marked, [
+        core.items[0].id,
+        core.items[2].id,
+        core.items[1].id,
+      ]);
+      expect(semanticsLabelled('${titles[2]}, picked 2'), findsOneWidget);
+      expect(find.text('New Storyboard (3)'), findsOneWidget);
+
+      await metaKey(tester, LogicalKeyboardKey.keyN, shift: true);
+      final board = core.items.firstWhere(
+        (i) => i.kind == CaptureKind.storyboard,
+      );
+      expect(board.slides, 3);
+      expect(core.savedProjects[board.id]!.slides.map((c) => c.media), [
+        'slide-1',
+        'slide-2',
+        'slide-3',
+      ]);
+      expect(core.uiRequests.last.action, UiAction.editorOpen);
+      expect(core.uiRequests.last.args['id'], board.id);
+      expect(find.textContaining('it opens in the editor'), findsOneWidget);
+      expect(container.read(libraryProvider).marked, isEmpty);
+      expect(find.text('3 slides · 0:15'), findsOneWidget);
+    });
+
+    testWidgets('⇧-click picks a range oldest first; Esc drops the picks', (
+      tester,
+    ) async {
+      final core = FakeCore.seeded(count: 4);
+      final container = await pumpWindow(tester, core, const LibraryView());
+      await clickWith(
+        tester,
+        core.items[2].title,
+        LogicalKeyboardKey.shiftLeft,
+      );
+      expect(container.read(libraryProvider).marked, [
+        core.items[2].id,
+        core.items[1].id,
+        core.items[0].id,
+      ]);
+      await press(tester, LogicalKeyboardKey.escape);
+      expect(container.read(libraryProvider).marked, isEmpty);
+      await metaKey(tester, LogicalKeyboardKey.keyA);
+      expect(container.read(libraryProvider).marked, hasLength(4));
+    });
+
+    testWidgets('⌘4 shows storyboards; Narrate opens the presenter', (
+      tester,
+    ) async {
+      final core = FakeCore.seeded(count: 3);
+      final board = await core.storyboardCreate([core.items.first.id]);
+      await pumpWindow(tester, core, const LibraryView());
+      await metaKey(tester, LogicalKeyboardKey.digit4);
+      expect(find.text('1 capture'), findsOneWidget);
+      expect(find.text(board.title), findsWidgets);
+      expect(find.text('Narrate'), findsOneWidget);
+      await tester.tap(find.text('Narrate'));
+      await tester.pumpAndSettle();
+      expect(core.uiRequests.last.action, UiAction.narrateOpen);
+      expect(core.uiRequests.last.args['id'], board.id);
+      await metaKey(tester, LogicalKeyboardKey.keyR, shift: true);
+      expect(
+        core.uiRequests.where((r) => r.action == UiAction.narrateOpen),
+        hasLength(2),
+      );
+    });
+
+    testWidgets('⌘I asks the runner for the open panel', (tester) async {
+      final core = FakeCore.seeded(count: 1);
+      await pumpWindow(tester, core, const LibraryView());
+      await metaKey(tester, LogicalKeyboardKey.keyI);
+      expect(core.uiRequests.single.action, UiAction.importPick);
+      expect(find.text('Import…'), findsOneWidget);
+    });
+
+    testWidgets('files dropped on the grid are imported and selected', (
+      tester,
+    ) async {
+      final dir = Directory.systemTemp.createTempSync('showoff-lib-drop-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final png = File('${dir.path}/photo.png')..writeAsBytesSync([1, 2]);
+      final pdf = File('${dir.path}/paper.pdf')..writeAsBytesSync([1, 2]);
+      final core = FakeCore.seeded(count: 2);
+      final container = await pumpWindow(tester, core, const LibraryView());
+      final center = container.read(importCenterProvider);
+      final at = tester.getCenter(find.byType(GridView));
+      final args = {
+        'view': tester.view.viewId,
+        'window': 1,
+        'x': at.dx,
+        'y': at.dy,
+      };
+      await center.handleCall('dropEnter', {
+        ...args,
+        'paths': [png.path],
+      });
+      await tester.pump();
+      expect(find.text('Drop to import into the library'), findsOneWidget);
+      await center.handleCall('drop', {
+        ...args,
+        'paths': [png.path, pdf.path],
+      });
+      await tester.pumpAndSettle();
+      expect(find.text('Drop to import into the library'), findsNothing);
+      final imported = core.items.firstWhere((i) => i.source.isImport);
+      expect(container.read(libraryProvider).selectedId, imported.id);
+      expect(find.textContaining('Imported 1 file'), findsOneWidget);
+      expect(find.textContaining('paper.pdf'), findsOneWidget);
+      expect(find.text('Imported'), findsOneWidget);
     });
   });
 }

@@ -76,7 +76,11 @@ enum AudioRole {
   system,
 
   /// The microphone.
-  mic;
+  mic,
+
+  /// Narration recorded afterwards: voiceover takes and narration passes
+  /// (M4). Only tracks have it.
+  voice;
 
   /// The value for a wire name, or null for none or one this version does
   /// not know.
@@ -140,6 +144,8 @@ class VideoMedia {
     this.widthPx,
     this.heightPx,
     this.streams = const [],
+    this.instanceOf,
+    this.originalName,
     this.extra,
   });
 
@@ -152,6 +158,8 @@ class VideoMedia {
     widthPx: json['width_px'] as int?,
     heightPx: json['height_px'] as int?,
     streams: [for (final s in _maps(json['streams'])) MediaStream.fromJson(s)],
+    instanceOf: json['instance_of'] as String?,
+    originalName: json['original_name'] as String?,
     extra: _rest(json, const {
       'id',
       'path',
@@ -160,6 +168,8 @@ class VideoMedia {
       'width_px',
       'height_px',
       'streams',
+      'instance_of',
+      'original_name',
     }),
   );
 
@@ -184,8 +194,42 @@ class VideoMedia {
   /// Its streams.
   final List<MediaStream> streams;
 
+  /// For a revisited slide: the media entry it is another showing of (same
+  /// file; its own annotations).
+  final String? instanceOf;
+
+  /// For an import: the file's name as it was on disk.
+  final String? originalName;
+
   /// Keys this version does not know.
   final Map<String, Object?>? extra;
+
+  /// Whether it is a still image.
+  bool get isImage => kind == MediaKind.image;
+
+  /// The entry it is a showing of: [instanceOf], or itself.
+  String get root => instanceOf ?? id;
+
+  /// Whether it has an audio stream.
+  bool get hasAudio => streams.any((s) => s.kind == MediaKind.audio);
+
+  /// A copy with the given fields replaced.
+  VideoMedia copyWith({
+    String? id,
+    String? path,
+    Change<String?>? instanceOf,
+  }) => VideoMedia(
+    id: id ?? this.id,
+    path: path ?? this.path,
+    kind: kind,
+    durationUs: durationUs,
+    widthPx: widthPx,
+    heightPx: heightPx,
+    streams: streams,
+    instanceOf: instanceOf == null ? this.instanceOf : instanceOf.value,
+    originalName: originalName,
+    extra: extra,
+  );
 
   /// The wire form.
   Map<String, Object?> toJson() => {
@@ -196,7 +240,9 @@ class VideoMedia {
     'duration_us': durationUs,
     'width_px': ?widthPx,
     'height_px': ?heightPx,
-    'streams': [for (final s in streams) s.toJson()],
+    if (streams.isNotEmpty) 'streams': [for (final s in streams) s.toJson()],
+    'instance_of': ?instanceOf,
+    'original_name': ?originalName,
   };
 }
 
@@ -213,6 +259,9 @@ class VideoClip {
     this.speed = 1,
     this.gainDb = 0,
     this.link,
+    this.notes,
+    this.fill = false,
+    this.hold = false,
     this.extra,
   });
 
@@ -227,6 +276,9 @@ class VideoClip {
     speed: _dbl(json['speed'], 1),
     gainDb: _dbl(json['gain_db']),
     link: json['link'] as int?,
+    notes: json['notes'] as String?,
+    fill: json['fill'] as bool? ?? false,
+    hold: json['hold'] as bool? ?? false,
     extra: _rest(json, const {
       'id',
       'media',
@@ -237,6 +289,9 @@ class VideoClip {
       'speed',
       'gain_db',
       'link',
+      'notes',
+      'fill',
+      'hold',
     }),
   );
 
@@ -267,6 +322,16 @@ class VideoClip {
   /// Clips with the same link move together.
   final int? link;
 
+  /// A slide's speaker notes (never rendered).
+  final String? notes;
+
+  /// Crop the picture to fill the output instead of fitting it inside.
+  final bool fill;
+
+  /// Shows its video media's last frame for its length (a clip slide shown
+  /// longer than it plays); its source time runs on past the file's end.
+  final bool hold;
+
   /// Keys this version does not know.
   final Map<String, Object?>? extra;
 
@@ -286,9 +351,13 @@ class VideoClip {
     double? speed,
     double? gainDb,
     Change<int?>? link,
+    String? media,
+    Change<String?>? notes,
+    bool? fill,
+    bool? hold,
   }) => VideoClip(
     id: id ?? this.id,
-    media: media,
+    media: media ?? this.media,
     stream: stream,
     startUs: startUs ?? this.startUs,
     sourceInUs: sourceInUs ?? this.sourceInUs,
@@ -296,6 +365,9 @@ class VideoClip {
     speed: speed ?? this.speed,
     gainDb: gainDb ?? this.gainDb,
     link: link == null ? this.link : link.value,
+    notes: notes == null ? this.notes : notes.value,
+    fill: fill ?? this.fill,
+    hold: hold ?? this.hold,
     extra: extra,
   );
 
@@ -311,6 +383,9 @@ class VideoClip {
     'speed': speed,
     'gain_db': gainDb,
     'link': ?link,
+    'notes': ?notes,
+    if (fill) 'fill': true,
+    if (hold) 'hold': true,
   };
 }
 
@@ -464,6 +539,12 @@ abstract final class AnnotProp {
 /// keyframes. Kept in the object's JSON (as [AnnotShape.extra] here), and
 /// ignored by stills.
 extension AnnotTiming on AnnotObject {
+  /// The media entry it sits on; null for the primary recording (M4).
+  String? get media => shape.extra?['media'] as String?;
+
+  /// Whether it sits on [mediaId], given the document's [primary].
+  bool isOn(String mediaId, String? primary) => (media ?? primary) == mediaId;
+
   /// Where it appears, source time; null for the start of the recording.
   int? get inUs => (shape.extra?['in_us'] as num?)?.toInt();
 
@@ -691,12 +772,26 @@ class VideoMarker {
   Map<String, Object?> toJson() => {'t_us': tUs, 'label': ?label};
 }
 
+/// What a [VideoDocument] is.
+enum VideoDocumentKind {
+  /// A recording's (or imported video's) edit.
+  video,
+
+  /// Slides to narrate.
+  storyboard;
+
+  /// The value for a wire name; [video] for one this version does not know.
+  static VideoDocumentKind fromWire(Object? wire) =>
+      wire == 'storyboard' ? storyboard : video;
+}
+
 /// An edited video: what `project.json` in the bundle holds.
 class VideoDocument {
   /// Creates the document.
   const VideoDocument({
     this.version = 1,
-    required this.primary,
+    this.kind = VideoDocumentKind.video,
+    this.primary,
     required this.media,
     required this.tracks,
     required this.annotations,
@@ -705,6 +800,8 @@ class VideoDocument {
     required this.outputHeightPx,
     this.cursor = const CursorSettings(),
     this.markers = const [],
+    this.background = AnnotColor.black,
+    this.backgroundGiven = false,
     required this.nextId,
     this.extra,
   });
@@ -716,7 +813,8 @@ class VideoDocument {
         : _map(json['output']);
     return VideoDocument(
       version: _int(json['version'], 1),
-      primary: json['primary']! as String,
+      kind: VideoDocumentKind.fromWire(json['kind']),
+      primary: json['primary'] as String?,
       media: [for (final m in _maps(json['media'])) VideoMedia.fromJson(m)],
       tracks: [for (final t in _maps(json['tracks'])) VideoTrack.fromJson(t)],
       annotations: AnnotDocument.fromJson(_map(json['annotations'])),
@@ -729,6 +827,11 @@ class VideoDocument {
       markers: [
         for (final m in _maps(json['markers'])) VideoMarker.fromJson(m),
       ],
+      background: switch (json['background']) {
+        final String hex => AnnotColor.tryParse(hex) ?? AnnotColor.black,
+        _ => AnnotColor.black,
+      },
+      backgroundGiven: json.containsKey('background'),
       nextId: _int(json['next_id'], 1),
       extra: _rest(json, const {
         'version',
@@ -741,6 +844,7 @@ class VideoDocument {
         'output',
         'cursor',
         'markers',
+        'background',
         'next_id',
       }),
     );
@@ -749,8 +853,11 @@ class VideoDocument {
   /// Format version.
   final int version;
 
-  /// The media id of the recording.
-  final String primary;
+  /// A recording's edit, or a storyboard.
+  final VideoDocumentKind kind;
+
+  /// The media id of the recording; null for a storyboard.
+  final String? primary;
 
   /// The files used.
   final List<VideoMedia> media;
@@ -777,6 +884,13 @@ class VideoDocument {
   /// Markers, source time.
   final List<VideoMarker> markers;
 
+  /// The colour behind slides fitted inside the output.
+  final AnnotColor background;
+
+  /// Whether the wire form names [background] even when it is the default
+  /// (so a document written by an older core reads back unchanged).
+  final bool backgroundGiven;
+
   /// The id the next track, clip, link group or annotation gets (one
   /// counter; `annotations.next_id` follows it).
   final int nextId;
@@ -784,9 +898,27 @@ class VideoDocument {
   /// Keys this version does not know.
   final Map<String, Object?>? extra;
 
-  /// The primary recording's media entry.
+  /// Whether this is a storyboard.
+  bool get isStoryboard => kind == VideoDocumentKind.storyboard;
+
+  /// The primary recording's media entry; null for a storyboard.
   VideoMedia? get primaryMedia =>
       media.where((m) => m.id == primary).firstOrNull;
+
+  /// The media entry [id], or null.
+  VideoMedia? mediaOf(String id) => media.where((m) => m.id == id).firstOrNull;
+
+  /// The slides: the clips of the first video track, in order.
+  List<VideoClip> get slides => videoTracks.firstOrNull?.clips ?? const [];
+
+  /// The voice track, if there is one.
+  VideoTrack? get voiceTrack =>
+      tracks.where((t) => t.isAudio && t.role == AudioRole.voice).firstOrNull;
+
+  /// The annotations sitting on media [id] (the primary's when [id] is it
+  /// and they name none).
+  Iterable<AnnotObject> annotationsOn(String id) =>
+      annotations.objects.where((o) => o.isOn(id, primary));
 
   /// The video tracks, top to bottom.
   Iterable<VideoTrack> get videoTracks => tracks.where((t) => !t.isAudio);
@@ -828,13 +960,22 @@ class VideoDocument {
     return c.sourceInUs + ((tUs - c.startUs) * c.speed).round();
   }
 
-  /// Every timeline time showing source time [tUs] (zero or more).
-  List<int> sourceToTimeline(int tUs) => [
-    for (final t in videoTracks.take(1))
-      for (final c in t.clips)
-        if (tUs >= c.sourceInUs && tUs < c.sourceOutUs)
-          c.startUs + ((tUs - c.sourceInUs) / c.speed).round(),
-  ];
+  /// The media shown at timeline time [tUs], or null in a gap.
+  String? mediaAt(int tUs) => clipAt(tUs)?.media;
+
+  /// Every timeline time showing source time [tUs] of [media] (the primary
+  /// when null; any media when the document has no primary): zero or more.
+  List<int> sourceToTimeline(int tUs, {String? media}) {
+    final m = media ?? primary;
+    return [
+      for (final t in videoTracks.take(1))
+        for (final c in t.clips)
+          if ((m == null || c.media == m) &&
+              tUs >= c.sourceInUs &&
+              tUs < c.sourceOutUs)
+            c.startUs + ((tUs - c.sourceInUs) / c.speed).round(),
+    ];
+  }
 
   /// A copy with the given fields replaced.
   VideoDocument copyWith({
@@ -846,9 +987,11 @@ class VideoDocument {
     int? outputHeightPx,
     CursorSettings? cursor,
     List<VideoMarker>? markers,
+    AnnotColor? background,
     int? nextId,
   }) => VideoDocument(
     version: version,
+    kind: kind,
     primary: primary,
     media: media ?? this.media,
     tracks: tracks ?? this.tracks,
@@ -858,6 +1001,8 @@ class VideoDocument {
     outputHeightPx: outputHeightPx ?? this.outputHeightPx,
     cursor: cursor ?? this.cursor,
     markers: markers ?? this.markers,
+    background: background ?? this.background,
+    backgroundGiven: backgroundGiven || background != null,
     nextId: nextId ?? this.nextId,
     extra: extra,
   );
@@ -866,8 +1011,8 @@ class VideoDocument {
   Map<String, Object?> toJson() => {
     ...?extra,
     'version': version,
-    'kind': 'video',
-    'primary': primary,
+    'kind': kind.name,
+    'primary': ?primary,
     'media': [for (final m in media) m.toJson()],
     'tracks': [for (final t in tracks) t.toJson()],
     'annotations': annotations.toJson(),
@@ -875,6 +1020,8 @@ class VideoDocument {
     'output': {'width_px': outputWidthPx, 'height_px': outputHeightPx},
     'cursor': cursor.toJson(),
     'markers': [for (final m in markers) m.toJson()],
+    if (backgroundGiven || isStoryboard || background != AnnotColor.black)
+      'background': background.hex,
     'next_id': nextId,
   };
 
@@ -971,6 +1118,7 @@ sealed class VideoCommand {
       ),
       'annot' => AnnotCommand(
         EditCommand.fromJson(_map(json['command'])),
+        media: json['media'] as String?,
         inUs: json['in_us'] as int?,
         outUs: json['out_us'] as int?,
         keys: json['keys'] == null
@@ -1029,6 +1177,38 @@ sealed class VideoCommand {
       'batch' => BatchCommand([
         for (final c in _maps(json['commands'])) VideoCommand.fromJson(c),
       ]),
+      'reorder' => ReorderSlideCommand(
+        clip: _int(json['clip']),
+        index: _int(json['index']),
+      ),
+      'add_media' => AddMediaCommand(
+        media: [for (final m in _maps(json['media'])) VideoMedia.fromJson(m)],
+        atIndex: json['at_index'] as int?,
+        imageUs: (json['image_us'] as num?)?.toInt(),
+      ),
+      'remove_slide' => RemoveSlideCommand(_int(json['clip'])),
+      'slide_duration' => SlideDurationCommand(
+        clip: _int(json['clip']),
+        durationUs: _int(json['duration_us']),
+      ),
+      'notes' => ClipNotesCommand(
+        clip: _int(json['clip']),
+        notes: json['notes'] as String?,
+      ),
+      'fill' => ClipFillCommand(
+        clip: _int(json['clip']),
+        fill: json['fill'] as bool? ?? false,
+      ),
+      'background' => BackgroundCommand(AnnotColor.fromJson(json['color'])),
+      'place_voice' => PlaceVoiceCommand(
+        media: VideoMedia.fromJson(_map(json['media'])),
+        atUs: _int(json['at_us']),
+        overwrite: json['overwrite'] as bool? ?? true,
+        track: json['track'] as int?,
+      ),
+      'narration' => NarrationCommand(
+        NarrationTake.fromJson(_map(json['take'])),
+      ),
       final op => throw FormatException('unknown video command op', op),
     };
   }
@@ -1231,10 +1411,20 @@ final class ClipGainCommand extends VideoCommand {
 /// creates and are ignored otherwise; `update` keeps timing and keys.
 final class AnnotCommand extends VideoCommand {
   /// Creates the command.
-  const AnnotCommand(this.command, {this.inUs, this.outUs, this.keys});
+  const AnnotCommand(
+    this.command, {
+    this.media,
+    this.inUs,
+    this.outUs,
+    this.keys,
+  });
 
   /// The still editor's command.
   final EditCommand command;
+
+  /// For an add: the media entry the object sits on (its pixels and source
+  /// time); null for the primary recording. A storyboard needs it.
+  final String? media;
 
   /// For an add: the in point, source time.
   final int? inUs;
@@ -1249,6 +1439,7 @@ final class AnnotCommand extends VideoCommand {
   Map<String, Object?> toJson() => {
     'op': 'annot',
     'command': command.toJson(),
+    'media': ?media,
     'in_us': ?inUs,
     'out_us': ?outUs,
     if (keys case final k?)
@@ -1535,6 +1726,299 @@ final class BatchCommand extends VideoCommand {
     'op': 'batch',
     'commands': [for (final c in commands) c.toJson()],
   };
+}
+
+/// Moves the slide [clip] to [index] among the slides (ripple on its video
+/// track; linked audio follows).
+final class ReorderSlideCommand extends VideoCommand {
+  /// Creates the command.
+  const ReorderSlideCommand({required this.clip, required this.index});
+
+  /// The slide's clip.
+  final int clip;
+
+  /// Its new place, from 0.
+  final int index;
+
+  @override
+  Map<String, Object?> toJson() => {
+    'op': 'reorder',
+    'clip': clip,
+    'index': index,
+  };
+}
+
+/// Adds [media] as slides at [atIndex] (the end when null): an image as an
+/// image clip [imageUs] long, a video at its full length with its sound on
+/// a linked audio clip. `video.add_media` is the op that copies library
+/// items into the bundle and sends this.
+final class AddMediaCommand extends VideoCommand {
+  /// Creates the command.
+  const AddMediaCommand({required this.media, this.atIndex, this.imageUs});
+
+  /// The media entries, in order.
+  final List<VideoMedia> media;
+
+  /// Where among the slides; null for the end.
+  final int? atIndex;
+
+  /// An image slide's length; null for 5 s.
+  final int? imageUs;
+
+  @override
+  Map<String, Object?> toJson() => {
+    'op': 'add_media',
+    'media': [for (final m in media) m.toJson()],
+    'at_index': ?atIndex,
+    'image_us': ?imageUs,
+  };
+}
+
+/// Ripple-deletes the slide [clip] and its linked clips.
+final class RemoveSlideCommand extends VideoCommand {
+  /// Creates the command.
+  const RemoveSlideCommand(this.clip);
+
+  /// The slide's clip.
+  final int clip;
+
+  @override
+  Map<String, Object?> toJson() => {'op': 'remove_slide', 'clip': clip};
+}
+
+/// Sets an image slide's length (ripple).
+final class SlideDurationCommand extends VideoCommand {
+  /// Creates the command.
+  const SlideDurationCommand({required this.clip, required this.durationUs});
+
+  /// The slide's clip.
+  final int clip;
+
+  /// Its new length.
+  final int durationUs;
+
+  @override
+  Map<String, Object?> toJson() => {
+    'op': 'slide_duration',
+    'clip': clip,
+    'duration_us': durationUs,
+  };
+}
+
+/// Sets or clears (null) a slide's speaker notes.
+final class ClipNotesCommand extends VideoCommand {
+  /// Creates the command.
+  const ClipNotesCommand({required this.clip, this.notes});
+
+  /// The slide's clip.
+  final int clip;
+
+  /// The notes; null or empty clears them.
+  final String? notes;
+
+  @override
+  Map<String, Object?> toJson() => {
+    'op': 'notes',
+    'clip': clip,
+    'notes': ?notes,
+  };
+}
+
+/// Fits a slide inside the output, or crops it to fill.
+final class ClipFillCommand extends VideoCommand {
+  /// Creates the command.
+  const ClipFillCommand({required this.clip, required this.fill});
+
+  /// The slide's clip.
+  final int clip;
+
+  /// Crop to fill.
+  final bool fill;
+
+  @override
+  Map<String, Object?> toJson() => {'op': 'fill', 'clip': clip, 'fill': fill};
+}
+
+/// Sets the colour behind fitted slides.
+final class BackgroundCommand extends VideoCommand {
+  /// Creates the command.
+  const BackgroundCommand(this.color);
+
+  /// The colour.
+  final AnnotColor color;
+
+  @override
+  Map<String, Object?> toJson() => {'op': 'background', 'color': color.hex};
+}
+
+/// Places a voice take [media] at timeline time [atUs] on the voice track
+/// (made if needed, or [track]); [overwrite] replaces the voice clips in
+/// its range, splitting them, and never ripples.
+final class PlaceVoiceCommand extends VideoCommand {
+  /// Creates the command.
+  const PlaceVoiceCommand({
+    required this.media,
+    required this.atUs,
+    this.overwrite = true,
+    this.track,
+  });
+
+  /// The take's media entry (audio).
+  final VideoMedia media;
+
+  /// Where it starts, timeline time.
+  final int atUs;
+
+  /// Replace what lies under it.
+  final bool overwrite;
+
+  /// The voice track; null for the first (made if there is none).
+  final int? track;
+
+  @override
+  Map<String, Object?> toJson() => {
+    'op': 'place_voice',
+    'media': media.toJson(),
+    'at_us': atUs,
+    'overwrite': overwrite,
+    'track': ?track,
+  };
+}
+
+/// One slide as shown in a narration pass.
+class NarrationShown {
+  /// Creates the entry.
+  const NarrationShown({
+    required this.media,
+    required this.fromUs,
+    required this.toUs,
+    this.sourceInUs = 0,
+  });
+
+  /// Decodes the wire form.
+  factory NarrationShown.fromJson(Map<String, Object?> json) => NarrationShown(
+    media: json['media']! as String,
+    fromUs: _int(json['from_us']),
+    toUs: _int(json['to_us']),
+    sourceInUs: _int(json['source_in_us']),
+  );
+
+  /// The slide's media id.
+  final String media;
+
+  /// When it came on screen, pass time.
+  final int fromUs;
+
+  /// When it left, pass time.
+  final int toUs;
+
+  /// The source time it started from (a clip's in point).
+  final int sourceInUs;
+
+  /// The wire form.
+  Map<String, Object?> toJson() => {
+    'media': media,
+    'from_us': fromUs,
+    'to_us': toUs,
+    'source_in_us': sourceInUs,
+  };
+}
+
+/// One annotation drawn live in a narration pass.
+class NarrationAnnotation {
+  /// Creates the entry.
+  const NarrationAnnotation({
+    required this.media,
+    required this.object,
+    required this.inUs,
+    required this.outUs,
+  });
+
+  /// Decodes the wire form.
+  factory NarrationAnnotation.fromJson(Map<String, Object?> json) =>
+      NarrationAnnotation(
+        media: json['media']! as String,
+        object: AnnotObject.fromJson(_map(json['object'])),
+        inUs: _int(json['in_us']),
+        outUs: _int(json['out_us']),
+      );
+
+  /// The slide's media id it was drawn on.
+  final String media;
+
+  /// The object, in that media's pixels.
+  final AnnotObject object;
+
+  /// When the stroke began, pass time.
+  final int inUs;
+
+  /// When the slide left or the screen was cleared, pass time.
+  final int outUs;
+
+  /// The wire form.
+  Map<String, Object?> toJson() => {
+    'media': media,
+    'object': object.toJson(),
+    'in_us': inUs,
+    'out_us': outUs,
+  };
+}
+
+/// What a narration pass recorded: the slides as shown, the live
+/// annotations and the voice.
+class NarrationTake {
+  /// Creates the take.
+  const NarrationTake({
+    this.voice,
+    this.voiceOffsetUs = 0,
+    this.shown = const [],
+    this.annotations = const [],
+  });
+
+  /// Decodes the wire form.
+  factory NarrationTake.fromJson(Map<String, Object?> json) => NarrationTake(
+    voice: json['voice'] == null
+        ? null
+        : VideoMedia.fromJson(_map(json['voice'])),
+    voiceOffsetUs: _int(json['voice_offset_us']),
+    shown: [for (final s in _maps(json['shown'])) NarrationShown.fromJson(s)],
+    annotations: [
+      for (final a in _maps(json['annotations']))
+        NarrationAnnotation.fromJson(a),
+    ],
+  );
+
+  /// The mic file, if any.
+  final VideoMedia? voice;
+
+  /// Where the voice starts against pass time (alignment).
+  final int voiceOffsetUs;
+
+  /// The slides in the order shown.
+  final List<NarrationShown> shown;
+
+  /// The live annotations.
+  final List<NarrationAnnotation> annotations;
+
+  /// The wire form.
+  Map<String, Object?> toJson() => {
+    'voice': ?voice?.toJson(),
+    'voice_offset_us': voiceOffsetUs,
+    'shown': [for (final s in shown) s.toJson()],
+    'annotations': [for (final a in annotations) a.toJson()],
+  };
+}
+
+/// Replaces the timeline with a narration pass, as one undo step.
+final class NarrationCommand extends VideoCommand {
+  /// Creates the command.
+  const NarrationCommand(this.take);
+
+  /// What the pass recorded.
+  final NarrationTake take;
+
+  @override
+  Map<String, Object?> toJson() => {'op': 'narration', 'take': take.toJson()};
 }
 
 /// The state of a video edit session, as every `video.*` op replies it.

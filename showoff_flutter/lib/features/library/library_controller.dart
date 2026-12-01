@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:showoff_core_api/showoff_core_api.dart';
 
 import '../../app/core_provider.dart';
+import '../../app/import_center.dart';
 import '../../app/platform_bridge.dart';
 
 /// A line in the library's status area.
@@ -32,6 +33,7 @@ class LibraryState {
     this.selectedId,
     this.loaded = false,
     this.notice,
+    this.marked = const [],
   });
 
   /// The captures loaded so far, newest first, without one awaiting undo.
@@ -54,6 +56,24 @@ class LibraryState {
 
   /// The latest status line.
   final LibraryNotice? notice;
+
+  /// The captures picked for a storyboard (⌘-click, ⇧-click, ⌘A), in the
+  /// order they become slides. Empty when only [selectedId] is chosen.
+  final List<String> marked;
+
+  /// What an action on "the selection" acts on: the marked captures, or
+  /// the selected one.
+  List<CaptureItem> get selection {
+    if (marked.isEmpty) return [?selected];
+    final byId = {for (final i in items) i.id: i};
+    return [for (final id in marked) ?byId[id]];
+  }
+
+  /// The selection without storyboards: what a new storyboard is made of.
+  List<CaptureItem> get slideCandidates => [
+    for (final i in selection)
+      if (i.kind != CaptureKind.storyboard) i,
+  ];
 
   /// Whether a search or a kind filter is in effect.
   bool get isFiltered => query.isNotEmpty || kind != null;
@@ -80,6 +100,7 @@ class LibraryState {
     String? Function()? selectedId,
     bool? loaded,
     LibraryNotice? Function()? notice,
+    List<String>? marked,
   }) => LibraryState(
     items: items ?? this.items,
     total: total ?? this.total,
@@ -88,6 +109,7 @@ class LibraryState {
     selectedId: selectedId == null ? this.selectedId : selectedId(),
     loaded: loaded ?? this.loaded,
     notice: notice == null ? this.notice : notice(),
+    marked: marked ?? this.marked,
   );
 }
 
@@ -112,8 +134,14 @@ class LibraryController extends Notifier<LibraryState> {
     final events = _core.events.listen((event) {
       if (event is LibraryChanged) unawaited(refresh());
     });
+    // Imports from anywhere but an editor (drops here or elsewhere, the open
+    // panel) say how they went here.
+    final imports = ref.read(importCenterProvider).results.listen((outcome) {
+      if (outcome.openIn == null) showImport(outcome);
+    });
     ref.onDispose(() {
       unawaited(events.cancel());
+      unawaited(imports.cancel());
       // Closing the window ends the chance to undo.
       _commitDelete();
     });
@@ -180,11 +208,16 @@ class LibraryController extends Notifier<LibraryState> {
           : previousIndex.clamp(0, items.length - 1);
       selected = items[index].id;
     }
+    final present = {for (final i in items) i.id};
     state = state._copy(
       items: items,
       total: total,
       selectedId: () => selected,
       loaded: true,
+      marked: [
+        for (final id in state.marked)
+          if (present.contains(id)) id,
+      ],
     );
   }
 
@@ -228,9 +261,49 @@ class LibraryController extends Notifier<LibraryState> {
     return refresh();
   }
 
-  /// Selects the capture [id].
+  /// Selects the capture [id] alone (the marks go).
   void select(String id) {
-    if (id != state.selectedId) state = state._copy(selectedId: () => id);
+    if (id != state.selectedId || state.marked.isNotEmpty) {
+      state = state._copy(selectedId: () => id, marked: const []);
+    }
+  }
+
+  /// ⌘-click: adds [id] to the marked captures, or takes it out.
+  void toggleMark(String id) {
+    final marked = [...state.marked];
+    if (marked.isEmpty && state.selectedId != null && state.selectedId != id) {
+      marked.add(state.selectedId!);
+    }
+    if (!marked.remove(id)) marked.add(id);
+    state = state._copy(selectedId: () => id, marked: marked);
+  }
+
+  /// ⇧-click: marks every capture from the selected one to [id], oldest
+  /// first (slides in the order they were taken).
+  void markRange(String id) {
+    final items = state.items;
+    final from = state.selectedIndex < 0 ? 0 : state.selectedIndex;
+    final to = items.indexWhere((i) => i.id == id);
+    if (to < 0) return;
+    final lo = from < to ? from : to, hi = from < to ? to : from;
+    final range = [for (var i = hi; i >= lo; i--) items[i].id];
+    final marked = [
+      for (final m in state.marked)
+        if (!range.contains(m)) m,
+      ...range,
+    ];
+    state = state._copy(selectedId: () => id, marked: marked);
+  }
+
+  /// ⌘A: marks every loaded capture, oldest first.
+  void markAll() {
+    if (state.items.isEmpty) return;
+    state = state._copy(marked: [for (final i in state.items.reversed) i.id]);
+  }
+
+  /// Takes every mark away (the selection stays).
+  void clearMarks() {
+    if (state.marked.isNotEmpty) state = state._copy(marked: const []);
   }
 
   /// Moves the selection by [delta] captures, stopping at either end.
@@ -241,7 +314,8 @@ class LibraryController extends Notifier<LibraryState> {
   void selectIndex(int index) {
     if (state.items.isEmpty) return;
     final clamped = index.clamp(0, state.items.length - 1);
-    select(state.items[clamped].id);
+    final id = state.items[clamped].id;
+    if (id != state.selectedId) state = state._copy(selectedId: () => id);
     if (clamped >= state.items.length - 12) unawaited(loadMore());
   }
 
@@ -262,13 +336,19 @@ class LibraryController extends Notifier<LibraryState> {
 
   /// Whether [item] is an edited recording whose edit has not been exported
   /// since it last changed: copying or saving it renders first.
-  static bool needsRender(CaptureItem item) =>
-      item.kind == CaptureKind.video && item.edited && !item.exportIsCurrent;
+  /// A storyboard always renders unless its export is current.
+  static bool needsRender(CaptureItem item) => switch (item.kind) {
+    CaptureKind.video => item.edited && !item.exportIsCurrent,
+    CaptureKind.storyboard => !item.exportIsCurrent,
+    CaptureKind.still => false,
+  };
 
-  /// The file a drag of [item] hands over: an edited recording's current
-  /// export, otherwise its media.
+  /// The file a drag of [item] hands over: an edited recording's or a
+  /// storyboard's current export, otherwise its media.
   static String dragPath(CaptureItem item) =>
-      item.kind == CaptureKind.video && item.edited && item.exportIsCurrent
+      item.kind.isTimeline &&
+          (item.edited || item.kind == CaptureKind.storyboard) &&
+          item.exportIsCurrent
       ? item.exportedPath!
       : item.mediaPath;
 
@@ -332,6 +412,70 @@ class LibraryController extends Notifier<LibraryState> {
     if (item.recovered) await _core.libraryAckRecovered(item.id);
     return 'Opened “${item.title}” in the default player';
   });
+
+  /// Makes a storyboard of the selection (marked captures in their order,
+  /// or the selected one) and opens it in the video editor.
+  Future<void> newStoryboard() async {
+    final items = state.slideCandidates;
+    if (items.isEmpty) {
+      _notify(
+        'Select captures or imports for the storyboard first '
+        '(⌘-click picks several)',
+      );
+      return;
+    }
+    await _run('New storyboard', () async {
+      final board = await _core.storyboardCreate([for (final i in items) i.id]);
+      if (ref.mounted) {
+        state = state._copy(selectedId: () => board.id, marked: const []);
+      }
+      await _core.uiRequest(UiAction.editorOpen, args: {'id': board.id});
+      return 'Made “${board.title}”; it opens in the editor';
+    });
+  }
+
+  /// Opens the presenter for the storyboard [item].
+  Future<void> narrate(CaptureItem item) async {
+    if (item.kind != CaptureKind.storyboard) {
+      _notify('Only a storyboard can be narrated. ⇧⌘N makes one.');
+      return;
+    }
+    await _run('Narrate', () async {
+      await _core.uiRequest(UiAction.narrateOpen, args: {'id': item.id});
+      return 'Narrating “${item.title}”. Esc ends it.';
+    });
+  }
+
+  /// Asks the runner for the open panel; what is picked is imported.
+  Future<void> pickImport() => _run('Import', () async {
+    await _core.uiRequest(UiAction.importPick);
+    return 'Choose images or videos to import';
+  });
+
+  /// Imports the files at [paths] (dropped on the window) and selects the
+  /// first new item.
+  Future<void> importFiles(List<String> paths) async {
+    if (paths.isEmpty) return;
+    final n = paths.length;
+    _notify('Importing $n ${n == 1 ? 'file' : 'files'}…');
+    // The outcome comes back through the center's results.
+    await ref.read(importCenterProvider).importPaths(paths);
+  }
+
+  /// Says how an import went and selects what it brought in.
+  void showImport(ImportOutcome outcome) {
+    if (!ref.mounted) return;
+    final first = outcome.result.items.firstOrNull;
+    if (first != null) state = state._copy(selectedId: () => first.id);
+    final text = outcome.summary;
+    if (text.isNotEmpty) {
+      _notify(
+        text,
+        isError: outcome.error != null || outcome.result.failed.isNotEmpty,
+      );
+    }
+    unawaited(refresh());
+  }
 
   /// Opens the render queue window.
   Future<void> openQueue() => _run('Exports', () async {

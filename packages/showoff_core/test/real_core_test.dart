@@ -31,7 +31,9 @@ final String _dataDir = () {
   return dir;
 }();
 
-Future<RealCore> _open() => RealCore.open(dataDir: _dataDir);
+// A generated tone stands in for the microphone, and the preview is silent:
+// nothing is recorded or heard.
+Future<RealCore> _open() => RealCore.open(dataDir: _dataDir, testAudio: true);
 
 void main() {
   tearDownAll(() {

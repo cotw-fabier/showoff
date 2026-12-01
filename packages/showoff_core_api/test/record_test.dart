@@ -46,7 +46,7 @@ const _video = {
 };
 
 void main() {
-  test('the ABI is 5', () => expect(showoffAbiVersion, 5));
+  test('the ABI is 6', () => expect(showoffAbiVersion, 6));
 
   test('the new error codes are known', () {
     expect(CoreErrorCode.fromWire('busy'), CoreErrorCode.busy);

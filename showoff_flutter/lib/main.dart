@@ -7,6 +7,7 @@ import 'package:showoff_core/showoff_core.dart';
 import 'package:showoff_core_api/showoff_core_api.dart';
 
 import 'app/core_provider.dart';
+import 'app/import_center.dart';
 import 'app/ui_router.dart';
 import 'app/window/window_host.dart';
 
@@ -19,21 +20,27 @@ Future<void> main() async {
   final core = await RealCore.open();
   final host = WindowHost();
   UiRouter(core: core, windows: host).start();
+  // After the router: the runner sends `SHOWOFF_DEBUG_OPEN` once this
+  // answers `ping` on `showoff/files`.
+  final imports = ImportCenter(core)..attach();
 
   _debugHooks(core);
 
   runWidget(
     ProviderScope(
-      overrides: [coreProvider.overrideWithValue(core)],
+      overrides: [
+        coreProvider.overrideWithValue(core),
+        importCenterProvider.overrideWithValue(imports),
+      ],
       child: WindowHostRoot(host: host),
     ),
   );
 }
 
 /// DEBUG HOOKS, for scripted runs from a terminal. Inert unless set.
+/// (`SHOWOFF_DEBUG_OPEN` is the runner's: it sends those `ui.request`s
+/// itself once Dart listens.)
 ///
-/// - `SHOWOFF_DEBUG_OPEN=library,settings`: ask for those windows at launch,
-///   as the status menu would.
 /// - `SHOWOFF_DEBUG_EDIT=latest` (or a capture id): open that capture in
 ///   the editor at launch.
 /// - `SHOWOFF_DEBUG_KEYS=1`: print every key event the framework receives,
@@ -41,9 +48,6 @@ Future<void> main() async {
 ///   event the embedder chose to ignore.
 void _debugHooks(RealCore core) {
   final environment = Platform.environment;
-  for (final name in (environment['SHOWOFF_DEBUG_OPEN'] ?? '').split(',')) {
-    if (name.isNotEmpty) core.uiRequest('$name.open').ignore();
-  }
   final edit = environment['SHOWOFF_DEBUG_EDIT'];
   if (edit != null && edit.isNotEmpty) {
     Future<void>(() async {

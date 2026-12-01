@@ -10,7 +10,7 @@ import 'support.dart';
 
 void main() {
   // Tall enough that every section is built.
-  const size = Size(600, 2000);
+  const size = Size(600, 2700);
   final shortcut = find.byKey(const ValueKey('settings.shortcut'));
 
   testWidgets('shows the settings', (tester) async {
@@ -23,7 +23,7 @@ void main() {
     expect(find.widgetWithText(TextField, core.settings.libraryDir), findsOne);
     final boxes = tester.widgetList<Checkbox>(find.byType(Checkbox));
     // Copy, save, thumbnail; system audio, mic; clicks, keys; click rings,
-    // hide idle cursor.
+    // hide idle cursor; mute the voice track.
     expect(boxes.map((b) => b.value), [
       true,
       false,
@@ -34,6 +34,7 @@ void main() {
       false,
       true,
       false,
+      true,
     ]);
     expect(find.text('90'), findsOneWidget);
     expect(find.text('Granted'), findsNWidgets(3));
@@ -365,5 +366,34 @@ void main() {
     await tester.tap(find.text('GIF – 480p 10 fps').last);
     await tester.pumpAndSettle();
     expect(core.settings.exportPreset, 'gif-480p');
+  });
+
+  testWidgets('the storyboard and narration settings reach the core', (
+    tester,
+  ) async {
+    final core = FakeCore();
+    await pumpWindow(tester, core, const SettingsView(), size: size);
+
+    expect(find.text('STORYBOARDS AND NARRATION'), findsOneWidget);
+    Future<void> pick(String key, String item) async {
+      await tester.tap(find.byKey(ValueKey(key)));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(item).last);
+      await tester.pumpAndSettle();
+    }
+
+    await pick('settings.slideImageMs', '8 seconds');
+    expect(core.settings.slideImageMs, 8000);
+    await pick('settings.voicePrerollMs', 'None');
+    expect(core.settings.voicePrerollMs, 0);
+    await tester.tap(find.text('Mute the voice track while recording a take'));
+    await tester.pumpAndSettle();
+    expect(core.settings.voiceMuteTrack, isFalse);
+
+    expect(find.text('The display the library is on'), findsOneWidget);
+    await pick('settings.narrateDisplay', 'Fake Display (main)');
+    expect(core.settings.narrateDisplay, 1);
+    await pick('settings.narrateDisplay', 'The display the library is on');
+    expect(core.settings.narrateDisplay, isNull);
   });
 }

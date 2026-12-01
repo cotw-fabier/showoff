@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:showoff_core_api/showoff_core_api.dart';
 
 import '../../app/core_provider.dart';
+import '../../app/import_center.dart';
 import '../../app/platform_bridge.dart';
 import '../../app/shortcuts.dart';
 import '../../ui/controls.dart';
@@ -40,6 +41,7 @@ class _LibraryViewState extends ConsumerState<LibraryView> {
   var _columns = 1;
   var _rowExtent = 1.0;
   var _previewing = false;
+  var _dropHover = false;
 
   // Bumped when a capture's files are rewritten in place (an edit), so its
   // images are read again: an evicted cache entry alone does not make an
@@ -141,7 +143,7 @@ class _LibraryViewState extends ConsumerState<LibraryView> {
   void _setKind(CaptureKind? kind) => unawaited(_controller.setKind(kind));
 
   Future<void> _export(CaptureItem item) async {
-    if (item.kind != CaptureKind.video) return;
+    if (!item.kind.isTimeline) return;
     final job = await showExportPanel(context, itemId: item.id);
     if (job != null) _controller.exportQueued(job);
   }
@@ -153,8 +155,10 @@ class _LibraryViewState extends ConsumerState<LibraryView> {
   }
 
   Future<void> _contextMenu(CaptureItem item, Offset at) async {
-    _controller.select(item.id);
+    if (!_state.marked.contains(item.id)) _controller.select(item.id);
     final video = item.kind == CaptureKind.video;
+    final storyboard = item.kind == CaptureKind.storyboard;
+    final slides = _state.slideCandidates;
     final overlay =
         Overlay.of(context).context.findRenderObject()! as RenderBox;
     final local = overlay.globalToLocal(at);
@@ -183,10 +187,20 @@ class _LibraryViewState extends ConsumerState<LibraryView> {
       ),
       items: [
         entry('Edit', '⌘E', () => _controller.openInEditor(item)),
-        if (video) ...[
+        if (storyboard)
+          entry('Narrate', '⇧⌘R', () => _controller.narrate(item)),
+        if (video)
           entry('Open in Default Player', '⌘O', () => _openInPlayer(item)),
+        if (video || storyboard)
           entry('Export…', '⇧⌘E', () => unawaited(_export(item))),
-        ],
+        if (slides.isNotEmpty)
+          entry(
+            slides.length == 1
+                ? 'New Storyboard'
+                : 'New Storyboard of ${slides.length}',
+            '⇧⌘N',
+            () => unawaited(_controller.newStoryboard()),
+          ),
         entry('Copy', '⌘C', () => _controller.copy(item)),
         entry('Save As…', '⌘S', () => _controller.saveAs(item)),
         entry('Reveal in Finder', '⌘R', () => _controller.reveal(item)),
@@ -205,6 +219,14 @@ class _LibraryViewState extends ConsumerState<LibraryView> {
     return _unlessPanel({
       on(LogicalKeyboardKey.keyF, meta: true): _focusSearch,
       on(LogicalKeyboardKey.keyN, meta: true): _controller.newCapture,
+      on(LogicalKeyboardKey.keyN, meta: true, shift: true): () =>
+          unawaited(_controller.newStoryboard()),
+      on(LogicalKeyboardKey.keyI, meta: true): _controller.pickImport,
+      on(LogicalKeyboardKey.keyA, meta: true): _controller.markAll,
+      on(LogicalKeyboardKey.keyR, meta: true, shift: true): () =>
+          _withSelected((item) => unawaited(_controller.narrate(item))),
+      on(LogicalKeyboardKey.digit4, meta: true): () =>
+          _setKind(CaptureKind.storyboard),
       on(LogicalKeyboardKey.comma, meta: true): _controller.openSettings,
       on(LogicalKeyboardKey.digit1, meta: true): () => _setKind(null),
       on(LogicalKeyboardKey.digit2, meta: true): () =>
@@ -245,10 +267,16 @@ class _LibraryViewState extends ConsumerState<LibraryView> {
   // Unmodified keys act on the grid only while the grid itself has the
   // focus, so they still type into the search field.
   KeyEventResult _onGridKey(FocusNode node, KeyEvent event) {
-    if (!node.hasPrimaryFocus ||
-        event is KeyUpEvent ||
-        PlatformBridge.panelHasTheKeys) {
+    if (!node.hasPrimaryFocus || event is KeyUpEvent) {
       return KeyEventResult.ignored;
+    }
+    // A key typed into a native panel is the panel's: it must not move the
+    // focus out of the grid either (an arrow would traverse to a button,
+    // which the panel's Return would then press).
+    if (PlatformBridge.panelHasTheKeys) {
+      return HardwareKeyboard.instance.isMetaPressed
+          ? KeyEventResult.ignored
+          : KeyEventResult.handled;
     }
     final keys = HardwareKeyboard.instance;
     if (keys.isMetaPressed || keys.isControlPressed || keys.isAltPressed) {
@@ -281,6 +309,8 @@ class _LibraryViewState extends ConsumerState<LibraryView> {
     } else if (key == LogicalKeyboardKey.escape) {
       if (_previewing) {
         setState(() => _previewing = false);
+      } else if (_state.marked.isNotEmpty) {
+        _controller.clearMarks();
       } else if (_state.query.isNotEmpty) {
         _clearSearch();
       } else {
@@ -328,12 +358,42 @@ class _LibraryViewState extends ConsumerState<LibraryView> {
               onQuery: (text) => unawaited(_controller.setQuery(text)),
               onKind: _setKind,
               onNewCapture: _controller.newCapture,
+              onImport: _controller.pickImport,
             ),
             Divider(height: 1, thickness: 1, color: c.border),
             Expanded(
               child: Stack(
                 children: [
-                  Positioned.fill(child: _body(state)),
+                  Positioned.fill(
+                    child: FileDropRegion(
+                      onHover: (over) => setState(() => _dropHover = over),
+                      onDrop: (paths) =>
+                          unawaited(_controller.importFiles(paths)),
+                      child: _body(state),
+                    ),
+                  ),
+                  if (_dropHover)
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: Container(
+                          key: const ValueKey('library.dropTarget'),
+                          margin: const EdgeInsets.all(6),
+                          decoration: BoxDecoration(
+                            color: c.accent.withValues(alpha: 0.08),
+                            border: Border.all(color: c.accent, width: 2),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          alignment: Alignment.center,
+                          child: Text(
+                            'Drop to import into the library',
+                            style: TextStyle(
+                              color: c.accent,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
                   if (_previewing && selected != null)
                     Positioned.fill(
                       child: _Preview(
@@ -352,7 +412,10 @@ class _LibraryViewState extends ConsumerState<LibraryView> {
               onPreview: _togglePreview,
               controller: _controller,
               onExport: (item) => unawaited(_export(item)),
+              slides: state.slideCandidates.length,
+              onNewStoryboard: () => unawaited(_controller.newStoryboard()),
             ),
+            const _ImportProgressBar(),
             _StatusBar(state: state, onUndo: _controller.undoDelete),
           ],
         ),
@@ -389,14 +452,23 @@ class _LibraryViewState extends ConsumerState<LibraryView> {
           itemCount: state.items.length,
           itemBuilder: (context, index) {
             final item = state.items[index];
+            final marked = state.marked.contains(item.id);
             return _Tile(
               key: ValueKey(item.id),
               item: item,
               generation: _generation[item.id] ?? 0,
-              selected: item.id == state.selectedId,
+              selected: item.id == state.selectedId || marked,
+              marked: marked ? state.marked.indexOf(item.id) + 1 : null,
               onSelect: () {
                 _gridFocus.requestFocus();
-                _controller.select(item.id);
+                final keys = HardwareKeyboard.instance;
+                if (keys.isMetaPressed) {
+                  _controller.toggleMark(item.id);
+                } else if (keys.isShiftPressed) {
+                  _controller.markRange(item.id);
+                } else {
+                  _controller.select(item.id);
+                }
               },
               onOpen: () => _controller.openInEditor(item),
               onDismissRecovered: () =>
@@ -423,8 +495,10 @@ class _Toolbar extends StatelessWidget {
     required this.onQuery,
     required this.onKind,
     required this.onNewCapture,
+    required this.onImport,
   });
 
+  final VoidCallback onImport;
   final TextEditingController search;
   final FocusNode searchFocus;
   final LibraryState state;
@@ -437,7 +511,9 @@ class _Toolbar extends StatelessWidget {
     final c = context.colors;
     // A narrow window drops the filter's key legends (the shortcuts still
     // work).
-    final roomy = MediaQuery.sizeOf(context).width >= 640;
+    final width = MediaQuery.sizeOf(context).width;
+    final roomy = width >= 900;
+    final wide = width >= 760;
     return Container(
       color: c.bar,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -468,17 +544,26 @@ class _Toolbar extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 10),
-          Segmented<CaptureKind?>(
-            selected: state.kind,
-            onSelected: onKind,
-            segments: [
-              (null, 'All', roomy ? '⌘1' : null),
-              (CaptureKind.still, 'Stills', roomy ? '⌘2' : null),
-              (CaptureKind.video, 'Videos', roomy ? '⌘3' : null),
-            ],
+          Flexible(
+            flex: 3,
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Segmented<CaptureKind?>(
+                selected: state.kind,
+                onSelected: onKind,
+                segments: [
+                  (null, 'All', roomy ? '⌘1' : null),
+                  (CaptureKind.still, 'Stills', roomy ? '⌘2' : null),
+                  (CaptureKind.video, 'Videos', roomy ? '⌘3' : null),
+                  (CaptureKind.storyboard, 'Storyboards', roomy ? '⌘4' : null),
+                ],
+              ),
+            ),
           ),
           const Spacer(),
           const SizedBox(width: 12),
+          if (wide)
+            ActionButton(label: 'Import…', shortcut: '⌘I', onPressed: onImport),
           ActionButton(
             label: 'New Capture',
             shortcut: '⌘N',
@@ -497,6 +582,7 @@ class _Tile extends StatelessWidget {
     required this.item,
     required this.generation,
     required this.selected,
+    this.marked,
     required this.onSelect,
     required this.onOpen,
     required this.onDismissRecovered,
@@ -507,6 +593,9 @@ class _Tile extends StatelessWidget {
   final CaptureItem item;
   final int generation;
   final bool selected;
+
+  /// Its place among the marked captures (1 is the first slide), if marked.
+  final int? marked;
   final VoidCallback onSelect;
   final VoidCallback onOpen;
   final VoidCallback onDismissRecovered;
@@ -517,7 +606,7 @@ class _Tile extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.colors;
     return Semantics(
-      label: item.title,
+      label: marked == null ? item.title : '${item.title}, picked $marked',
       selected: selected,
       button: true,
       child: GestureDetector(
@@ -557,6 +646,34 @@ class _Tile extends StatelessWidget {
                               : 'Video, ${formatDuration(item.durationMs!)}',
                         ),
                       ),
+                    if (item.kind == CaptureKind.storyboard)
+                      Align(
+                        alignment: Alignment.bottomLeft,
+                        child: _Badge(
+                          [
+                            '${item.slides ?? 0} '
+                                '${item.slides == 1 ? 'slide' : 'slides'}',
+                            if (item.durationMs != null)
+                              formatDuration(item.durationMs!),
+                          ].join(' · '),
+                          icon: Icons.view_carousel_outlined,
+                          semanticsLabel:
+                              'Storyboard, ${item.slides ?? 0} slides',
+                        ),
+                      ),
+                    if (item.source.isImport)
+                      const Align(
+                        alignment: Alignment.topLeft,
+                        child: _Badge(
+                          'Imported',
+                          icon: Icons.file_download_outlined,
+                        ),
+                      ),
+                    if (marked != null)
+                      Align(
+                        alignment: Alignment.topRight,
+                        child: _MarkBadge(marked!),
+                      ),
                     if (item.recovered)
                       Align(
                         alignment: Alignment.topLeft,
@@ -567,8 +684,9 @@ class _Tile extends StatelessWidget {
                         alignment: Alignment.bottomRight,
                         child: _Badge('Edited'),
                       ),
-                    if (item.edited &&
-                        item.kind == CaptureKind.video &&
+                    if (marked == null &&
+                        item.kind.isTimeline &&
+                        (item.edited || item.kind == CaptureKind.storyboard) &&
                         item.exportIsCurrent)
                       const Align(
                         alignment: Alignment.topRight,
@@ -663,11 +781,15 @@ class _Badge extends StatelessWidget {
                 Icon(icon, size: 11, color: const Color(0xFFFFFFFF)),
                 const SizedBox(width: 3),
               ],
-              Text(
-                label,
-                style: const TextStyle(
-                  fontSize: 10.5,
-                  color: Color(0xFFFFFFFF),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 10.5,
+                    color: Color(0xFFFFFFFF),
+                  ),
                 ),
               ),
             ],
@@ -764,8 +886,10 @@ class _NoCaptures extends ConsumerWidget {
     return _EmptyState(
       title: 'No captures yet',
       detail: shortcut == null
-          ? 'Take one from the menu bar, or with New Capture.'
-          : 'Press ${formatAccelerator(shortcut)} in any app to take one.',
+          ? 'Take one from the menu bar, or with New Capture. '
+                'Drop images or videos here, or press ⌘I, to import them.'
+          : 'Press ${formatAccelerator(shortcut)} in any app to take one. '
+                'Drop images or videos here, or press ⌘I, to import them.',
       action: ActionButton(
         label: 'New Capture',
         shortcut: '⌘N',
@@ -809,7 +933,11 @@ class _Preview extends StatelessWidget {
                 Expanded(
                   child: Image.file(
                     // No video player here: a recording shows its poster.
-                    File(still ? item.mediaPath : item.thumbPath),
+                    File(
+                      still || item.kind == CaptureKind.storyboard
+                          ? item.mediaPath
+                          : item.thumbPath,
+                    ),
                     key: ValueKey((item.mediaPath, generation)),
                     fit: BoxFit.contain,
                     gaplessPlayback: true,
@@ -840,6 +968,10 @@ class _Preview extends StatelessWidget {
                         item.kind == CaptureKind.video &&
                         item.exportIsCurrent)
                       'Exported ${item.exportedPath!.split('/').last}',
+                    if (item.slides != null)
+                      '${item.slides} ${item.slides == 1 ? 'slide' : 'slides'}',
+                    if (item.source.originalName != null)
+                      'Imported from ${item.source.originalName}',
                     if (item.durationMs != null)
                       formatDuration(item.durationMs!),
                     '${item.widthPx} × ${item.heightPx} px',
@@ -866,8 +998,12 @@ class _ActionBar extends StatelessWidget {
     required this.onPreview,
     required this.controller,
     required this.onExport,
+    required this.slides,
+    required this.onNewStoryboard,
   });
 
+  final int slides;
+  final VoidCallback onNewStoryboard;
   final CaptureItem? selected;
   final bool previewing;
   final VoidCallback onPreview;
@@ -890,6 +1026,14 @@ class _ActionBar extends StatelessWidget {
               scrollDirection: Axis.horizontal,
               child: Row(
                 children: [
+                  // With several picked; one capture's is in its menu.
+                  if (slides > 1)
+                    ActionButton(
+                      label: 'New Storyboard ($slides)',
+                      shortcut: '⇧⌘N',
+                      primary: true,
+                      onPressed: onNewStoryboard,
+                    ),
                   ActionButton(
                     label: previewing ? 'Close Preview' : 'Preview',
                     shortcut: 'Space',
@@ -900,18 +1044,25 @@ class _ActionBar extends StatelessWidget {
                     shortcut: 'Return',
                     onPressed: on(controller.openInEditor),
                   ),
-                  if (item?.kind == CaptureKind.video) ...[
+                  if (item?.kind == CaptureKind.storyboard)
+                    ActionButton(
+                      label: 'Narrate',
+                      shortcut: '⇧⌘R',
+                      primary: true,
+                      onPressed: on(controller.narrate),
+                    ),
+                  if (item?.kind == CaptureKind.video)
                     ActionButton(
                       label: 'Open in Player',
                       shortcut: '⌘O',
                       onPressed: on(controller.openInPlayer),
                     ),
+                  if (item?.kind.isTimeline ?? false)
                     ActionButton(
                       label: 'Export…',
                       shortcut: '⇧⌘E',
                       onPressed: on(onExport),
                     ),
-                  ],
                   ActionButton(
                     label: 'Copy',
                     shortcut: '⌘C',
@@ -1007,6 +1158,85 @@ class _StatusBar extends StatelessWidget {
           ],
         ],
       ),
+    );
+  }
+}
+
+/// A marked capture's place in the coming storyboard.
+class _MarkBadge extends StatelessWidget {
+  const _MarkBadge(this.n);
+
+  final int n;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Container(
+      margin: const EdgeInsets.all(4),
+      width: 20,
+      height: 20,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(color: c.accent, shape: BoxShape.circle),
+      child: Text(
+        '$n',
+        style: TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.w600,
+          color: c.onAccent,
+        ),
+      ),
+    );
+  }
+}
+
+/// The import under way: which file, and how far.
+class _ImportProgressBar extends ConsumerWidget {
+  const _ImportProgressBar();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final center = ref.watch(importCenterProvider);
+    return ListenableBuilder(
+      listenable: center,
+      builder: (context, _) {
+        final p = center.progress;
+        if (p == null && !center.busy) return const SizedBox.shrink();
+        final c = context.colors;
+        final name = p?.path.split('/').last ?? '';
+        final text = p == null
+            ? 'Importing…'
+            : 'Importing ${p.done + 1 > p.total ? p.total : p.done + 1} of '
+                  '${p.total}: $name';
+        return Container(
+          key: const ValueKey('library.importProgress'),
+          color: c.bar,
+          padding: const EdgeInsets.fromLTRB(14, 4, 14, 2),
+          child: Row(
+            children: [
+              Expanded(
+                child: Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    text,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 11.5, color: c.secondary),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              SizedBox(
+                width: 160,
+                child: LinearProgressIndicator(
+                  value: p?.fraction,
+                  minHeight: 4,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }

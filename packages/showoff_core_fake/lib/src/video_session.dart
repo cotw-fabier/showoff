@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:showoff_core_api/showoff_core_api.dart';
@@ -97,10 +98,18 @@ class FakeVideoSession {
       document.timelineToSource(math.max(0, playheadUs - 1)) ??
       0;
 
-  /// The annotations visible at the playhead, back to front.
+  /// The annotations visible at the playhead, back to front: those on the
+  /// media of the clip there, at its source time.
   Iterable<AnnotObject> get visibleAnnotations {
     final t = sourceAtPlayhead;
-    return document.annotations.objects.where((o) => o.visibleAt(t));
+    final at = playheadUs < durationUs
+        ? playheadUs
+        : math.max(0, playheadUs - 1);
+    final media = document.mediaAt(at) ?? document.primary;
+    if (media == null) return const [];
+    return document.annotations.objects.where(
+      (o) => o.isOn(media, document.primary) && o.visibleAt(t),
+    );
   }
 
   /// The state as the core replies it; [full] adds the document.
@@ -386,6 +395,7 @@ void _checkGain(double gainDb) {
       );
     case AnnotCommand(
       command: final edit,
+      :final media,
       :final inUs,
       :final outUs,
       :final keys,
@@ -401,7 +411,14 @@ void _checkGain(double gainDb) {
         if (inUs != null && outUs != null && outUs <= inUs) {
           throw _refused('out_us must be after in_us');
         }
+        if (media != null && doc.mediaOf(media) == null) {
+          throw _refused('no media $media');
+        }
+        if (media == null && doc.primary == null) {
+          throw _refused('a storyboard annotation names its media');
+        }
         annotations = _withTiming(annotations, touched, (json) {
+          if (media != null) json['media'] = media;
           if (inUs != null) json['in_us'] = inUs;
           if (outUs != null) json['out_us'] = outUs;
           final k = {
@@ -421,7 +438,7 @@ void _checkGain(double gainDb) {
       if (edit is UpdateCommand) {
         final old = before.object(edit.id)!;
         annotations = _withTiming(annotations, edit.id, (json) {
-          for (final key in const ['in_us', 'out_us', 'keys']) {
+          for (final key in const ['media', 'in_us', 'out_us', 'keys']) {
             final value = old.shape.extra?[key];
             if (value != null && !json.containsKey(key)) json[key] = value;
           }
@@ -599,6 +616,39 @@ void _checkGain(double gainDb) {
         doc.copyWith(camera: camera, outputWidthPx: w, outputHeightPx: h),
         [],
       );
+    case ReorderSlideCommand():
+      return _reorder(doc, command);
+    case AddMediaCommand():
+      return _addMedia(doc, command);
+    case RemoveSlideCommand(:final clip):
+      if (!doc.slides.any((c) => c.id == clip)) {
+        throw _refused('clip $clip is not a slide');
+      }
+      return _delete(doc, DeleteClipsCommand(clips: [clip], ripple: true));
+    case SlideDurationCommand():
+      return _slideDuration(doc, command);
+    case ClipNotesCommand(:final clip, :final notes):
+      _clip(doc, clip);
+      final text = (notes?.trim().isEmpty ?? true) ? null : notes;
+      return (
+        _mapClips(
+          doc,
+          (c) => c.id == clip ? c.copyWith(notes: Change(text)) : c,
+        ),
+        [clip],
+      );
+    case ClipFillCommand(:final clip, :final fill):
+      _clip(doc, clip);
+      return (
+        _mapClips(doc, (c) => c.id == clip ? c.copyWith(fill: fill) : c),
+        [clip],
+      );
+    case BackgroundCommand(:final color):
+      return (doc.copyWith(background: color.withAlpha(255)), []);
+    case PlaceVoiceCommand():
+      return _placeVoice(doc, command);
+    case NarrationCommand(:final take):
+      return _narration(doc, take);
     case MarkerCommand(:final tUs, :final label, :final remove):
       final markers = [...doc.markers];
       final at = markers.indexWhere((m) => m.tUs == tUs);
@@ -758,8 +808,12 @@ VideoDocument _ripple(
   return (prevEnd, nextStart);
 }
 
-int _mediaDuration(VideoDocument doc, String media) =>
-    doc.media.where((m) => m.id == media).firstOrNull?.durationUs ?? 0;
+/// A media file's length; an image's source time has no end.
+int _mediaDuration(VideoDocument doc, String media) {
+  final m = doc.mediaOf(media);
+  if (m == null) return 0;
+  return m.isImage ? 1 << 50 : m.durationUs;
+}
 
 (VideoDocument, List<int>) _trim(VideoDocument doc, TrimCommand cmd) {
   final c = _clip(doc, cmd.clip);
@@ -925,4 +979,515 @@ int _mediaDuration(VideoDocument doc, String media) =>
   d = _sorted(d);
   _checkOverlaps(d);
   return (d, ids.toList());
+}
+
+/// The default length of an image slide.
+const defaultImageUs = 5000000;
+
+/// The largest output a storyboard is created at.
+const _maxOutput = (3840, 2160);
+
+/// A storyboard's document: [slides] as clips back to back on one video
+/// track (images [imageUs] long, videos at their length with their sound on
+/// a linked audio clip), the output the largest slide's size (capped at
+/// 3840 x 2160, even), a black background.
+VideoDocument freshStoryboardDocument(
+  List<VideoMedia> slides, {
+  int imageUs = defaultImageUs,
+}) {
+  var w = 0, h = 0;
+  for (final m in slides) {
+    final mw = m.widthPx ?? 0, mh = m.heightPx ?? 0;
+    if (mw * mh > w * h) (w, h) = (mw, mh);
+  }
+  if (w <= 0 || h <= 0) (w, h) = (1920, 1080);
+  final fit = math.min(1.0, math.min(_maxOutput.$1 / w, _maxOutput.$2 / h));
+  final ow = math.max(16, _evenDown(w * fit));
+  final oh = math.max(16, _evenDown(h * fit));
+  final empty = VideoDocument(
+    version: 2,
+    kind: VideoDocumentKind.storyboard,
+    media: const [],
+    tracks: const [VideoTrack(id: 1, kind: MediaKind.video)],
+    annotations: AnnotDocument(
+      base: BaseImage(widthPx: ow, heightPx: oh, scale: 1),
+      nextId: 2,
+    ),
+    camera: VideoCamera(base: PixelRect(0, 0, ow.toDouble(), oh.toDouble())),
+    outputWidthPx: ow,
+    outputHeightPx: oh,
+    cursor: const CursorSettings(show: false),
+    nextId: 2,
+  );
+  if (slides.isEmpty) return empty;
+  final (doc, _) = applyVideoCommand(
+    empty,
+    AddMediaCommand(media: slides, imageUs: imageUs),
+  );
+  return doc;
+}
+
+int _slideLength(VideoMedia m, int imageUs) =>
+    m.isImage ? imageUs : math.max(_minClipUs, m.durationUs);
+
+/// The audio track a slide's own sound goes on: the first that is not the
+/// voice track, made when there is none.
+(VideoDocument, int) _slideAudioTrack(VideoDocument doc) {
+  final t = doc.audioTracks.where((t) => t.role != AudioRole.voice).firstOrNull;
+  if (t != null) return (doc, t.id);
+  final id = doc.nextId;
+  return (
+    doc.copyWith(
+      tracks: [
+        ...doc.tracks,
+        VideoTrack(id: id, kind: MediaKind.audio, role: AudioRole.system),
+      ],
+      nextId: id + 1,
+    ),
+    id,
+  );
+}
+
+(VideoDocument, List<int>) _addMedia(VideoDocument doc, AddMediaCommand cmd) {
+  if (cmd.media.isEmpty) throw _refused('no media');
+  final imageUs = cmd.imageUs ?? defaultImageUs;
+  if (imageUs < _minClipUs) throw _refused('image_us must be at least 1000');
+  var d = doc;
+  if (d.videoTracks.isEmpty) {
+    final id = d.nextId;
+    d = d.copyWith(
+      tracks: [
+        VideoTrack(id: id, kind: MediaKind.video),
+        ...d.tracks,
+      ],
+      nextId: id + 1,
+    );
+  }
+  final touched = <int>[];
+  var index = cmd.atIndex ?? d.slides.length;
+  if (index < 0 || index > d.slides.length) {
+    throw _refused('at_index $index is out of range');
+  }
+  for (final given in cmd.media) {
+    if (given.kind == MediaKind.audio) throw _refused('an audio slide');
+    // A taken id becomes a new showing of that media.
+    final m = d.mediaOf(given.id) == null
+        ? given
+        : given.copyWith(
+            id: instanceId(d.media.map((e) => e.id), d.mediaOf(given.id)!.root),
+            instanceOf: Change(d.mediaOf(given.id)!.root),
+          );
+    final slides = d.slides;
+    final start = index < slides.length
+        ? slides[index].startUs
+        : d.videoTracks.first.endUs;
+    final len = _slideLength(m, imageUs);
+    final videoTrack = d.videoTracks.first.id;
+    var audioTrack = -1;
+    if (m.hasAudio) (d, audioTrack) = _slideAudioTrack(d);
+    final clipId = d.nextId;
+    final audioId = clipId + 1;
+    final link = m.hasAudio ? clipId : null;
+    // Make room: everything on the slide tracks from `start` moves on.
+    d = _mapTracks(
+      d,
+      (t) => t.id != videoTrack && t.id != audioTrack
+          ? t
+          : t.copyWith(
+              clips: [
+                for (final c in t.clips)
+                  c.startUs >= start ? c.copyWith(startUs: c.startUs + len) : c,
+              ],
+            ),
+    );
+    final audioStream = m.streams
+        .where((s) => s.kind == MediaKind.audio)
+        .firstOrNull;
+    d = _mapTracks(d, (t) {
+      if (t.id == videoTrack) {
+        return t.copyWith(
+          clips: [
+            ...t.clips,
+            VideoClip(
+              id: clipId,
+              media: m.id,
+              startUs: start,
+              sourceInUs: 0,
+              sourceOutUs: len,
+              link: link,
+            ),
+          ],
+        );
+      }
+      if (t.id == audioTrack) {
+        return t.copyWith(
+          clips: [
+            ...t.clips,
+            VideoClip(
+              id: audioId,
+              media: m.id,
+              stream: audioStream?.index,
+              startUs: start,
+              sourceInUs: 0,
+              sourceOutUs: len,
+              link: link,
+            ),
+          ],
+        );
+      }
+      return t;
+    });
+    d = d.copyWith(
+      media: [...d.media, m],
+      nextId: clipId + (m.hasAudio ? 2 : 1),
+    );
+    touched.add(clipId);
+    if (m.hasAudio) touched.add(audioId);
+    index++;
+  }
+  d = _sorted(d);
+  _checkOverlaps(d);
+  return (d, touched);
+}
+
+(VideoDocument, List<int>) _reorder(
+  VideoDocument doc,
+  ReorderSlideCommand cmd,
+) {
+  final slides = [...doc.slides];
+  final from = slides.indexWhere((c) => c.id == cmd.clip);
+  if (from < 0) throw _refused('clip ${cmd.clip} is not a slide');
+  final to = cmd.index.clamp(0, slides.length - 1);
+  if (from == to) return (doc, const []);
+  final moved = slides.removeAt(from);
+  slides.insert(to, moved);
+  // Back to back from where the first slide starts; linked clips follow.
+  var at = doc.slides.first.startUs;
+  final delta = <int, int>{};
+  for (final c in slides) {
+    delta[c.id] = at - c.startUs;
+    at += c.durationUs;
+  }
+  final byLink = <int, int>{
+    for (final c in slides)
+      if (c.link != null) c.link!: delta[c.id]!,
+  };
+  final d = _mapClips(doc, (c) {
+    final dv = delta[c.id] ?? (c.link == null ? null : byLink[c.link]);
+    return dv == null ? c : c.copyWith(startUs: c.startUs + dv);
+  });
+  final sorted = _sorted(d);
+  _checkOverlaps(sorted);
+  return (sorted, [for (final c in slides) c.id]);
+}
+
+(VideoDocument, List<int>) _slideDuration(
+  VideoDocument doc,
+  SlideDurationCommand cmd,
+) {
+  final c = _clip(doc, cmd.clip);
+  if (doc.mediaOf(c.media)?.isImage != true && !c.hold) {
+    throw _refused('clip ${cmd.clip} is not an image or hold slide');
+  }
+  if (cmd.durationUs < _minClipUs) {
+    throw _refused('duration_us must be at least 1000');
+  }
+  return _trim(
+    doc,
+    TrimCommand(
+      clip: c.id,
+      edge: ClipEdge.end,
+      toUs: c.startUs + cmd.durationUs,
+      ripple: true,
+    ),
+  );
+}
+
+/// Removes the range [fromUs, toUs) from the clips of [track], splitting
+/// and trimming, never rippling.
+VideoTrack _cut(VideoTrack track, int fromUs, int toUs, int Function() nextId) {
+  final out = <VideoClip>[];
+  for (final c in track.clips) {
+    if (c.endUs <= fromUs || c.startUs >= toUs) {
+      out.add(c);
+      continue;
+    }
+    if (c.startUs < fromUs) {
+      out.add(
+        c.copyWith(
+          sourceOutUs: c.sourceInUs + ((fromUs - c.startUs) * c.speed).round(),
+        ),
+      );
+    }
+    if (c.endUs > toUs) {
+      out.add(
+        c.copyWith(
+          id: c.startUs < fromUs ? nextId() : c.id,
+          startUs: toUs,
+          sourceInUs: c.sourceInUs + ((toUs - c.startUs) * c.speed).round(),
+          link: const Change(null),
+        ),
+      );
+    }
+  }
+  return track.copyWith(
+    clips: [
+      for (final c in out)
+        if (c.durationUs >= _minClipUs) c,
+    ],
+  );
+}
+
+(VideoDocument, List<int>) _placeVoice(
+  VideoDocument doc,
+  PlaceVoiceCommand cmd,
+) {
+  final m = cmd.media;
+  if (m.durationUs <= 0) throw _refused('the take is empty');
+  if (cmd.atUs < 0) throw _refused('at_us before 0');
+  var d = doc;
+  final existing = d.mediaOf(m.id);
+  if (existing == null) {
+    d = d.copyWith(media: [...d.media, m]);
+  } else if (jsonEncode(existing.toJson()) != jsonEncode(m.toJson())) {
+    throw _refused('media ${m.id} is another file');
+  }
+  var next = d.nextId;
+  int take() => next++;
+  var trackId = cmd.track;
+  if (trackId != null) {
+    final t = d.track(trackId);
+    if (t == null || !t.isAudio) throw _refused('no audio track $trackId');
+  } else if (d.voiceTrack case final t?) {
+    trackId = t.id;
+  } else {
+    trackId = take();
+    d = d.copyWith(
+      tracks: [
+        ...d.tracks,
+        VideoTrack(id: trackId, kind: MediaKind.audio, role: AudioRole.voice),
+      ],
+    );
+  }
+  final from = cmd.atUs, to = cmd.atUs + m.durationUs;
+  final clipId = take();
+  final stream = m.streams.where((s) => s.kind == MediaKind.audio).firstOrNull;
+  d = _mapTracks(d, (t) {
+    if (t.id != trackId) return t;
+    if (!cmd.overwrite &&
+        t.clips.any((c) => c.startUs < to && c.endUs > from)) {
+      throw _refused('the take overlaps a voice clip');
+    }
+    final cut = cmd.overwrite ? _cut(t, from, to, take) : t;
+    return cut.copyWith(
+      clips: [
+        ...cut.clips,
+        VideoClip(
+          id: clipId,
+          media: m.id,
+          stream: stream?.index ?? 0,
+          startUs: from,
+          sourceInUs: 0,
+          sourceOutUs: m.durationUs,
+        ),
+      ],
+    );
+  });
+  d = _sorted(d.copyWith(nextId: next));
+  _checkOverlaps(d);
+  return (d, [clipId]);
+}
+
+/// The next free instance id of [root]: `<root>#<n>`, the smallest
+/// `n >= 2` not taken (`showoff-timeline`'s `instance_id`).
+String instanceId(Iterable<String> taken, String root) {
+  final ids = taken.toSet();
+  for (var n = 2; ; n++) {
+    final id = '$root#$n';
+    if (!ids.contains(id)) return id;
+  }
+}
+
+(VideoDocument, List<int>) _narration(VideoDocument doc, NarrationTake take) {
+  if (!doc.isStoryboard) throw _refused('narration is for storyboards');
+  if (take.shown.isEmpty) throw _refused('the pass showed nothing');
+  final shown = [...take.shown];
+  for (final (i, s) in shown.indexed) {
+    if (doc.mediaOf(s.media) == null) throw _refused('no media ${s.media}');
+    if (s.toUs <= s.fromUs) throw _refused('a slide shown for no time');
+    if (i > 0 && s.fromUs < shown[i - 1].toUs) {
+      throw _refused('showings overlap');
+    }
+  }
+  var next = doc.nextId;
+  final media = [...doc.media];
+  final objects = [...doc.annotations.objects];
+  final seenRoots = <String>{};
+  final used = <int, String>{}; // showing index -> media id
+  for (final (i, s) in shown.indexed) {
+    final m = doc.mediaOf(s.media)!;
+    if (seenRoots.add(m.root)) {
+      used[i] = s.media;
+      continue;
+    }
+    final id = instanceId(media.map((e) => e.id), m.root);
+    media.add(m.copyWith(id: id, instanceOf: Change(m.root)));
+    used[i] = id;
+    // What the media had before the pass comes along to the new showing.
+    for (final o in doc.annotationsOn(s.media).toList()) {
+      final json = o.toJson()
+        ..['id'] = next++
+        ..['media'] = id;
+      objects.add(AnnotObject.fromJson(json));
+    }
+  }
+  final firstVideo = doc.videoTracks.firstOrNull?.id;
+  final clipsBy = <int, List<VideoClip>>{
+    for (final t in doc.tracks) t.id: <VideoClip>[],
+  };
+  var tracks = [...doc.tracks];
+  int videoTrack;
+  if (firstVideo == null) {
+    videoTrack = next++;
+    tracks = [VideoTrack(id: videoTrack, kind: MediaKind.video), ...tracks];
+    clipsBy[videoTrack] = [];
+  } else {
+    videoTrack = firstVideo;
+  }
+  int slideAudioTrack() {
+    final t = tracks.where((t) => t.isAudio && t.role == null).firstOrNull;
+    if (t != null) return t.id;
+    final id = next++;
+    tracks = [...tracks, VideoTrack(id: id, kind: MediaKind.audio)];
+    clipsBy[id] = [];
+    return id;
+  }
+
+  VideoClip? planned(String mediaId) =>
+      doc.slides.where((c) => c.media == mediaId).firstOrNull;
+  final touched = <int>[];
+  for (final (i, s) in shown.indexed) {
+    final m = doc.mediaOf(s.media)!;
+    final plan = planned(s.media) ?? planned(m.root);
+    final len = s.toUs - s.fromUs;
+    final id = next++;
+    touched.add(id);
+    final plays = m.isImage
+        ? len
+        : math.max(0, math.min(len, m.durationUs - s.sourceInUs));
+    if (m.isImage || plays > 0) {
+      final audio = !m.isImage && m.hasAudio;
+      clipsBy[videoTrack]!.add(
+        VideoClip(
+          id: id,
+          media: used[i]!,
+          startUs: s.fromUs,
+          sourceInUs: s.sourceInUs,
+          sourceOutUs: s.sourceInUs + plays,
+          gainDb: plan?.gainDb ?? 0,
+          link: audio ? id : null,
+          notes: plan?.notes,
+          fill: plan?.fill ?? false,
+        ),
+      );
+      if (audio) {
+        final track = slideAudioTrack();
+        for (final st in m.streams.where((x) => x.kind == MediaKind.audio)) {
+          clipsBy[track]!.add(
+            VideoClip(
+              id: next++,
+              media: used[i]!,
+              stream: st.index,
+              startUs: s.fromUs,
+              sourceInUs: s.sourceInUs,
+              sourceOutUs: s.sourceInUs + plays,
+              link: id,
+            ),
+          );
+        }
+      }
+    }
+    if (!m.isImage && plays < len) {
+      // The rest holds the last frame; source time runs on.
+      clipsBy[videoTrack]!.add(
+        VideoClip(
+          id: plays > 0 ? next++ : id,
+          media: used[i]!,
+          startUs: s.fromUs + plays,
+          sourceInUs: s.sourceInUs + plays,
+          sourceOutUs: s.sourceInUs + len,
+          hold: true,
+          notes: plays > 0 ? null : plan?.notes,
+          fill: plan?.fill ?? false,
+        ),
+      );
+    }
+  }
+  final voice = take.voice;
+  if (voice != null) {
+    if (!media.any((m) => m.id == voice.id)) media.add(voice);
+    var track = tracks
+        .where((t) => t.isAudio && t.role == AudioRole.voice)
+        .firstOrNull
+        ?.id;
+    if (track == null) {
+      track = next++;
+      tracks = [
+        ...tracks,
+        VideoTrack(id: track, kind: MediaKind.audio, role: AudioRole.voice),
+      ];
+      clipsBy[track] = [];
+    }
+    final head = math.max(0, -take.voiceOffsetUs);
+    if (head < voice.durationUs) {
+      clipsBy[track]!.add(
+        VideoClip(
+          id: next++,
+          media: voice.id,
+          stream:
+              voice.streams
+                  .where((x) => x.kind == MediaKind.audio)
+                  .firstOrNull
+                  ?.index ??
+              0,
+          startUs: math.max(0, take.voiceOffsetUs),
+          sourceInUs: head,
+          sourceOutUs: voice.durationUs,
+        ),
+      );
+    }
+  }
+  // Live annotations go to the showing of their media holding their in
+  // point (else the last starting before it, else the first), in its
+  // source time, out clamped to its end.
+  for (final a in take.annotations) {
+    final mine = [
+      for (final (i, s) in shown.indexed)
+        if (s.media == a.media) i,
+    ];
+    if (mine.isEmpty) continue;
+    final i =
+        mine
+            .where((i) => a.inUs >= shown[i].fromUs && a.inUs < shown[i].toUs)
+            .firstOrNull ??
+        mine.where((i) => shown[i].fromUs <= a.inUs).lastOrNull ??
+        mine.first;
+    final s = shown[i];
+    int src(int t) => s.sourceInUs + (t - s.fromUs);
+    final inUs = src(a.inUs.clamp(s.fromUs, s.toUs));
+    final outUs = src(a.outUs.clamp(s.fromUs, s.toUs));
+    final json = a.object.toJson()
+      ..['id'] = next++
+      ..['media'] = used[i]
+      ..['in_us'] = inUs
+      ..['out_us'] = math.max(outUs, inUs + 1);
+    objects.add(AnnotObject.fromJson(json));
+  }
+  final d = doc.copyWith(
+    media: media,
+    tracks: [for (final t in tracks) t.copyWith(clips: clipsBy[t.id] ?? [])],
+    annotations: doc.annotations.copyWith(objects: objects, nextId: next),
+    nextId: next,
+  );
+  return (_sorted(d), touched);
 }

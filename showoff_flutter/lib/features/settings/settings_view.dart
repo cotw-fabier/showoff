@@ -257,6 +257,77 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     ),
   ];
 
+  List<Widget> _narration(Settings s) {
+    const lengths = [2000, 3000, 5000, 8000, 10000, 15000, 30000];
+    const prerolls = [0, 1000, 2000, 3000, 5000];
+    String secs(int ms) => ms == 0
+        ? 'None'
+        : ms == 1000
+        ? '1 second'
+        : ms % 1000 == 0
+        ? '${ms ~/ 1000} seconds'
+        : '${ms / 1000} seconds';
+    final displays = ref.watch(displaysProvider).value ?? const [];
+    final display = s.narrateDisplay ?? -1;
+    return [
+      _Row(
+        label: 'Image slides last',
+        help: 'How long an image shows when it is added to a storyboard.',
+        child: PickerBox<int>(
+          key: const ValueKey('settings.slideImageMs'),
+          selected: s.slideImageMs,
+          items: [
+            for (final ms in {...lengths, s.slideImageMs}.toList()..sort())
+              (ms, secs(ms)),
+          ],
+          onSelected: (v) => _change(SettingsPatch(slideImageMs: v)),
+        ),
+      ),
+      _Row(
+        label: 'Voiceover pre-roll',
+        help:
+            'How much of the video plays before a voiceover take starts '
+            'recording (⌥R in the editor).',
+        child: PickerBox<int>(
+          key: const ValueKey('settings.voicePrerollMs'),
+          selected: s.voicePrerollMs,
+          items: [
+            for (final ms in {...prerolls, s.voicePrerollMs}.toList()..sort())
+              (ms, secs(ms)),
+          ],
+          onSelected: (v) => _change(SettingsPatch(voicePrerollMs: v)),
+        ),
+      ),
+      _Row(
+        label: 'Voiceover',
+        child: _Toggle(
+          label: 'Mute the voice track while recording a take',
+          value: s.voiceMuteTrack,
+          onChanged: (v) => _change(SettingsPatch(voiceMuteTrack: v)),
+        ),
+      ),
+      _Row(
+        label: 'Presenter display',
+        help:
+            'Where the presenter fills the screen when you narrate. With '
+            'another display, the speaker notes show on the library\'s.',
+        child: PickerBox<int>(
+          key: const ValueKey('settings.narrateDisplay'),
+          selected: display,
+          items: [
+            (-1, 'The display the library is on'),
+            for (final d in displays)
+              (d.id, d.main ? '${d.name} (main)' : d.name),
+            if (display != -1 && !displays.any((d) => d.id == display))
+              (display, 'A display that is not connected'),
+          ],
+          onSelected: (v) =>
+              _change(SettingsPatch(narrateDisplay: Change(v < 0 ? null : v))),
+        ),
+      ),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
@@ -305,6 +376,8 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
           ..._recording(s),
           const _Section('Video editor'),
           ..._editor(s),
+          const _Section('Storyboards and narration'),
+          ..._narration(s),
           const _Section('Export'),
           _Row(
             label: 'Still format',

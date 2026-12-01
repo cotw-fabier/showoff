@@ -77,6 +77,51 @@ class PlatformBridge {
     }
   }
 
+  /// `presenterEnter {window, display?}`: makes the window [window] (its
+  /// `NSWindow` address) the narration presenter: borderless, above the
+  /// menu bar, filling [display] (a `capture.content` display id; null for
+  /// the display of the window in front). Null where unavailable.
+  Future<PresenterDisplay?> presenterEnter(int window, {int? display}) async {
+    try {
+      final reply = await _app.invokeMapMethod<String, Object?>(
+        'presenterEnter',
+        {'window': window, 'display': ?display},
+      );
+      if (reply == null) return null;
+      return (
+        display: (reply['display'] as num?)?.toInt() ?? 0,
+        width: (reply['width'] as num?)?.toDouble() ?? 0,
+        height: (reply['height'] as num?)?.toDouble() ?? 0,
+      );
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  /// `presenterExit {window}`: puts the window back as it was.
+  Future<void> presenterExit(int window) async {
+    try {
+      await _app.invokeMethod<void>('presenterExit', {'window': window});
+    } on MissingPluginException {
+      // Nothing to undo.
+    } on PlatformException {
+      // The window is gone.
+    }
+  }
+
+  /// `windowDisplay {window}`: the display holding most of the window.
+  Future<int?> windowDisplay(int window) async {
+    try {
+      return await _app.invokeMethod<int>('windowDisplay', {'window': window});
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
   /// `startFileDrag`: begins an AppKit dragging session carrying the files at
   /// [paths] from the current mouse event. False where unavailable.
   Future<bool> startFileDrag(List<String> paths) async {
@@ -88,6 +133,9 @@ class PlatformBridge {
     }
   }
 }
+
+/// The display a presenter window was put on (`presenterEnter`).
+typedef PresenterDisplay = ({int display, double width, double height});
 
 /// The bridge. Tests override it.
 final platformBridgeProvider = Provider<PlatformBridge>(

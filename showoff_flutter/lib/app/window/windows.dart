@@ -13,6 +13,10 @@ abstract interface class WindowHandle {
 
   /// Destroys the window.
   void close();
+
+  /// The `NSWindow` address, as the runner names windows on `showoff/app`
+  /// and `showoff/files`; 0 where there is none (tests).
+  int get nativeHandle;
 }
 
 /// Opens top-level windows.

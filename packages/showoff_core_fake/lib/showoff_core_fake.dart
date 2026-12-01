@@ -20,8 +20,10 @@ export 'src/video_session.dart'
         applyVideoCommand,
         fakeFrameUs,
         fakeVideoFps,
+        freshStoryboardDocument,
         freshVideoDocument;
 
+part 'src/m4.dart';
 part 'src/recording.dart';
 
 /// A core that lives in Dart.
@@ -229,6 +231,49 @@ class FakeCore implements CoreApi {
   Timer? _playTimer;
   Timer? _exportTimer;
 
+  /// How long an imported video is taken to be (the fake cannot probe).
+  int importVideoMs = 10000;
+
+  /// A pause between imported files, so progress can be seen in UI work.
+  Duration importStepDelay = Duration.zero;
+
+  /// What the last kept narration pass recorded, for tests.
+  NarrationTake? lastNarration;
+
+  final _storyboards = <String, VideoDocument>{};
+  _FakeVoice? _voice;
+  _FakeNarration? _narration;
+  var _voiceTakes = 0;
+  Timer? _m4Timer;
+
+  /// The voiceover take in progress, as `voice.state` reports it.
+  VoiceState? get voice => _voice?.state();
+
+  /// The narration pass in progress, as `narrate.state` reports it.
+  NarrateState? get narration => _narration?.state();
+
+  /// The texture the running pass presents into.
+  int? get narrationTexture => _narration?.texture;
+
+  /// The live annotations of the running pass.
+  AnnotDocument? get narrationLive => _narration?.live;
+
+  /// Moves a voiceover take on by [elapsed]: the pre-roll runs down, then
+  /// the take records (and stops by itself at its out point), announcing
+  /// `voice.state` at each change and 4 times a second.
+  void advanceVoice(Duration elapsed) {
+    if (_events.isClosed) return;
+    _advanceVoice(elapsed);
+  }
+
+  /// Moves a narration pass on by [elapsed]: the countdown runs down, then
+  /// the clock runs (not while paused), announcing `narrate.state` at each
+  /// change and once a second.
+  void advanceNarration(Duration elapsed) {
+    if (_events.isClosed) return;
+    _advanceNarration(elapsed);
+  }
+
   /// The commands applied with `edit.apply`, oldest first.
   List<EditCommand> get appliedCommands => [
     for (final c in editCalls)
@@ -319,23 +364,41 @@ class FakeCore implements CoreApi {
     String? id,
     int widthPx = 320,
     int heightPx = 200,
+    double scale = 2,
     int? durationMs,
     bool recovered = false,
     RecordTracks? tracks,
     List<int>? markers,
+    List<int>? mediaBytes,
+    String? mediaName,
+    (String, List<int>)? original,
+    int? slides,
+    String? thumbFrom,
   }) {
     id ??= _newId();
     final n = int.tryParse(id.split('-').last) ?? 0;
     final bundle = Directory('${_settings.libraryDir}/$id.showoff')
       ..createSync(recursive: true);
     final colour = _colours[n % _colours.length];
-    final media = encodePng(width: 320, height: 200, rgb: colour);
+    final media = mediaBytes ?? encodePng(width: 320, height: 200, rgb: colour);
     final still = kind == CaptureKind.still;
+    final storyboard = kind == CaptureKind.storyboard;
     final mediaPath =
-        '${bundle.path}/${still ? 'capture.png' : 'recording.mp4'}';
+        '${bundle.path}/${mediaName ?? switch (kind) {
+              CaptureKind.still => 'capture.png',
+              CaptureKind.video => 'recording.mp4',
+              CaptureKind.storyboard => 'poster.png',
+            }}';
     // A fake video has no real media; its thumbnail is all there is to see.
-    File(mediaPath).writeAsBytesSync(still ? media : const []);
-    final thumb = encodePng(width: 96, height: 60, rgb: colour);
+    File(mediaPath).writeAsBytesSync(
+      still || storyboard || mediaBytes != null ? media : const [],
+    );
+    if (original case (final ext, final bytes)) {
+      File('${bundle.path}/original.$ext').writeAsBytesSync(bytes);
+    }
+    final thumb = thumbFrom != null && File(thumbFrom).existsSync()
+        ? File(thumbFrom).readAsBytesSync()
+        : encodePng(width: 96, height: 60, rgb: colour);
     File('${bundle.path}/thumb.png').writeAsBytesSync(thumb);
     final item = CaptureItem(
       id: id,
@@ -346,7 +409,7 @@ class FakeCore implements CoreApi {
       ),
       widthPx: widthPx,
       heightPx: heightPx,
-      scale: 2,
+      scale: scale,
       title: title,
       source: source,
       bundlePath: bundle.path,
@@ -357,11 +420,12 @@ class FakeCore implements CoreApi {
       bytes: media.length + thumb.length,
       durationMs: still ? null : durationMs ?? 0,
       recovered: recovered,
-      tracks: still
+      tracks: still || storyboard
           ? null
           : tracks ??
                 const RecordTracks(systemAudio: true, mic: false, input: true),
-      markers: still ? null : markers ?? const [],
+      markers: still || storyboard ? null : markers ?? const [],
+      slides: storyboard ? slides ?? 0 : null,
     );
     _items
       ..add(item)
@@ -506,6 +570,18 @@ class FakeCore implements CoreApi {
     if (patch.exportPreset case final id?
         when !_allPresets.any((p) => p.id == id)) {
       throw CoreException(CoreErrorCode.invalidArgument, 'export_preset $id');
+    }
+    if (patch.slideImageMs case final v? when v < 100 || v > 600000) {
+      throw const CoreException(
+        CoreErrorCode.invalidArgument,
+        'slide_image_ms',
+      );
+    }
+    if (patch.voicePrerollMs case final v? when v < 0 || v > 10000) {
+      throw const CoreException(
+        CoreErrorCode.invalidArgument,
+        'voice_preroll_ms',
+      );
     }
     if (patch.recordMicDevice?.value?.isEmpty ?? false) {
       throw const CoreException(
@@ -699,6 +775,12 @@ class FakeCore implements CoreApi {
       editorHideIdleCursor:
           patch.editorHideIdleCursor ?? s.editorHideIdleCursor,
       exportPreset: patch.exportPreset ?? s.exportPreset,
+      slideImageMs: patch.slideImageMs ?? s.slideImageMs,
+      voicePrerollMs: patch.voicePrerollMs ?? s.voicePrerollMs,
+      voiceMuteTrack: patch.voiceMuteTrack ?? s.voiceMuteTrack,
+      narrateDisplay: patch.narrateDisplay == null
+          ? s.narrateDisplay
+          : patch.narrateDisplay!.value,
     );
   }
 
@@ -740,7 +822,9 @@ class FakeCore implements CoreApi {
       _emit(EditClosed(session: s.session, id: id));
     }
     savedProjects.remove(id);
+    _storyboards.remove(id);
     for (final s in [...videoSessions.values.where((s) => s.id == id)]) {
+      _endM4(s.session);
       videoSessions.remove(s.session);
       _emit(VideoClosed(session: s.session, id: id));
     }
@@ -1340,11 +1424,29 @@ class FakeCore implements CoreApi {
       gesture: null,
     ));
     final item = _find(id);
-    if (item.kind != CaptureKind.video) {
+    if (item.kind == CaptureKind.still) {
       throw CoreException(CoreErrorCode.invalidArgument, '$id is a still');
     }
     final open = videoSessions.values.where((s) => s.id == id).firstOrNull;
     if (open != null) return open.state();
+    if (item.kind == CaptureKind.storyboard) {
+      final fresh =
+          _storyboards[id] ??
+          freshStoryboardDocument(
+            const [],
+            imageUs: _settings.slideImageMs * 1000,
+          );
+      final session = FakeVideoSession(
+        _nextSession++,
+        id,
+        savedProjects[id] ?? fresh,
+        fresh: fresh,
+        cursorAvailable: false,
+        cursorNote: 'Cursor effects need a ShowOff recording.',
+      );
+      videoSessions[session.session] = session;
+      return session.state();
+    }
     final fresh = freshVideoDocument(item, _settings);
     final input = item.tracks?.input ?? false;
     final session = FakeVideoSession(
@@ -1353,7 +1455,9 @@ class FakeCore implements CoreApi {
       savedProjects[id] ?? fresh,
       fresh: fresh,
       cursorAvailable: input && cursorGeometry,
-      cursorNote: !input
+      cursorNote: item.source.isImport
+          ? 'Cursor effects need a ShowOff recording.'
+          : !input
           ? 'This recording has no input track.'
           : cursorGeometry
           ? null
@@ -1432,6 +1536,7 @@ class FakeCore implements CoreApi {
       gesture: null,
     ));
     final s = _video(session);
+    _endM4(session);
     videoSessions.remove(session);
     _syncPlayTimer();
     final before = _find(s.id);
@@ -1452,7 +1557,13 @@ class FakeCore implements CoreApi {
       '${before.bundlePath}/project.json',
     ).writeAsStringSync(jsonEncode(s.document.toJson()));
     if (s.revision > 0) _editedAt[s.id] = _clock();
-    final item = before.copyWith(edited: edited, editedAt: _editedAt[s.id]);
+    var item = before.copyWith(edited: edited, editedAt: _editedAt[s.id]);
+    if (before.kind == CaptureKind.storyboard) {
+      item = item.copyWith(
+        slides: s.document.slides.length,
+        durationMs: s.document.durationUs ~/ 1000,
+      );
+    }
     _items[_items.indexOf(before)] = item;
     _emit(LibraryChanged(reason: LibraryChangeReason.updated, id: item.id));
     _emit(VideoClosed(session: session, id: s.id));
@@ -1944,6 +2055,139 @@ class FakeCore implements CoreApi {
     _jobs.remove(j);
   }
 
+  /// Ends a take or a pass on [session] without keeping it (its session is
+  /// closing).
+  void _endM4(int session) {
+    if (_voice?.session == session) _stopVoice(session, place: false);
+    if (_narration?.session == session) _endNarration(session, keep: false);
+  }
+
+  @override
+  Future<ImportResult> libraryImport(List<String> paths, {int? openIn}) {
+    _enter();
+    return _import(paths, openIn);
+  }
+
+  @override
+  Future<CaptureItem> storyboardCreate(
+    List<String> ids, {
+    String? title,
+  }) async {
+    _enter();
+    return _createStoryboard(ids, title);
+  }
+
+  @override
+  Future<VideoState> videoAddMedia(
+    int session,
+    List<String> ids, {
+    int? atIndex,
+  }) async {
+    _enter();
+    return _addMedia(session, ids, atIndex);
+  }
+
+  @override
+  Future<VoiceState> voiceStart(
+    int session, {
+    int? atUs,
+    int? outUs,
+    int? prerollMs,
+  }) async {
+    _enter();
+    return _startVoice(session, atUs, outUs, prerollMs);
+  }
+
+  @override
+  Future<VideoState> voiceStop(int session) async {
+    _enter();
+    return _stopVoice(session, place: true);
+  }
+
+  @override
+  Future<VideoState> voiceCancel(int session) async {
+    _enter();
+    return _stopVoice(session, place: false);
+  }
+
+  @override
+  Future<NarrateState> narrateStart(
+    int session,
+    int texture, {
+    int? countdownS,
+  }) async {
+    _enter();
+    return _startNarration(session, texture, countdownS);
+  }
+
+  @override
+  Future<NarrateState> narrateNext(int session) async {
+    _enter();
+    return _moveSlide(session, 1);
+  }
+
+  @override
+  Future<NarrateState> narratePrev(int session) async {
+    _enter();
+    return _moveSlide(session, -1);
+  }
+
+  @override
+  Future<NarrateAnnotReply> narrateAnnot(
+    int session,
+    EditCommand command, {
+    int? gesture,
+  }) async {
+    _enter();
+    return _narrateAnnot(session, command);
+  }
+
+  @override
+  Future<NarrateState> narrateClear(int session) async {
+    _enter();
+    return _clearLive(_livePass(session));
+  }
+
+  @override
+  Future<NarrateState> narratePause(int session) async {
+    _enter();
+    return _pauseNarration(session, pause: true);
+  }
+
+  @override
+  Future<NarrateState> narrateResume(int session) async {
+    _enter();
+    return _pauseNarration(session, pause: false);
+  }
+
+  @override
+  Future<VideoState> narrateStop(int session) async {
+    _enter();
+    return _endNarration(session, keep: true);
+  }
+
+  @override
+  Future<VideoState> narrateCancel(int session) async {
+    _enter();
+    return _endNarration(session, keep: false);
+  }
+
+  @override
+  Future<List<int>> narrateHitTest(
+    int session,
+    PixelPoint point, {
+    double tolerance = 4,
+  }) async {
+    _enter();
+    if (!point.x.isFinite || !point.y.isFinite || !tolerance.isFinite) {
+      throw const CoreException(
+        CoreErrorCode.invalidArgument,
+        'narrate.hit_test: the point and the tolerance must be finite',
+      );
+    }
+    return _narrateHitTest(session, point, tolerance < 0 ? 0 : tolerance);
+  }
+
   @override
   Future<void> uiRequest(String action, {Map<String, Object?>? args}) async {
     _enter();
@@ -1964,6 +2208,8 @@ class FakeCore implements CoreApi {
     _playTimer = null;
     _exportTimer?.cancel();
     _exportTimer = null;
+    _m4Timer?.cancel();
+    _m4Timer = null;
     await _events.close();
     if (_ownsDir && _dir.existsSync()) _dir.deleteSync(recursive: true);
   }

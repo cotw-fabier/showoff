@@ -78,3 +78,15 @@ final audioDevicesProvider =
       AudioDevicesController,
       List<AudioDevice>
     >(AudioDevicesController.new, retry: (_, _) => null);
+
+/// The displays, for the presenter display picker. Read afresh each time a
+/// window that shows them opens; empty where they cannot be listed.
+final displaysProvider = FutureProvider.autoDispose<List<CaptureDisplay>>((
+  ref,
+) async {
+  try {
+    return (await ref.watch(coreProvider).captureContent()).displays;
+  } on CoreException {
+    return const [];
+  }
+});

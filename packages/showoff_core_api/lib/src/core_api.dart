@@ -7,7 +7,8 @@ import 'dto.dart';
 /// [CoreException]s. The op each method maps to is named in its comment; the
 /// tables are in `docs/notes/WAVE_20261130153507.md` and, for recording,
 /// `docs/notes/WAVE_20261130195709.md`, for the video editor and export
-/// `docs/notes/WAVE_20261130221546.md`.
+/// `docs/notes/WAVE_20261130221546.md`, for import, storyboards, voiceover
+/// and narration `docs/notes/WAVE_20261201002821.md`.
 ///
 /// `capture.snapshot` (41) is not here on purpose: its reply is an IOSurface
 /// token only Swift can redeem.
@@ -266,6 +267,101 @@ abstract interface class CoreApi {
   /// `export.remove` (137): removes a queued or finished job; a running one
   /// must be cancelled first (`invalid_argument`).
   Future<void> exportRemove(int job);
+
+  /// `library.import` (56): copies image and video files at [paths] into
+  /// the library, off the core's request thread, and replies once all are
+  /// done. [ImportProgress] events follow the copy; every front-end then
+  /// receives [LibraryChanged] `imported` per item. Files that cannot be
+  /// imported are listed in [ImportResult.failed] (`unsupported_format`,
+  /// `too_large`, `not_found`, `io`), not thrown. With [openIn] the items
+  /// are also added to that video session, as [videoAddMedia].
+  Future<ImportResult> libraryImport(List<String> paths, {int? openIn});
+
+  /// `storyboard.create` (140): a storyboard of the library items [ids]
+  /// (stills and videos) as slides in order, their files copied into its
+  /// bundle. Open it with [videoOpen]. `not_found` for an unknown id,
+  /// `invalid_argument` for a storyboard among [ids] or none at all.
+  Future<CaptureItem> storyboardCreate(List<String> ids, {String? title});
+
+  /// `video.add_media` (141): adds the library items [ids] to the session:
+  /// as slides at [atIndex] (the end when null) of a storyboard, copied into
+  /// its bundle; at the end of a recording's timeline. One undo step.
+  Future<VideoState> videoAddMedia(
+    int session,
+    List<String> ids, {
+    int? atIndex,
+  });
+
+  /// `voice.start` (145): plays the program from [atUs] (the playhead when
+  /// null) less [prerollMs] (the setting when null) and records the mic from
+  /// [atUs]; it stops by itself at [outUs]. [VoiceStateChanged] events
+  /// follow. `busy` while a take or a pass runs, `permission_denied`
+  /// without the Microphone permission, `no_microphone` with no input.
+  Future<VoiceState> voiceStart(
+    int session, {
+    int? atUs,
+    int? outUs,
+    int? prerollMs,
+  });
+
+  /// `voice.stop` (146): ends the take and places it on the voice track
+  /// (overwrite, one undo step). The reply is full.
+  Future<VideoState> voiceStop(int session);
+
+  /// `voice.cancel` (147): ends the take and places nothing.
+  Future<VideoState> voiceCancel(int session);
+
+  /// `narrate.start` (150): starts a narration pass over the storyboard
+  /// session, presenting into the external texture [texture], after
+  /// [countdownS] seconds (3 when null; 0 at once). [NarrateStateChanged]
+  /// events follow. `invalid_argument` for a recording's session or a
+  /// storyboard with no slides; `busy`, `permission_denied`,
+  /// `no_microphone` as [voiceStart].
+  Future<NarrateState> narrateStart(
+    int session,
+    int texture, {
+    int? countdownS,
+  });
+
+  /// `narrate.next` (151): the next slide; at the last slide it ends the
+  /// pass as [narrateStop] does (the reply's state is then `stopping`).
+  Future<NarrateState> narrateNext(int session);
+
+  /// `narrate.prev` (152): the slide before (a revisit; the first stays).
+  Future<NarrateState> narratePrev(int session);
+
+  /// `narrate.annot` (153): a drawing command on the current slide, in its
+  /// pixels. Calls with the same [gesture] number are one stroke.
+  Future<NarrateAnnotReply> narrateAnnot(
+    int session,
+    EditCommand command, {
+    int? gesture,
+  });
+
+  /// `narrate.clear` (154): every live annotation leaves now.
+  Future<NarrateState> narrateClear(int session);
+
+  /// `narrate.pause` (155): stops the mic and the clock; no gap is left.
+  Future<NarrateState> narratePause(int session);
+
+  /// `narrate.resume` (156).
+  Future<NarrateState> narrateResume(int session);
+
+  /// `narrate.stop` (157): ends the pass and replaces the timeline with it
+  /// as one undo step (a pass under 1 s is discarded). The reply is full.
+  Future<VideoState> narrateStop(int session);
+
+  /// `narrate.cancel` (158): ends the pass, changes nothing and deletes the
+  /// mic file.
+  Future<VideoState> narrateCancel(int session);
+
+  /// `narrate.hit_test` (159): the live annotations under [point] on the
+  /// current slide (its pixels), topmost first.
+  Future<List<int>> narrateHitTest(
+    int session,
+    PixelPoint point, {
+    double tolerance = 4,
+  });
 
   /// `ui.request`: asks whichever front-end handles [action] to act. Arrives
   /// at every front-end, this one included, as [UiRequested].

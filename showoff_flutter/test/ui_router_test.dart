@@ -27,6 +27,9 @@ class _Window implements WindowHandle {
 
   @override
   void close() => isDestroyed = true;
+
+  @override
+  int get nativeHandle => 0;
 }
 
 class _Windows implements WindowOpener {
@@ -168,6 +171,29 @@ void main() {
     expect(core.opened, isEmpty, reason: 'not the default player');
     expect((await core.libraryGet(recovered.id)).recovered, isFalse);
     expect(core.sessions, isEmpty);
+  });
+
+  testWidgets('editor.open on a storyboard opens the video editor', (
+    tester,
+  ) async {
+    final board = await core.storyboardCreate([core.items.first.id]);
+    await core.uiRequest(UiAction.editorOpen, args: {'id': board.id});
+    await routed(tester);
+    expect(windows.opened.single.title, 'ShowOff Editor');
+    expect(core.sessions, isEmpty, reason: 'not the still editor');
+  });
+
+  testWidgets('narrate.open opens one presenter; with one display no notes '
+      'window; import.pick is the runner\'s', (tester) async {
+    final board = await core.storyboardCreate([core.items.first.id]);
+    await core.uiRequest(UiAction.narrateOpen, args: {'id': board.id});
+    await core.uiRequest(UiAction.narrateOpen, args: {'id': board.id});
+    await core.uiRequest(UiAction.importPick);
+    await core.uiRequest(UiAction.narrateOpen);
+    await routed(tester);
+    await routed(tester);
+    expect(windows.opened.map((w) => w.title), ['ShowOff Presenter']);
+    expect(windows.opened.single.shown, 1);
   });
 
   testWidgets('export.queue opens the render queue window', (tester) async {

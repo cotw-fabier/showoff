@@ -47,6 +47,9 @@ class AppWindow implements WindowHandle {
 
   @override
   void close() => _controller.destroy();
+
+  @override
+  int get nativeHandle => isDestroyed ? 0 : _nsWindow.address;
 }
 
 class _Delegate with WindowControllerDelegate {

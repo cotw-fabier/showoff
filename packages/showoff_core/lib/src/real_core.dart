@@ -28,6 +28,7 @@ abstract final class _Op {
   static const libraryReveal = 53;
   static const libraryOpen = 54;
   static const libraryAckRecovered = 55;
+  static const libraryImport = 56;
   static const exportRun = 60;
   static const editOpen = 70;
   static const editApply = 71;
@@ -74,6 +75,21 @@ abstract final class _Op {
   static const exportCancel = 135;
   static const exportRetry = 136;
   static const exportRemove = 137;
+  static const storyboardCreate = 140;
+  static const videoAddMedia = 141;
+  static const voiceStart = 145;
+  static const voiceStop = 146;
+  static const voiceCancel = 147;
+  static const narrateStart = 150;
+  static const narrateNext = 151;
+  static const narratePrev = 152;
+  static const narrateAnnot = 153;
+  static const narrateClear = 154;
+  static const narratePause = 155;
+  static const narrateResume = 156;
+  static const narrateStop = 157;
+  static const narrateCancel = 158;
+  static const narrateHitTest = 159;
 }
 
 /// The core that lives in Rust.
@@ -93,8 +109,14 @@ final class RealCore implements CoreApi {
   /// core is one per process and the first caller's root wins: a later call
   /// naming a different [dataDir] throws.
   ///
+  /// [testAudio] (tests only, first caller only) plays the editor's preview
+  /// without sound and records a generated tone instead of the microphone.
+  ///
   /// Throws a [CoreException] if the native library speaks a different ABI.
-  static Future<RealCore> open({String? dataDir}) async {
+  static Future<RealCore> open({
+    String? dataDir,
+    bool testAudio = false,
+  }) async {
     final abi = soAbiVersion();
     if (abi != showoffAbiVersion) {
       throw CoreException(
@@ -102,7 +124,13 @@ final class RealCore implements CoreApi {
         'native core speaks ABI $abi, this package speaks $showoffAbiVersion',
       );
     }
-    final config = utf8.encode(jsonEncode({'data_dir': ?dataDir}));
+    final config = utf8.encode(
+      jsonEncode({
+        'data_dir': ?dataDir,
+        if (testAudio) 'silent': true,
+        if (testAudio) 'tone_mic': true,
+      }),
+    );
     final configBuffer = calloc<Uint8>(config.length);
     try {
       configBuffer.asTypedList(config.length).setAll(0, config);
@@ -559,6 +587,123 @@ final class RealCore implements CoreApi {
 
   @override
   Future<void> exportRemove(int job) => _call(_Op.exportRemove, {'job': job});
+
+  @override
+  Future<ImportResult> libraryImport(List<String> paths, {int? openIn}) async =>
+      ImportResult.fromJson(
+        await _callMap(_Op.libraryImport, {'paths': paths, 'open_in': ?openIn}),
+      );
+
+  @override
+  Future<CaptureItem> storyboardCreate(
+    List<String> ids, {
+    String? title,
+  }) async => CaptureItem.fromJson(
+    await _callMap(_Op.storyboardCreate, {'ids': ids, 'title': ?title}),
+  );
+
+  @override
+  Future<VideoState> videoAddMedia(
+    int session,
+    List<String> ids, {
+    int? atIndex,
+  }) => _video(_Op.videoAddMedia, {
+    'session': session,
+    'ids': ids,
+    'at_index': ?atIndex,
+  });
+
+  @override
+  Future<VoiceState> voiceStart(
+    int session, {
+    int? atUs,
+    int? outUs,
+    int? prerollMs,
+  }) async => VoiceState.fromJson(
+    await _callMap(_Op.voiceStart, {
+      'session': session,
+      'at_us': ?atUs,
+      'out_us': ?outUs,
+      'preroll_ms': ?prerollMs,
+    }),
+  );
+
+  @override
+  Future<VideoState> voiceStop(int session) =>
+      _video(_Op.voiceStop, {'session': session});
+
+  @override
+  Future<VideoState> voiceCancel(int session) =>
+      _video(_Op.voiceCancel, {'session': session});
+
+  Future<NarrateState> _narrate(int op, Map<String, Object?> payload) async =>
+      NarrateState.fromJson(await _callMap(op, payload));
+
+  @override
+  Future<NarrateState> narrateStart(
+    int session,
+    int texture, {
+    int? countdownS,
+  }) => _narrate(_Op.narrateStart, {
+    'session': session,
+    'texture': texture,
+    'countdown_s': ?countdownS,
+  });
+
+  @override
+  Future<NarrateState> narrateNext(int session) =>
+      _narrate(_Op.narrateNext, {'session': session});
+
+  @override
+  Future<NarrateState> narratePrev(int session) =>
+      _narrate(_Op.narratePrev, {'session': session});
+
+  @override
+  Future<NarrateAnnotReply> narrateAnnot(
+    int session,
+    EditCommand command, {
+    int? gesture,
+  }) async => NarrateAnnotReply.fromJson(
+    await _callMap(_Op.narrateAnnot, {
+      'session': session,
+      'command': command.toJson(),
+      'gesture': ?gesture,
+    }),
+  );
+
+  @override
+  Future<NarrateState> narrateClear(int session) =>
+      _narrate(_Op.narrateClear, {'session': session});
+
+  @override
+  Future<NarrateState> narratePause(int session) =>
+      _narrate(_Op.narratePause, {'session': session});
+
+  @override
+  Future<NarrateState> narrateResume(int session) =>
+      _narrate(_Op.narrateResume, {'session': session});
+
+  @override
+  Future<VideoState> narrateStop(int session) =>
+      _video(_Op.narrateStop, {'session': session});
+
+  @override
+  Future<VideoState> narrateCancel(int session) =>
+      _video(_Op.narrateCancel, {'session': session});
+
+  @override
+  Future<List<int>> narrateHitTest(
+    int session,
+    PixelPoint point, {
+    double tolerance = 4,
+  }) async {
+    final reply = await _callMap(_Op.narrateHitTest, {
+      'session': session,
+      'point': point.toJson(),
+      'tolerance': tolerance,
+    });
+    return [for (final id in reply['ids']! as List) id as int];
+  }
 
   @override
   Future<void> uiRequest(String action, {Map<String, Object?>? args}) =>

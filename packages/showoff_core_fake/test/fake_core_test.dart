@@ -11,17 +11,25 @@ void main() {
     kind: CaptureKind.video,
     durationMs: 10000,
   );
+  Future<void> elapse(CoreApi core, Duration time) async {
+    (core as FakeCore)
+      ..advanceVoice(time)
+      ..advanceNarration(time);
+  }
+
   coreApiConformance(
     'fake',
     () async => FakeCore(),
     captureMustWork: true,
     makeVideo: video,
+    elapse: elapse,
   );
   coreApiConformance(
     'fake, seeded',
     () async => FakeCore.seeded(),
     captureMustWork: true,
     makeVideo: video,
+    elapse: elapse,
   );
 
   group('FakeCore', _fakeOnly);
