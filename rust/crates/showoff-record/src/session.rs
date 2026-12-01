@@ -30,7 +30,8 @@ use crate::av::{Append, LiveConfig, LiveWriter, Track};
 use crate::sys::{Asbd, Format, Sample, host_ns};
 use crate::timeline::{AudioClock, AudioStep, Timeline, frames_in, frames_ns};
 use crate::{
-    Codec, EndReason, Finished, MicChoice, RecordError, RecordEvents, RecordOptions, Tracks,
+    CaptureFrame, Codec, EndReason, Finished, KEY_FRAME_INTERVAL, MicChoice, RecordError,
+    RecordEvents, RecordOptions, Tracks, Tuning,
 };
 
 /// Bound on one `startCapture`; then one retry (decision 2).
@@ -124,6 +125,15 @@ impl Recorder {
     /// # Errors
     /// [`RecordError::InvalidOptions`] or [`RecordError::Writer`].
     pub fn prepare(opts: RecordOptions) -> Result<Prepared, RecordError> {
+        Self::prepare_tuned(opts, Tuning::default())
+    }
+
+    /// [`Recorder::prepare`] with encoder settings other than the defaults
+    /// (for measurements).
+    ///
+    /// # Errors
+    /// As [`Recorder::prepare`].
+    pub fn prepare_tuned(opts: RecordOptions, tuning: Tuning) -> Result<Prepared, RecordError> {
         let f = &opts.filter;
         let g = geometry(f);
         if g.width == 0 || g.height == 0 {
@@ -143,6 +153,7 @@ impl Recorder {
             mic: true,
             fragment_s: FRAGMENT_S,
             initial_fragment_s: INITIAL_FRAGMENT_S,
+            key_interval_s: tuning.key_frame_interval.as_secs_f64().max(0.05),
         };
         let t0 = Instant::now();
         let writer = LiveWriter::create(&cfg).map_err(RecordError::Writer)?;
@@ -173,6 +184,7 @@ impl Recorder {
             mic: true,
             fragment_s: FRAGMENT_S,
             initial_fragment_s: INITIAL_FRAGMENT_S,
+            key_interval_s: KEY_FRAME_INTERVAL.as_secs_f64(),
         };
         let w = LiveWriter::create(&cfg).map_err(RecordError::Writer)?;
         w.cancel();
@@ -313,6 +325,7 @@ struct State {
     failure: Option<String>,
     done: bool,
     markers: Vec<Duration>,
+    geom: GeomTrack,
 }
 
 struct Shared {
@@ -323,10 +336,162 @@ struct Shared {
     stream_error: Mutex<Option<String>>,
 }
 
-fn emit_first(shared: &Shared, first: Option<u64>) {
+/// Sends what the callbacks found, outside the state lock: the first frame
+/// first, then the capture geometry.
+fn emit(shared: &Shared, first: Option<u64>, frames: Vec<(u64, CaptureFrame)>) {
     if let Some(h) = first {
         shared.events.first_video_frame(h);
     }
+    for (t, f) in frames {
+        shared.events.capture_frame(t, f);
+    }
+}
+
+/// Follows what part of the screen the video shows (wave 20261130221546
+/// decision 7). Display and region recordings are fixed; a window
+/// recording is followed from each frame's `SCStreamFrameInfo`.
+struct GeomTrack {
+    /// Display or region: the whole time. `None` for a window.
+    fixed: Option<CaptureFrame>,
+    /// Window: the frame computed from the latest complete frame.
+    current: Option<CaptureFrame>,
+    /// Output size in pixels.
+    size: (u32, u32),
+    /// The last frame reported.
+    reported: Option<CaptureFrame>,
+    /// Waiting to be sent.
+    pending: Vec<(u64, CaptureFrame)>,
+}
+
+/// Two geometries that map points to the same pixels within a hundredth
+/// of a pixel.
+fn same_frame(a: &CaptureFrame, b: &CaptureFrame) -> bool {
+    let close = |p: f64, q: f64| (p - q).abs() <= 0.01;
+    close(a.x * a.scale, b.x * b.scale)
+        && close(a.y * a.scale, b.y * b.scale)
+        && close(a.w * a.scale, b.w * b.scale)
+        && close(a.h * a.scale, b.h * b.scale)
+}
+
+impl GeomTrack {
+    fn new(filter: &StreamFilter, g: Geometry) -> Self {
+        let fixed = filter.window.is_none().then(|| {
+            let r = filter.screen_rect;
+            // A region lost its odd pixel column or row with the source
+            // rectangle; a whole display of odd pixel size is scaled.
+            let (w, h) = g.source_rect.map_or((r.w, r.h), |s| (s.w, s.h));
+            let scale = if filter.scale > 0.0 {
+                filter.scale
+            } else {
+                1.0
+            };
+            CaptureFrame {
+                x: r.x,
+                y: r.y,
+                w,
+                h,
+                scale,
+            }
+        });
+        Self {
+            fixed,
+            current: None,
+            size: (g.width, g.height),
+            reported: None,
+            pending: Vec::new(),
+        }
+    }
+
+    fn now(&self) -> Option<CaptureFrame> {
+        self.fixed.or(self.current)
+    }
+
+    /// Reports the geometry at file time zero.
+    fn open(&mut self, origin: u64) {
+        if let Some(f) = self.now() {
+            self.reported = Some(f);
+            self.pending.push((origin, f));
+        }
+    }
+
+    /// A complete frame arrived; `open` says the recording has started.
+    fn on_frame(&mut self, sb: &CMSampleBuffer, pts: u64, open: bool) {
+        if self.fixed.is_some() {
+            return;
+        }
+        let Some(f) = window_frame(&RawFrameInfo::of(sb), self.size) else {
+            return;
+        };
+        self.current = Some(f);
+        if !open {
+            return;
+        }
+        match self.reported {
+            Some(r) if same_frame(&r, &f) => {}
+            Some(_) => {
+                self.reported = Some(f);
+                self.pending.push((pts, f));
+            }
+            // A window whose first frames carried no information.
+            None => {
+                self.reported = Some(f);
+                self.pending.push((pts, f));
+            }
+        }
+    }
+}
+
+/// The `SCStreamFrameInfo` values that place a window's content.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct RawFrameInfo {
+    /// `screenRect`: the window on screen, global points.
+    screen: Option<(f64, f64, f64, f64)>,
+    /// `contentRect`: where the content sits in the output frame.
+    content: Option<(f64, f64, f64, f64)>,
+    /// `contentScale`: how much the content was scaled to fit.
+    content_scale: Option<f64>,
+    /// `scaleFactor`: pixels per point of the display.
+    scale_factor: Option<f64>,
+}
+
+impl RawFrameInfo {
+    fn of(sb: &CMSampleBuffer) -> Self {
+        let r =
+            |r: screencapturekit::cg::CGRect| (r.origin.x, r.origin.y, r.size.width, r.size.height);
+        Self {
+            screen: sb.screen_rect().map(r),
+            content: sb.content_rect().map(r),
+            content_scale: sb.content_scale(),
+            scale_factor: sb.scale_factor(),
+        }
+    }
+}
+
+/// The global-point rectangle the whole output frame covers, from a window
+/// frame's information. `None` when the information is missing or empty.
+fn window_frame(info: &RawFrameInfo, size: (u32, u32)) -> Option<CaptureFrame> {
+    // Measured (`examples/record.rs geometry`, 1x and 2x displays):
+    // `screenRect` is the window's frame in global points; ScreenCaptureKit
+    // scales a window that outgrows the fixed output down to fit, keeping
+    // its aspect, top-left aligned: `contentRect` (output points, origin
+    // 0,0 in every frame seen) is where it lands and `contentScale` the
+    // factor; `scaleFactor` is the display's pixels per point.
+    let (sx, sy, sw, sh) = info.screen?;
+    let (cx, cy, cw, ch) = info.content?;
+    let f = info.scale_factor.filter(|v| *v > 0.0)?;
+    let k = info.content_scale.filter(|v| *v > 0.0)?;
+    if sw <= 0.0 || sh <= 0.0 || cw <= 0.0 || ch <= 0.0 {
+        return None;
+    }
+    // Output pixels per point of the window.
+    let scale = f * k;
+    Some(CaptureFrame {
+        x: sx - cx * f / scale,
+        y: sy - cy * f / scale,
+        w: f64::from(size.0) / scale,
+        h: f64::from(size.1) / scale,
+        scale,
+    })
 }
 
 impl State {
@@ -363,6 +528,7 @@ impl State {
     /// the countdown is written at zero.
     fn open(&mut self, origin: u64) -> u64 {
         self.timeline.origin_ns = Some(origin);
+        self.geom.open(origin);
         if let Some(held) = self.held.take() {
             self.append_video(&held, 0);
             self.held = Some(held);
@@ -395,9 +561,12 @@ impl State {
         if self.timeline.origin_ns.is_none() {
             if pts < self.timeline.start_after_ns {
                 // Countdown: keep the latest frame to open with.
+                self.geom.on_frame(sb, pts, false);
                 self.held = Some(sample);
                 return None;
             }
+            // The geometry the first frame shows, before it is reported.
+            self.geom.on_frame(sb, pts, false);
             let origin = if self.held.is_some() {
                 self.timeline.start_after_ns
             } else {
@@ -405,6 +574,7 @@ impl State {
             };
             first = Some(self.open(origin));
         }
+        self.geom.on_frame(sb, pts, true);
         match self.timeline.place(pts) {
             Some(t) => self.append_video(&sample, t),
             None => self.stats.paused_dropped += 1,
@@ -728,9 +898,9 @@ fn add_handler(
                 if !live.load(Ordering::Acquire) {
                     return;
                 }
-                let first = {
+                let (first, frames) = {
                     let mut st = shared.state.lock();
-                    match ty {
+                    let first = match ty {
                         SCStreamOutputType::Screen => st.on_video(&sb, shared.frame_ns),
                         SCStreamOutputType::Audio => {
                             st.on_system_audio(&sb);
@@ -740,9 +910,10 @@ fn add_handler(
                             st.on_mic(&sb);
                             None
                         }
-                    }
+                    };
+                    (first, std::mem::take(&mut st.geom.pending))
                 };
-                emit_first(&shared, first);
+                emit(&shared, first, frames);
             },
             ty,
             Some(queue),
@@ -866,6 +1037,7 @@ fn start_recording(
             failure: None,
             done: false,
             markers: Vec::new(),
+            geom: GeomTrack::new(&opts.filter, geometry(&opts.filter)),
         }),
         events,
         frame_ns: 1_000_000_000 / i64::from(opts.fps.max(1)),
@@ -950,7 +1122,7 @@ fn monitor(shared: &Arc<Shared>, stream: &Arc<Mutex<StreamHolder>>, w: Watched) 
         let now = host_ns();
         // Levels, and opening at the end of the countdown when the screen
         // is still (ScreenCaptureKit sends no new frame for a still screen).
-        let (first, levels, failure) = {
+        let (first, levels, failure, frames) = {
             let mut st = shared.state.lock();
             let mut first = None;
             if st.timeline.origin_ns.is_none()
@@ -988,9 +1160,10 @@ fn monitor(shared: &Arc<Shared>, stream: &Arc<Mutex<StreamHolder>>, w: Watched) 
                 .failure
                 .clone()
                 .or_else(|| st.writer.as_ref().and_then(LiveWriter::failure));
-            (first, (mic, sys), failure)
+            let frames = std::mem::take(&mut st.geom.pending);
+            (first, (mic, sys), failure, frames)
         };
-        emit_first(shared, first);
+        emit(shared, first, frames);
         if levels.0.is_some() || levels.1.is_some() {
             shared.events.levels(levels.0, levels.1);
         }
@@ -1321,5 +1494,118 @@ impl Drop for Recording {
         if !self.finished {
             let _ = self.finish_now();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info(
+        screen: (f64, f64, f64, f64),
+        content: (f64, f64, f64, f64),
+        k: f64,
+        f: f64,
+    ) -> RawFrameInfo {
+        RawFrameInfo {
+            screen: Some(screen),
+            content: Some(content),
+            content_scale: Some(k),
+            scale_factor: Some(f),
+        }
+    }
+
+    /// The values measured with `examples/record.rs geometry --offset
+    /// 3500,100` on the 2x display: a 240x160 pt window recorded at
+    /// 480x320 px, then resized to 480x200 and 200x300 pt.
+    #[test]
+    fn window_frames_from_measured_frame_info() {
+        let size = (480, 320);
+        let f = window_frame(
+            &info(
+                (3620.0, 220.0, 240.0, 160.0),
+                (0.0, 0.0, 240.0, 160.0),
+                1.0,
+                2.0,
+            ),
+            size,
+        );
+        assert_eq!(
+            f,
+            Some(CaptureFrame {
+                x: 3620.0,
+                y: 220.0,
+                w: 240.0,
+                h: 160.0,
+                scale: 2.0
+            })
+        );
+        let f = window_frame(
+            &info(
+                (3800.0, 310.0, 480.0, 200.0),
+                (0.0, 0.0, 240.0, 100.0),
+                0.5,
+                2.0,
+            ),
+            size,
+        );
+        assert_eq!(
+            f,
+            Some(CaptureFrame {
+                x: 3800.0,
+                y: 310.0,
+                w: 480.0,
+                h: 320.0,
+                scale: 1.0
+            })
+        );
+        let f = window_frame(
+            &info(
+                (3700.0, 250.0, 200.0, 300.0),
+                (0.0, 0.0, 106.666_672, 160.000_008),
+                0.533_333_361,
+                2.0,
+            ),
+            size,
+        )
+        .unwrap();
+        // The window's 200 pt width lands on 213.3 of the 480 px.
+        assert!(
+            ((3700.0 + 200.0 - f.x) * 480.0 / f.w - 213.33).abs() < 0.01,
+            "{f:?}"
+        );
+        assert!((f.h * f.scale - 320.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn missing_or_empty_info_gives_nothing() {
+        let size = (480, 320);
+        let mut i = info((0.0, 0.0, 240.0, 160.0), (0.0, 0.0, 240.0, 160.0), 1.0, 2.0);
+        i.content_scale = None;
+        assert!(window_frame(&i, size).is_none());
+        let i = info((0.0, 0.0, 0.0, 160.0), (0.0, 0.0, 240.0, 160.0), 1.0, 2.0);
+        assert!(window_frame(&i, size).is_none());
+    }
+
+    #[test]
+    fn frames_count_as_the_same_within_a_hundredth_of_a_pixel() {
+        let a = CaptureFrame {
+            x: 10.0,
+            y: 20.0,
+            w: 240.0,
+            h: 160.0,
+            scale: 2.0,
+        };
+        assert!(same_frame(&a, &CaptureFrame { x: 10.004, ..a }));
+        assert!(!same_frame(&a, &CaptureFrame { x: 10.5, ..a }));
+        assert!(!same_frame(
+            &a,
+            &CaptureFrame {
+                w: 480.0,
+                h: 320.0,
+                scale: 1.0,
+                ..a
+            }
+        ));
     }
 }

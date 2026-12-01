@@ -4,8 +4,8 @@
 
 use proptest::prelude::*;
 use showoff_input::{
-    DumpOptions, Event, HEADER_LEN, Header, InputError, Mark, Record, Writer, dump_jsonl, kind,
-    parse, read, repair, valid_len,
+    CaptureFrame, DumpOptions, Event, HEADER_LEN, Header, InputError, Mark, Record, Writer,
+    dump_jsonl, kind, parse, read, repair, valid_len,
 };
 
 fn header() -> Header {
@@ -90,7 +90,20 @@ fn event() -> impl Strategy<Value = Event> {
             }),
         any::<u64>().prop_map(|first_pts_host_ns| Event::VideoStart { first_pts_host_ns }),
         mark().prop_map(Event::Mark),
-        (10u8..=255, proptest::collection::vec(any::<u8>(), 0..40))
+        (
+            -5000.0f64..5000.0,
+            -5000.0f64..5000.0,
+            1.0f64..8000.0,
+            0.5f64..4.0
+        )
+            .prop_map(|(x, y, w, scale)| Event::CaptureFrame(CaptureFrame {
+                x,
+                y,
+                w,
+                h: w / 2.0,
+                scale
+            })),
+        (11u8..=255, proptest::collection::vec(any::<u8>(), 0..40))
             .prop_map(|(kind, payload)| Event::Unknown { kind, payload }),
     ]
 }
@@ -368,4 +381,79 @@ fn the_dump_is_json_lines_and_hides_keycodes_by_default() {
     let line: serde_json::Value =
         serde_json::from_str(String::from_utf8(out).unwrap().lines().nth(2).unwrap()).unwrap();
     assert_eq!(line["keycode"], 0x50);
+}
+
+fn frame(x: f64) -> CaptureFrame {
+    CaptureFrame {
+        x,
+        y: 25.0,
+        w: 1512.0,
+        h: 982.0,
+        scale: 2.0,
+    }
+}
+
+#[test]
+fn capture_frames_round_trip_and_sort_by_time() {
+    let records = vec![
+        Record::new(
+            10,
+            Event::VideoStart {
+                first_pts_host_ns: 10,
+            },
+        ),
+        Record::new(30, Event::CaptureFrame(frame(100.5))),
+        Record::new(10, Event::CaptureFrame(frame(-1512.0))),
+        Record::new(20, Event::Move { x: 1.0, y: 2.0 }),
+    ];
+    let (bytes, _) = encode(&records);
+    let track = parse(&bytes).unwrap();
+    assert_eq!(track.records, records);
+    assert_eq!(
+        track.capture_frames(),
+        vec![(10, frame(-1512.0)), (30, frame(100.5))]
+    );
+    let mut out = Vec::new();
+    dump_jsonl(&track, &mut out, &DumpOptions::default()).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains(r#""k":"capture_frame""#), "{text}");
+    assert!(
+        text.contains(r#""rect":[100.5,25.0,1512.0,982.0]"#),
+        "{text}"
+    );
+}
+
+/// A reader from before M3 knows kinds 1 to 9 only. The record is framed
+/// like every other one, so such a reader keeps it as an unknown kind and
+/// reads on. Simulated here by renaming the kind byte to one no build knows.
+#[test]
+fn a_reader_that_does_not_know_capture_frame_reads_past_it() {
+    let records = vec![
+        Record::new(1, Event::Move { x: 1.0, y: 2.0 }),
+        Record::new(2, Event::CaptureFrame(frame(0.0))),
+        Record::new(3, Event::Mark(Mark::Marker(None))),
+    ];
+    let (mut bytes, ends) = encode(&records);
+    let kind_at = ends[0] + 4;
+    assert_eq!(bytes[kind_at], kind::CAPTURE_FRAME);
+    bytes[kind_at] = 250;
+    let track = parse(&bytes).unwrap();
+    assert_eq!(track.records.len(), 3);
+    assert!(matches!(
+        &track.records[1].event,
+        Event::Unknown { kind: 250, payload } if payload.len() == 40
+    ));
+    assert_eq!(track.records[2], records[2]);
+    assert_eq!(track.trailing_bytes, 0);
+}
+
+/// A later version may append fields to the record: they are ignored.
+#[test]
+fn a_longer_capture_frame_payload_still_reads() {
+    let mut payload = Vec::new();
+    Event::CaptureFrame(frame(7.0)).encode_payload(&mut payload);
+    payload.extend_from_slice(&[1, 2, 3, 4]);
+    let event = Event::decode(kind::CAPTURE_FRAME, &payload).unwrap();
+    assert_eq!(event, Event::CaptureFrame(frame(7.0)));
+    assert!(Event::decode(kind::CAPTURE_FRAME, &payload[..39]).is_none());
 }

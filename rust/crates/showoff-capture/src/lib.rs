@@ -255,6 +255,11 @@ pub struct StreamFilter {
     pub height_px: u32,
     /// Pixels per point of the source.
     pub scale: f64,
+    /// What the stream shows when it starts, in global points (top-left
+    /// origin, y down): the display's frame, the region on it, or the
+    /// window's frame. A window can move afterwards; `showoff-record`
+    /// follows it from the frames' own information.
+    pub screen_rect: Rect,
     /// The display streamed, or the display the window is mostly on.
     pub display: u32,
     /// Window targets: the window id.
@@ -286,6 +291,7 @@ impl std::fmt::Debug for StreamFilter {
             .field("width_px", &self.width_px)
             .field("height_px", &self.height_px)
             .field("scale", &self.scale)
+            .field("screen_rect", &self.screen_rect)
             .field("display", &self.display)
             .field("window", &self.window)
             .field("excludes_own_app", &self.excludes_own_app)

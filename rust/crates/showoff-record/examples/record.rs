@@ -9,6 +9,7 @@
 //! cargo run --release -p showoff-record --example record -- exclusion     # own windows stay out
 //! cargo run --release -p showoff-record --example record -- autostop      # recorded window closes
 //! cargo run --release -p showoff-record --example record -- relocate      # move the file after prepare
+//! cargo run --release -p showoff-record --example record -- geometry [--offset X,Y]   # capture_frame follows a moving window
 //!
 //! opts: [--display ID | --region X,Y,W,H (points, on --display or main) | --window ID]
 //!       [--secs 5] [--fps 60] [--h264] [--no-system-audio] [--mic default|off|UID]
@@ -57,6 +58,8 @@ struct Opts {
     png: Option<PathBuf>,
     file: Option<PathBuf>,
     animate: bool,
+    moves: bool,
+    offset: (f64, f64),
 }
 
 fn parse(args: &[String]) -> Res<Opts> {
@@ -82,6 +85,8 @@ fn parse(args: &[String]) -> Res<Opts> {
         png: None,
         file: None,
         animate: false,
+        moves: false,
+        offset: (0.0, 0.0),
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -122,6 +127,17 @@ fn parse(args: &[String]) -> Res<Opts> {
             "--out" => o.out = Some(PathBuf::from(val()?)),
             "--keep" => o.keep = true,
             "--animate" => o.animate = true,
+            "--move" => o.moves = true,
+            "--offset" => {
+                let v: Vec<f64> = val()?
+                    .split(',')
+                    .map(str::parse)
+                    .collect::<Result<_, _>>()?;
+                if v.len() != 2 {
+                    return Err("--offset X,Y".into());
+                }
+                o.offset = (v[0], v[1]);
+            }
             "--runs" => o.runs = val()?.parse()?,
             "--at" => o.at.push(val()?.parse()?),
             "--max" => o.max = Some(val()?.parse()?),
@@ -153,6 +169,7 @@ fn main() -> Res<()> {
         "autostop" => autostop(),
         "relocate" => relocate(&o),
         "motion" => motion(&o),
+        "geometry" => geometry_check(o.offset),
         other => Err(format!("unknown command {other}").into()),
     }
 }
@@ -702,6 +719,27 @@ mod own_window {
         }
     }
 
+    impl Shown {
+        /// Moves and resizes the window; `x`, `y` in points from the main
+        /// display's top-left corner.
+        pub fn set_frame(&self, x: f64, y: f64, w: f64, h: f64) {
+            // SAFETY: main thread; `mainScreen`, `frame` and
+            // `setFrame:display:` exist with these types.
+            unsafe {
+                let screen: Option<Retained<AnyObject>> = msg_send![class!(NSScreen), mainScreen];
+                let Some(screen) = screen else { return };
+                let sf: NSRect = msg_send![&*screen, frame];
+                let r = NSRect {
+                    x,
+                    y: sf.h - y - h,
+                    w,
+                    h,
+                };
+                let _: () = msg_send![&*self.window, setFrame: r, display: true];
+            }
+        }
+    }
+
     impl Drop for Shown {
         fn drop(&mut self) {
             // SAFETY: `close` on a live window, main thread.
@@ -823,10 +861,23 @@ fn record_around(secs: f64, show_at: Option<f64>, probe_at: f64) -> Res<[u8; 4]>
 /// `--secs`, exits.
 fn window_child(o: &Opts) -> Res<()> {
     let shown = own_window::show().ok_or("cannot show a window")?;
+    let (dx, dy) = o.offset;
+    if o.offset != (0.0, 0.0) {
+        shown.set_frame(120.0 + dx, 120.0 + dy, 240.0, 160.0);
+        own_window::pump(0.3);
+    }
     println!("WINDOW {}", shown.window_id);
     let t0 = Instant::now();
     let mut n = 0u32;
+    let mut step = 0usize;
     while t0.elapsed().as_secs_f64() < o.secs {
+        if o.moves
+            && let Some((at, f)) = MOVES.get(step)
+            && t0.elapsed().as_secs_f64() >= *at
+        {
+            shown.set_frame(f.x + dx, f.y + dy, f.w, f.h);
+            step += 1;
+        }
         if o.animate {
             n = n.wrapping_add(1);
             shown.shade(f64::from(n % 64) / 63.0);
@@ -1026,6 +1077,282 @@ fn motion(o: &Opts) -> Res<()> {
         r.dropped,
         r.late,
         r.late as f64 * 100.0 / r.delivered.max(1) as f64
+    );
+    Ok(())
+}
+
+/// The window child's frames (points, top-left of the main display) and
+/// when it switches to them, seconds after it shows the window. It starts
+/// at (120, 120) 240x160.
+const MOVES: [(f64, Rect); 3] = [
+    (1.0, Rect::new(300.0, 210.0, 240.0, 160.0)),
+    (2.0, Rect::new(300.0, 210.0, 480.0, 200.0)),
+    (3.0, Rect::new(200.0, 150.0, 200.0, 300.0)),
+];
+
+/// Bounding box of the magenta pixels of an RGBA frame, in pixels.
+fn magenta_box(p: &showoff_record::Rgba) -> Option<(u32, u32, u32, u32)> {
+    let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
+    for y in 0..p.height {
+        for x in 0..p.width {
+            let i = ((y * p.width + x) * 4) as usize;
+            if is_magenta(&p.data[i..i + 4]) {
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x + 1);
+                y1 = y1.max(y + 1);
+            }
+        }
+    }
+    (x1 > x0).then_some((x0, y0, x1, y1))
+}
+
+#[derive(Default)]
+struct Frames {
+    first: Mutex<Option<u64>>,
+    frames: Mutex<Vec<(u64, showoff_record::CaptureFrame)>>,
+}
+
+#[derive(Clone)]
+struct FrameEv(Arc<Frames>);
+
+impl RecordEvents for FrameEv {
+    fn first_video_frame(&self, host_ns: u64) {
+        *self.0.first.lock() = Some(host_ns);
+    }
+    fn capture_frame(&self, host_ns: u64, frame: showoff_record::CaptureFrame) {
+        self.0.frames.lock().push((host_ns, frame));
+    }
+}
+
+/// Records our own magenta window (a child process) while it moves and is
+/// resized, and checks that each `capture_frame` maps the window's known
+/// frame onto where its pixels are in the video. Also records a region,
+/// whose geometry is fixed.
+fn geometry_check(offset: (f64, f64)) -> Res<()> {
+    let (dx, dy) = offset;
+    let shift = |r: Rect| Rect::new(r.x + dx, r.y + dy, r.w, r.h);
+    let mut child = Command::new(std::env::current_exe()?)
+        .args([
+            "window-child",
+            "--move",
+            "--secs",
+            "6",
+            "--offset",
+            &format!("{dx},{dy}"),
+        ])
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let stdout = child.stdout.take().ok_or("no stdout")?;
+    let mut line = String::new();
+    BufReader::new(stdout).read_line(&mut line)?;
+    let shown_at = Instant::now();
+    let id: u32 = line
+        .trim()
+        .strip_prefix("WINDOW ")
+        .ok_or("child gave no window")?
+        .parse()?;
+    let rt = runtime()?;
+    let filter = rt.block_on(showoff_capture::stream_filter(&Target::Window {
+        window: id,
+    }))?;
+    println!(
+        "window {id}: {}x{} px, scale {}, screen_rect {:?}",
+        filter.width_px, filter.height_px, filter.scale, filter.screen_rect
+    );
+    let dir = temp_dir()?;
+    let path = dir.join("geom.mp4");
+    let prepared = Recorder::prepare(RecordOptions {
+        filter,
+        codec: Codec::Hevc,
+        fps: 60,
+        system_audio: false,
+        mic: MicChoice::Off,
+        path: path.clone(),
+        countdown: Duration::ZERO,
+    })?;
+    let seen = Arc::new(Frames::default());
+    let rec = prepared.start(FrameEv(Arc::clone(&seen)))?;
+    let started = shown_at.elapsed().as_secs_f64();
+    while shown_at.elapsed().as_secs_f64() < 4.6 {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let fin = rec.stop()?;
+    let _ = child.wait();
+    let first = seen.first.lock().ok_or("no first frame")?;
+    let frames = seen.frames.lock().clone();
+    println!(
+        "recording started {started:.2} s after the window showed; {} capture_frame events:",
+        frames.len()
+    );
+    for (t, f) in &frames {
+        println!(
+            "  at {:7.1} ms: rect ({:.1}, {:.1}) {:.1}x{:.1} pt, scale {:.4}",
+            (t.saturating_sub(first)) as f64 / 1e6,
+            f.x,
+            f.y,
+            f.w,
+            f.h,
+            f.scale
+        );
+    }
+    let mut worst = 0.0f64;
+    // Probe half-way between the window's changes (child time).
+    for (child_s, win) in [
+        (0.6, Rect::new(120.0, 120.0, 240.0, 160.0)),
+        (1.5, MOVES[0].1),
+        (2.5, MOVES[1].1),
+        (3.6, MOVES[2].1),
+    ] {
+        let win = shift(win);
+        let file_s = child_s - started;
+        if file_s < 0.05 {
+            continue;
+        }
+        let host = first + (file_s * 1e9) as u64;
+        let Some((_, f)) = frames.iter().rev().find(|(t, _)| *t <= host) else {
+            println!("  {child_s} s: no capture_frame yet");
+            continue;
+        };
+        let p = showoff_record::poster(&fin.path, Duration::from_secs_f64(file_s))?;
+        let (kx, ky) = (f64::from(p.width) / f.w, f64::from(p.height) / f.h);
+        let want = (
+            (win.x - f.x) * kx,
+            (win.y - f.y) * ky,
+            (win.x + win.w - f.x) * kx,
+            (win.y + win.h - f.y) * ky,
+        );
+        let got = magenta_box(&p);
+        let err = got.map_or(f64::INFINITY, |g| {
+            [
+                (f64::from(g.0) - want.0).abs(),
+                (f64::from(g.1) - want.1).abs(),
+                (f64::from(g.2) - want.2).abs(),
+                (f64::from(g.3) - want.3).abs(),
+            ]
+            .into_iter()
+            .fold(0.0, f64::max)
+        });
+        worst = worst.max(err);
+        println!(
+            "  child {child_s:.1} s = file {file_s:.2} s: window {win:?}; magenta px {got:?}; predicted ({:.1}, {:.1}, {:.1}, {:.1}); worst edge error {err:.1} px",
+            want.0, want.1, want.2, want.3
+        );
+    }
+    std::fs::remove_file(&fin.path)?;
+
+    // A region around a still window: fixed geometry, display origin plus
+    // the region.
+    let win = shift(Rect::new(120.0, 120.0, 240.0, 160.0));
+    let mut child = Command::new(std::env::current_exe()?)
+        .args([
+            "window-child",
+            "--secs",
+            "3",
+            "--offset",
+            &format!("{dx},{dy}"),
+        ])
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let stdout = child.stdout.take().ok_or("no stdout")?;
+    let mut line = String::new();
+    BufReader::new(stdout).read_line(&mut line)?;
+    let content = rt.block_on(showoff_capture::content())?;
+    let d = content
+        .displays
+        .iter()
+        .find(|d| {
+            win.x >= d.frame.x
+                && win.x < d.frame.x + d.frame.w
+                && win.y >= d.frame.y
+                && win.y < d.frame.y + d.frame.h
+        })
+        .ok_or("no display under the window")?;
+    let region = Rect::new(
+        win.x - d.frame.x - 20.5,
+        win.y - d.frame.y - 20.0,
+        281.0,
+        201.0,
+    );
+    let filter = rt.block_on(showoff_capture::stream_filter(&Target::Region {
+        display: d.id,
+        rect: region,
+    }))?;
+    println!(
+        "  region filter excludes_own_app={}",
+        filter.excludes_own_app
+    );
+    let path = dir.join("region.mp4");
+    let prepared = Recorder::prepare(RecordOptions {
+        filter,
+        codec: Codec::Hevc,
+        fps: 60,
+        system_audio: false,
+        mic: MicChoice::Off,
+        path: path.clone(),
+        countdown: Duration::ZERO,
+    })?;
+    let seen = Arc::new(Frames::default());
+    let rec = prepared.start(FrameEv(Arc::clone(&seen)))?;
+    std::thread::sleep(Duration::from_millis(1200));
+    let fin = rec.stop()?;
+    let _ = child.wait();
+    let frames = seen.frames.lock().clone();
+    println!(
+        "region {region:?} on display {} (@{}x): {} capture_frame event(s): {:?}",
+        d.id,
+        d.scale,
+        frames.len(),
+        frames.iter().map(|(_, f)| f).collect::<Vec<_>>()
+    );
+    let (_, f) = frames.first().ok_or("no capture_frame for the region")?;
+    let p = showoff_record::poster(&fin.path, Duration::from_millis(600))?;
+    let (kx, ky) = (f64::from(p.width) / f.w, f64::from(p.height) / f.h);
+    let want = (
+        (win.x - f.x) * kx,
+        (win.y - f.y) * ky,
+        (win.x + win.w - f.x) * kx,
+        (win.y + win.h - f.y) * ky,
+    );
+    let got = magenta_box(&p);
+    let ci = (((p.height / 2) * p.width + p.width / 2) * 4) as usize;
+    println!("  centre pixel {:?}", &p.data[ci..ci + 4]);
+    let err = got.map_or(f64::INFINITY, |g| {
+        [
+            (f64::from(g.0) - want.0).abs(),
+            (f64::from(g.1) - want.1).abs(),
+            (f64::from(g.2) - want.2).abs(),
+            (f64::from(g.3) - want.3).abs(),
+        ]
+        .into_iter()
+        .fold(0.0, f64::max)
+    });
+    println!(
+        "  video {}x{}; magenta px {got:?}; predicted ({:.1}, {:.1}, {:.1}, {:.1}); worst edge error {err:.1} px; events {}",
+        p.width,
+        p.height,
+        want.0,
+        want.1,
+        want.2,
+        want.3,
+        frames.len()
+    );
+    std::fs::remove_file(&fin.path)?;
+    let _ = std::fs::remove_dir(&dir);
+    println!(
+        "{} geometry, window (worst edge error {worst:.1} px)",
+        if worst <= 3.0 { "PASS" } else { "FAIL" }
+    );
+    // A display or region stream shows the lock screen while the session
+    // is locked; then the window is not in it and this cannot be checked.
+    println!(
+        "{} geometry, region (edge error {err:.1} px{})",
+        if err <= 3.0 { "PASS" } else { "FAIL" },
+        if got.is_none() {
+            "; window not in the frame: is the screen locked?"
+        } else {
+            ""
+        }
     );
     Ok(())
 }

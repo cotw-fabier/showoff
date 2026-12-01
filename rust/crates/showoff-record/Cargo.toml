@@ -9,6 +9,8 @@ publish.workspace = true
 [dependencies]
 showoff-capture = { workspace = true }
 showoff-audio = { workspace = true }
+# Only for `CaptureFrame`, the geometry record the input track stores.
+showoff-input = { workspace = true }
 screencapturekit = { workspace = true }
 # `exception`: AVAssetWriter raises NSException on misuse; uncaught it aborts.
 objc2 = { workspace = true, features = ["exception"] }

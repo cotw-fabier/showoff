@@ -32,8 +32,9 @@ mod sys;
 
 pub use error::InputError;
 pub use format::{
-    DumpOptions, Event, HEADER_LEN, Header, KEYCODE_REDACTED, MAGIC, MAX_BODY, MAX_MARK_LEN, Mark,
-    Record, Track, VERSION, Writer, dump_jsonl, kind, parse, read, repair, valid_len,
+    CaptureFrame, DumpOptions, Event, HEADER_LEN, Header, KEYCODE_REDACTED, MAGIC, MAX_BODY,
+    MAX_MARK_LEN, Mark, Record, Track, VERSION, Writer, dump_jsonl, kind, parse, read, repair,
+    valid_len,
 };
 pub use permission::{Permission, permission_status, request_permission};
 pub use recorder::{

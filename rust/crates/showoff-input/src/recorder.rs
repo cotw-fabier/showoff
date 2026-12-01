@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::cursor;
 use crate::error::InputError;
-use crate::format::{Event, Header, Mark, Record, Writer};
+use crate::format::{CaptureFrame, Event, Header, Mark, Record, Writer};
 use crate::permission::{Permission, permission_status};
 use crate::sys::{self, CGEventRef};
 
@@ -611,6 +611,14 @@ impl InputRecorder {
     /// for instance).
     pub fn mark_at(&self, mark: Mark, t_host_ns: u64) {
         self.shared.record(t_host_ns, Event::Mark(mark));
+    }
+
+    /// Writes what part of the screen the video shows from `t_host_ns` on
+    /// (a frame's timestamp): at video start and whenever a recorded window
+    /// moves or is resized. `showoff-record` reports it through
+    /// `RecordEvents::capture_frame`.
+    pub fn capture_frame(&self, t_host_ns: u64, frame: CaptureFrame) {
+        self.shared.record(t_host_ns, Event::CaptureFrame(frame));
     }
 
     /// Stops both threads, flushes and syncs the file, and says what was

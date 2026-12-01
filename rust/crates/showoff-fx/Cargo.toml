@@ -7,6 +7,14 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+showoff-input = { workspace = true }
+serde = { workspace = true }
+# Encodes the stand-in arrow when a recording has no cursor images.
+png = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+serde_json = { workspace = true }
 
 [lints]
 workspace = true

@@ -41,6 +41,7 @@ use std::time::Duration;
 pub use recover::{Recovered, poster, poster_sized, recover, verify};
 pub use session::{Prepared, Recorder, Recording, RecordingStatus};
 pub use showoff_capture::StreamFilter;
+pub use showoff_input::CaptureFrame;
 
 /// Video codec. Both use the hardware encoder; recording fails rather than
 /// fall back to software.
@@ -60,6 +61,27 @@ impl Codec {
         match self {
             Self::Hevc => "hevc",
             Self::H264 => "h264",
+        }
+    }
+}
+
+/// Longest distance between key frames in a recording. Decides how far a
+/// seek has to decode (wave 20261130221546 decision 9; measured in
+/// `docs/notes/20261130221546-4.md`).
+pub const KEY_FRAME_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Encoder settings that are not options of a recording; for
+/// measurements. [`Recorder::prepare`] uses the default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tuning {
+    /// Longest distance between key frames (at least 50 ms).
+    pub key_frame_interval: Duration,
+}
+
+impl Default for Tuning {
+    fn default() -> Self {
+        Self {
+            key_frame_interval: KEY_FRAME_INTERVAL,
         }
     }
 }
@@ -116,6 +138,15 @@ pub trait RecordEvents: Send + Sync + 'static {
     /// is off.
     fn levels(&self, mic_dbfs: Option<f32>, system_dbfs: Option<f32>) {
         let _ = (mic_dbfs, system_dbfs);
+    }
+    /// What part of the screen the video shows from `host_ns` on (see
+    /// [`CaptureFrame`]): once at file time zero, right after
+    /// [`RecordEvents::first_video_frame`], and for a window recording
+    /// again whenever the window moves or is resized (stamped with the
+    /// first frame that shows it so). Pass it to the input track's
+    /// `InputRecorder::capture_frame`.
+    fn capture_frame(&self, host_ns: u64, frame: CaptureFrame) {
+        let _ = (host_ns, frame);
     }
     /// The recording cannot go on (reported once). The file is intact up to
     /// now: call [`Recording::stop`] to finish and keep it.

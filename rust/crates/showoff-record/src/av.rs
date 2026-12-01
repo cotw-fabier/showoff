@@ -169,6 +169,8 @@ pub(crate) struct LiveConfig {
     pub mic: bool,
     pub fragment_s: f64,
     pub initial_fragment_s: f64,
+    /// Longest distance between key frames, seconds.
+    pub key_interval_s: f64,
 }
 
 /// The recording writer: hardware HEVC or H.264, AAC, fragmented MP4.
@@ -190,8 +192,14 @@ fn video_settings(cfg: &LiveConfig) -> Retained<NSDictionary<NSString, AnyObject
     unsafe {
         let bitrate = NSNumber::new_u32(cfg.bitrate);
         let fps = NSNumber::new_u32(cfg.fps);
-        let key_frames = NSNumber::new_u32(cfg.fps.max(1));
-        let key_s = NSNumber::new_f64(1.0);
+        // Both limits: frames (at the nominal rate) and seconds, because the
+        // capture is variable frame rate.
+        let frames = (f64::from(cfg.fps.max(1)) * cfg.key_interval_s)
+            .round()
+            .max(1.0);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let key_frames = NSNumber::new_u32(frames as u32);
+        let key_s = NSNumber::new_f64(cfg.key_interval_s);
         let no = NSNumber::new_bool(false);
         let compression = dict(&[
             (AVVideoAverageBitRateKey, &bitrate),

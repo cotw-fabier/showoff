@@ -17,6 +17,9 @@
 //!                u32 png_len, png
 //!  8 video_start u64 first_video_pts_host_ns      video time 0
 //!  9 mark        u8 len, utf8                     pause / resume / marker
+//! 10 capture_frame f64 x, f64 y, f64 w, f64 h, f64 scale
+//!                the global-point rect the whole video frame shows from
+//!                this time on, and video pixels per point (M3)
 //! ```
 //!
 //! A reader stops at the first record that is cut short or malformed, so a
@@ -68,6 +71,35 @@ pub mod kind {
     pub const VIDEO_START: u8 = 8;
     /// Pause, resume or a user marker.
     pub const MARK: u8 = 9;
+    /// What part of the screen the video shows, from this time on (M3,
+    /// wave 20261130221546 decision 7). Readers before M3 keep it as
+    /// [`Event::Unknown`](super::Event::Unknown).
+    pub const CAPTURE_FRAME: u8 = 10;
+}
+
+/// What part of the screen the video shows: the rectangle in global display
+/// points (top-left origin, y down) that the **whole** video frame covers,
+/// and the video's pixels per point.
+///
+/// A point `(px, py)` in global points is at video pixel
+/// `((px - x) * width_px / w, (py - y) * height_px / h)`. For a display or
+/// region recording `scale` is the display's backing scale and
+/// `w * scale` is the video width (up to the pixel lost to even rounding).
+/// For a window recording it follows the window: a new record is written
+/// whenever the window moves or is resized, and `scale` then also carries
+/// ScreenCaptureKit's scaling of the window into the fixed frame size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CaptureFrame {
+    /// Left edge in global points.
+    pub x: f64,
+    /// Top edge in global points.
+    pub y: f64,
+    /// Width in points.
+    pub w: f64,
+    /// Height in points.
+    pub h: f64,
+    /// Video pixels per point.
+    pub scale: f64,
 }
 
 /// The file header.
@@ -285,6 +317,8 @@ pub enum Event {
     },
     /// Pause, resume or marker.
     Mark(Mark),
+    /// What part of the screen the video shows from now on.
+    CaptureFrame(CaptureFrame),
     /// A kind this build does not know.
     Unknown {
         /// The kind byte.
@@ -307,6 +341,7 @@ impl Event {
             Event::CursorDef { .. } => kind::CURSOR_DEF,
             Event::VideoStart { .. } => kind::VIDEO_START,
             Event::Mark(_) => kind::MARK,
+            Event::CaptureFrame(_) => kind::CAPTURE_FRAME,
             Event::Unknown { kind, .. } => *kind,
         }
     }
@@ -388,6 +423,11 @@ impl Event {
                 out.push(u8::try_from(text.len()).unwrap_or(u8::MAX));
                 out.extend_from_slice(text.as_bytes());
             }
+            Event::CaptureFrame(c) => {
+                for v in [c.x, c.y, c.w, c.h, c.scale] {
+                    out.extend_from_slice(&v.to_le_bytes());
+                }
+            }
             Event::Unknown { payload, .. } => out.extend_from_slice(payload),
         }
     }
@@ -444,6 +484,13 @@ impl Event {
                 let text = String::from_utf8_lossy(r.bytes(len)?);
                 Event::Mark(Mark::from_text(&text))
             }
+            kind::CAPTURE_FRAME => Event::CaptureFrame(CaptureFrame {
+                x: r.f64()?,
+                y: r.f64()?,
+                w: r.f64()?,
+                h: r.f64()?,
+                scale: r.f64()?,
+            }),
             other => Event::Unknown {
                 kind: other,
                 payload: payload.to_vec(),
@@ -523,6 +570,10 @@ impl<'a> Cursor<'a> {
 
     fn f32(&mut self) -> Option<f32> {
         Some(f32::from_le_bytes(self.array()?))
+    }
+
+    fn f64(&mut self) -> Option<f64> {
+        Some(f64::from_le_bytes(self.array()?))
     }
 }
 
@@ -727,6 +778,8 @@ pub fn dump_jsonl(track: &Track, out: &mut dyn Write, options: &DumpOptions) -> 
                 json!({"k": "video_start", "first_pts_host_ns": first_pts_host_ns})
             }
             Event::Mark(mark) => json!({"k": "mark", "text": mark.text()}),
+            Event::CaptureFrame(c) => json!({"k": "capture_frame",
+                "rect": [c.x, c.y, c.w, c.h], "scale": c.scale}),
             Event::Unknown { kind, payload } => {
                 json!({"k": "unknown", "kind": kind, "len": payload.len()})
             }
@@ -772,6 +825,22 @@ impl Track {
             spans.push((start, None));
         }
         spans
+    }
+
+    /// Every `capture_frame` record, sorted by host time (stable): what
+    /// part of the screen the video shows from each time on. Empty for
+    /// tracks recorded before M3.
+    pub fn capture_frames(&self) -> Vec<(u64, CaptureFrame)> {
+        let mut out: Vec<(u64, CaptureFrame)> = self
+            .records
+            .iter()
+            .filter_map(|r| match r.event {
+                Event::CaptureFrame(c) => Some((r.t_host_ns, c)),
+                _ => None,
+            })
+            .collect();
+        out.sort_by_key(|(t, _)| *t);
+        out
     }
 
     /// Video time in ns of a host time: since `video_start`, minus the time

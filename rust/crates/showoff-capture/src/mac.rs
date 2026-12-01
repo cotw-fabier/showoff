@@ -527,6 +527,9 @@ impl MacBackend {
                     _ => (full, None, SourceKind::Display),
                 };
                 let filter = Self::display_filter(cached, display)?;
+                let screen_rect = source_rect.map_or(info.frame, |r| {
+                    Rect::new(info.frame.x + r.x, info.frame.y + r.y, r.w, r.h)
+                });
                 Ok(StreamFilter {
                     filter,
                     target: *target,
@@ -534,6 +537,7 @@ impl MacBackend {
                     width_px: px.w,
                     height_px: px.h,
                     scale: info.scale,
+                    screen_rect,
                     display,
                     window: None,
                     excludes_own_app: cached.own_app.is_some(),
@@ -566,7 +570,8 @@ impl MacBackend {
                     .into_iter()
                     .filter_map(sys::display_info)
                     .collect();
-                let display = display_of(&to_rect(&sc_window.frame()), &displays);
+                let frame = to_rect(&sc_window.frame());
+                let display = display_of(&frame, &displays);
                 Ok(StreamFilter {
                     filter,
                     target: *target,
@@ -574,6 +579,7 @@ impl MacBackend {
                     width_px: points_to_pixels(rect.size.width, scale),
                     height_px: points_to_pixels(rect.size.height, scale),
                     scale,
+                    screen_rect: frame,
                     display,
                     window: Some(window),
                     // A single-window filter shows that window and nothing
