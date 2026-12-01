@@ -5,6 +5,11 @@ import AppKit
 /// (`library.list`), refreshed on `library.changed`. While a recording
 /// runs the item shows a red dot and the elapsed time, and the menu starts
 /// with Stop, Pause / Resume and Add Marker (wave 20261130195709).
+///
+/// While an export runs (and nothing records) the item shows its progress,
+/// then "Exported" for a few seconds, and the menu offers Cancel Export and,
+/// once done, Show Export (wave 20261130221546). No notification is posted,
+/// so no new permission is needed.
 @MainActor
 final class StatusItemController: NSObject, NSMenuDelegate {
   private static let recentCount: UInt32 = 5
@@ -27,7 +32,20 @@ final class StatusItemController: NSObject, NSMenuDelegate {
 
   /// The recording shown in the menu bar, nil when idle.
   private var recording: RecordingState?
+  private var recordingElapsedMs: UInt64 = 0
   private(set) var shownTitle = ""
+  /// What the button's image shows now; the image is replaced only when this
+  /// changes.
+  private var shownLook = ""
+
+  /// This launch's export jobs by id, as `export.progress` reported them.
+  private var jobs: [UInt64: ExportJob] = [:]
+  /// The latest job that finished, shown in the menu (Show Export, Retry).
+  private var lastFinished: ExportJob?
+  /// Until when the button says that an export finished.
+  private var finishedShownUntil: Date?
+  private var finishedTimer: Timer?
+  private static let finishedShownFor: TimeInterval = 6
 
   init(client: CoreClient) {
     self.client = client
@@ -42,6 +60,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
   }
 
   private func showIdle() {
+    shownLook = "idle"
     item.length = NSStatusItem.squareLength
     let image = NSImage(systemSymbolName: "camera.viewfinder", accessibilityDescription: "ShowOff")
     image?.isTemplate = true
@@ -54,37 +73,113 @@ final class StatusItemController: NSObject, NSMenuDelegate {
 
   /// Called about four times a second while recording, and with nil after.
   func setRecording(_ state: RecordingState?, elapsedMs: UInt64) {
-    let wasRecording = recording != nil
-    let phaseChanged = recording?.state != state?.state
     recording = state
-    guard let state else {
-      if wasRecording { showIdle() }
-      return
+    recordingElapsedMs = elapsedMs
+    updateButton()
+  }
+
+  /// One `export.progress` event, or a job from `export.jobs`.
+  func updateJob(_ job: ExportJob) {
+    let before = jobs[job.id]
+    jobs[job.id] = job
+    // A retried or new job replaces a failure shown in the menu.
+    if job.isActive, lastFinished?.state == "failed" { lastFinished = nil }
+    if job.isFinished, before?.isFinished != true {
+      lastFinished = job
+      // A cancelled job needs no "done" moment in the menu bar.
+      if job.state != "cancelled" {
+        finishedShownUntil = Date().addingTimeInterval(Self.finishedShownFor)
+        finishedTimer?.invalidate()
+        finishedTimer = Timer.scheduledTimer(withTimeInterval: Self.finishedShownFor + 0.05, repeats: false) {
+          [weak self] _ in MainActor.assumeIsolated { self?.updateButton() }
+        }
+      }
     }
-    if !wasRecording || phaseChanged {
-      item.length = NSStatusItem.variableLength
+    updateButton()
+  }
+
+  /// `export.jobs` at launch: jobs Dart or the CLI queued before Swift
+  /// attached. Phase A answers `unsupported`; nothing to show then.
+  func syncJobs() {
+    Task {
+      guard let reply: ExportJobsReply = try? await client.call(.exportJobs) else { return }
+      for job in reply.jobs where jobs[job.id] == nil { jobs[job.id] = job }
+      updateButton()
+    }
+  }
+
+  /// The running job (or the first queued one), and how many more wait.
+  private var activeExport: (job: ExportJob, waiting: Int)? {
+    let active = jobs.values.filter(\.isActive).sorted { $0.id < $1.id }
+    guard let first = active.first(where: { $0.state == "running" }) ?? active.first else { return nil }
+    return (first, active.count - 1)
+  }
+
+  /// The menu bar button: a recording first, then a running export, then a
+  /// finished one for a few seconds, else the idle icon.
+  private func updateButton() {
+    if let state = recording {
       let paused = state.state == "paused"
-      let symbol = paused ? "pause.circle.fill" : "record.circle.fill"
+      setLook(
+        paused ? "paused" : "recording", symbol: paused ? "pause.circle.fill" : "record.circle.fill",
+        color: paused ? .systemOrange : .systemRed, label: paused ? "Paused" : "Recording",
+        toolTip: paused ? "ShowOff: recording paused" : "ShowOff: recording")
+      switch state.state {
+      case "countdown": setTitle(" Starting")
+      case "stopping": setTitle(" Saving")
+      default: setTitle(" " + RecordingController.format(ms: recordingElapsedMs))
+      }
+    } else if let active = activeExport {
+      let job = active.job, waiting = active.waiting
+      setLook(
+        "export", symbol: "square.and.arrow.up", color: nil, label: "Exporting",
+        toolTip: "ShowOff: exporting \(Self.name(job))")
+      let percent = job.state == "running" ? " \(Int(((job.progress ?? 0) * 100).rounded(.down)))%" : " Queued"
+      setTitle(percent + (waiting > 0 ? " +\(waiting)" : ""))
+    } else if let job = lastFinished, let until = finishedShownUntil, until > Date() {
+      let failed = job.state == "failed"
+      setLook(
+        failed ? "export-failed" : "export-done",
+        symbol: failed ? "exclamationmark.triangle" : "checkmark.circle", color: nil,
+        label: failed ? "Export failed" : "Exported",
+        toolTip: failed ? "ShowOff: export failed" : "ShowOff: export finished")
+      setTitle(failed ? " Export failed" : job.destination == "clipboard" ? " Copied" : " Exported")
+    } else if shownLook != "idle" {
+      showIdle()
+    }
+  }
+
+  private func setLook(_ look: String, symbol: String, color: NSColor?, label: String, toolTip: String) {
+    guard look != shownLook else { return }
+    shownLook = look
+    item.length = NSStatusItem.variableLength
+    var image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
+    if let color {
       let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
-        .applying(.init(paletteColors: [.white, paused ? .systemOrange : .systemRed]))
-      let image = NSImage(systemSymbolName: symbol, accessibilityDescription: paused ? "Paused" : "Recording")?
-        .withSymbolConfiguration(config)
+        .applying(.init(paletteColors: [.white, color]))
+      image = image?.withSymbolConfiguration(config)
       image?.isTemplate = false
-      item.button?.image = image
-      item.button?.imagePosition = .imageLeading
-      item.button?.toolTip = paused ? "ShowOff: recording paused" : "ShowOff: recording"
+    } else {
+      image = image?.withSymbolConfiguration(.init(pointSize: 13, weight: .regular))
+      image?.isTemplate = true
     }
-    let title: String
-    switch state.state {
-    case "countdown": title = " Starting"
-    case "stopping": title = " Saving"
-    default: title = " " + RecordingController.format(ms: elapsedMs)
-    }
-    if title != shownTitle {
-      shownTitle = title
-      item.button?.attributedTitle = NSAttributedString(
-        string: title, attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)])
-    }
+    item.button?.image = image
+    item.button?.imagePosition = .imageLeading
+    item.button?.toolTip = toolTip
+  }
+
+  private func setTitle(_ title: String) {
+    guard title != shownTitle else { return }
+    shownTitle = title
+    item.button?.attributedTitle = NSAttributedString(
+      string: title, attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)])
+  }
+
+  /// A job's name for the menu: its label, else its file name, else its id.
+  private static func name(_ job: ExportJob) -> String {
+    if let label = job.label, !label.isEmpty { return label }
+    if let path = job.path { return (path as NSString).lastPathComponent }
+    return "export \(job.id)"
   }
 
   /// For tests and diagnostics: where the item sits.
@@ -124,6 +219,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
       marker.isEnabled = pause.isEnabled
       menu.addItem(.separator())
     }
+    addExportItems(menu)
     let region = add(menu, "Capture Region", #selector(captureRegion))
     Self.applyShortcut(shortcut, to: region)
     add(menu, "Capture Window", #selector(captureWindow))
@@ -146,11 +242,15 @@ final class StatusItemController: NSObject, NSMenuDelegate {
       let entry = NSMenuItem(title: Self.title(capture), action: nil, keyEquivalent: "")
       entry.image = thumbnail(capture)
       let actions = NSMenu()
-      for (title, selector) in [
-        // No video editor before M3: a recording opens in the default player.
-        capture.isVideo ? ("Open", #selector(openRecent(_:))) : ("Edit", #selector(editRecent(_:))), ("Copy", #selector(copyRecent(_:))), ("Save", #selector(saveRecent(_:))),
+      // A recording opens in the video editor too (wave 20261130221546,
+      // decision 12); the default player stays one item below.
+      var entries: [(String, Selector)] = [("Edit", #selector(editRecent(_:)))]
+      if capture.isVideo { entries.append(("Open in Default Player", #selector(openRecent(_:)))) }
+      entries += [
+        ("Copy", #selector(copyRecent(_:))), ("Save", #selector(saveRecent(_:))),
         ("Reveal in Finder", #selector(revealRecent(_:))), ("Delete", #selector(deleteRecent(_:))),
-      ] {
+      ]
+      for (title, selector) in entries {
         let action = NSMenuItem(title: title, action: selector, keyEquivalent: "")
         action.target = self
         action.representedObject = capture.id
@@ -166,6 +266,50 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     let quit = add(menu, "Quit ShowOff", #selector(quit))
     quit.keyEquivalent = "q"
     quit.keyEquivalentModifierMask = [.command]
+  }
+
+  /// The render queue's lines: the running job with its progress and Cancel
+  /// Export, how many wait, and the latest finished job (Show Export, or
+  /// why it failed and Retry Export), then Show Exports… (the render queue
+  /// window).
+  private func addExportItems(_ menu: NSMenu) {
+    if let active = activeExport {
+      let job = active.job, waiting = active.waiting
+      var text = "Exporting \(Self.name(job))"
+      if job.state == "running" {
+        text += " \u{2014} \(Int(((job.progress ?? 0) * 100).rounded(.down)))%"
+        if let eta = job.etaS, eta.isFinite, eta >= 1 { text += ", about \(Self.duration(eta)) left" }
+      } else {
+        text += " \u{2014} queued"
+      }
+      if waiting > 0 { text += " (\(waiting) more queued)" }
+      let line = NSMenuItem(title: text, action: nil, keyEquivalent: "")
+      line.isEnabled = false
+      menu.addItem(line)
+      let cancel = add(menu, "Cancel Export", #selector(cancelExport(_:)))
+      cancel.representedObject = NSNumber(value: job.id)
+    }
+    if let job = lastFinished {
+      if job.state == "done", let path = job.path, FileManager.default.fileExists(atPath: path) {
+        let show = add(menu, "Show Export \u{201C}\((path as NSString).lastPathComponent)\u{201D}", #selector(showExport(_:)))
+        show.representedObject = path
+      } else if job.state == "failed" {
+        let line = NSMenuItem(
+          title: "Export failed: \(job.error ?? Self.name(job))", action: nil, keyEquivalent: "")
+        line.isEnabled = false
+        menu.addItem(line)
+        let retry = add(menu, "Retry Export", #selector(retryExport(_:)))
+        retry.representedObject = NSNumber(value: job.id)
+      }
+    }
+    // The render queue window is Dart's (`ui.request export.queue`).
+    add(menu, "Show Exports\u{2026}", #selector(showExports))
+    menu.addItem(.separator())
+  }
+
+  private static func duration(_ seconds: Double) -> String {
+    let s = Int(seconds.rounded())
+    return s < 60 ? "\(s) s" : "\(s / 60) min \(s % 60) s"
   }
 
   @discardableResult
@@ -234,6 +378,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
 
   @objc private func openLibrary() { request("library.open") }
   @objc private func openSettings() { request("settings.open") }
+  @objc private func showExports() { request("export.queue") }
 
   /// Ask the Dart side to open one of its windows.
   private func request(_ action: String) {
@@ -248,6 +393,42 @@ final class StatusItemController: NSObject, NSMenuDelegate {
 
   @objc private func quit() { NSApp.terminate(nil) }
 
+  // MARK: Export actions
+
+  /// Show the exported file in Finder. NSWorkspace needs no permission.
+  @objc private func showExport(_ sender: NSMenuItem) {
+    guard let path = sender.representedObject as? String else { return }
+    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+    finishedShownUntil = nil
+    updateButton()
+  }
+
+  @objc private func cancelExport(_ sender: NSMenuItem) {
+    guard let job = (sender.representedObject as? NSNumber)?.uint64Value else { return }
+    Task {
+      do {
+        let reply: ExportJob = try await client.call(.exportCancel, ExportJobRequest(job: job))
+        updateJob(reply)
+      } catch {
+        NSLog("showoff: export.cancel %llu failed: %@", job, String(describing: error))
+        NSSound.beep()
+      }
+    }
+  }
+
+  @objc private func retryExport(_ sender: NSMenuItem) {
+    guard let job = (sender.representedObject as? NSNumber)?.uint64Value else { return }
+    Task {
+      do {
+        let reply: ExportJob = try await client.call(.exportRetry, ExportJobRequest(job: job))
+        updateJob(reply)
+      } catch {
+        NSLog("showoff: export.retry %llu failed: %@", job, String(describing: error))
+        NSSound.beep()
+      }
+    }
+  }
+
   private func onRecent(_ sender: NSMenuItem, _ work: @escaping (String) async throws -> Void) {
     guard let id = sender.representedObject as? String else { return }
     Task {
@@ -260,7 +441,8 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     }
   }
 
-  /// Ask Dart to open the capture in the editor, as a thumbnail click does.
+  /// Ask Dart to open the capture in the editor (the still or the video
+  /// editor), as a thumbnail click does.
   @objc private func editRecent(_ sender: NSMenuItem) {
     onRecent(sender) { [client] id in
       try await client.send(.uiRequest, UiRequest(action: "editor.open", args: UiArgs(id: id)))

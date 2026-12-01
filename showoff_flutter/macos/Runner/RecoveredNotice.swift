@@ -88,10 +88,11 @@ final class RecoveredNotice {
     queue.removeFirst()
     Task {
       if open, (item.durationMs ?? 0) > 0 {
+        // Open is the video editor since wave 20261130221546 (decision 12).
         do {
-          try await client.send(.libraryOpen, ItemId(id: item.id))
+          try await client.send(.uiRequest, UiRequest(action: "editor.open", args: UiArgs(id: item.id)))
         } catch {
-          NSLog("showoff: library.open %@ failed: %@", item.id, String(describing: error))
+          NSLog("showoff: ui.request editor.open %@ failed: %@", item.id, String(describing: error))
         }
       }
       do {

@@ -22,14 +22,14 @@ final class CoreClient {
   var onHotkeyArrival: ((_ id: String, _ atUnixUs: UInt64) -> Void)?
 
   /// `SHOWOFF_TRACE=1` prints every request, reply and event to stderr,
-  /// except `record.levels` (about 15 a second), which `SHOWOFF_TRACE=all`
-  /// adds.
+  /// except `record.levels` (about 15 a second) and `video.playhead` (about
+  /// 30 a second while the editor plays), which `SHOWOFF_TRACE=all` adds.
   private let trace = ProcessInfo.processInfo.environment["SHOWOFF_TRACE"]
-  private static let levelsMarker = Data("\"record.levels\"".utf8)
+  private static let noisyMarkers = [Data("\"record.levels\"".utf8), Data("\"video.playhead\"".utf8)]
 
   private func traceLine(_ direction: String, _ data: Data?) {
     guard let trace else { return }
-    if trace != "all", let data, data.range(of: Self.levelsMarker) != nil { return }
+    if trace != "all", let data, Self.noisyMarkers.contains(where: { data.range(of: $0) != nil }) { return }
     let text = data.flatMap { String(data: $0.prefix(600), encoding: .utf8) } ?? ""
     FileHandle.standardError.write(Data("showoff[swift] \(direction) \(text)\n".utf8))
   }
@@ -205,6 +205,10 @@ final class CoreClient {
     let state: RecordingState?
   }
 
+  private struct ExportProgress: Decodable {
+    let job: ExportJob
+  }
+
   private struct RecordLevels: Decodable {
     let micDbfs: Float?
     let systemDbfs: Float?
@@ -259,7 +263,11 @@ final class CoreClient {
       return body(RecordFailed.self).map { .recordFailed($0) }
     case "audio.devices":
       return body(AudioDevicesReply.self).map { .audioDevices($0.inputs) }
+    case "export.progress":
+      return body(ExportProgress.self).map { .exportProgress($0.job) }
     default:
+      // Includes video.changed, video.playhead and video.closed: the video
+      // editor is Dart's, and Swift has nothing to do with them.
       return nil  // An event this build does not know.
     }
   }

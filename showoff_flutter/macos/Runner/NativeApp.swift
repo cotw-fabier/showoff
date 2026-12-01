@@ -29,6 +29,8 @@ final class NativeApp {
   private var capturesInFlight = 0
   private var lastFailure: (code: String, at: Date)?
   private var bench: OverlayBench?
+  /// Export jobs whose completion was already shown in the corner.
+  private var exportsShown: Set<UInt64> = []
 
   init(library: CoreLibrary) throws {
     client = CoreClient(library: library)
@@ -76,6 +78,7 @@ final class NativeApp {
       await loadSettings()
       await permission.refresh()
       statusItem.refreshRecents()
+      statusItem.syncJobs()
       recording.syncStatus()
       recovered.loadAtLaunch()
       if environment["SHOWOFF_TRACE"] != nil {
@@ -192,7 +195,7 @@ final class NativeApp {
     case .uiRequested(let action, let args):
       if action == "overlay.open" {
         requestOverlay(args?.mode.flatMap(OverlayMode.init(rawValue:)) ?? .region)
-      } else if ["library.open", "settings.open", "editor.open"].contains(action) {
+      } else if ["library.open", "settings.open", "editor.open", "export.queue"].contains(action) {
         // Dart opens or re-shows the window; a window that already exists
         // makes no channel call, so the activation is done from here too.
         AppChannel.bringForward(whenAWindowIsOpen: true)
@@ -212,6 +215,24 @@ final class NativeApp {
       recording.failed(failure)
     case .audioDevices(let inputs):
       recording.devices(inputs)
+    case .exportProgress(let job):
+      statusItem.updateJob(job)
+      if job.state == "done" { showExportDone(job) }
+    }
+  }
+
+  /// A finished export, once per job, in the thumbnail's corner: drag the
+  /// file out, or click to see it in Finder. Not while the overlay or a
+  /// recording is up, not over a fresh capture's thumbnail, and not when
+  /// thumbnails are turned off; the status item says it either way.
+  private func showExportDone(_ job: ExportJob) {
+    guard exportsShown.insert(job.id).inserted, settings.showThumbnail, !overlay.isOpen, !recording.isActive,
+      !thumbnail.isVisible || thumbnail.isShowingExport
+    else { return }
+    Task {
+      let capture: CaptureItem? = try? await client.call(.libraryGet, ItemId(id: job.itemId))
+      guard !overlay.isOpen, !recording.isActive else { return }
+      thumbnail.showExport(job, capture: capture)
     }
   }
 

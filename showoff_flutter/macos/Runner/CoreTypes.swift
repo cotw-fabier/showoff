@@ -2,8 +2,8 @@ import CoreGraphics
 import Foundation
 
 // The contract of wave 20261130153507 (docs/notes/WAVE_20261130153507.md), with
-// the additions of wave 20261130195709 (WAVE_20261130195709.md), as
-// Swift sees it. Field names are the wire names in camelCase; the coders
+// the additions of waves 20261130195709 (WAVE_20261130195709.md) and
+// 20261130221546 (WAVE_20261130221546.md, the video editor), as Swift sees it. Field names are the wire names in camelCase; the coders
 // convert to and from snake_case. Fields Swift does not read are left out or
 // optional, so an addition on the core side never breaks decoding here.
 
@@ -47,6 +47,33 @@ enum CoreOp: UInt32 {
   case recordStatus = 98
   case recordSetMic = 99
   case audioDevices = 100
+  // Video editor (wave 20261130221546). The editor is Dart's; Swift lists the
+  // codes so its view of the contract is complete, and uses none of them.
+  case videoOpen = 110
+  case videoApply = 111
+  case videoEndGesture = 112
+  case videoUndo = 113
+  case videoRedo = 114
+  case videoAttachTexture = 115
+  case videoClose = 116
+  case videoHitTest = 117
+  case videoRevert = 118
+  case videoPlay = 119
+  case videoPause = 120
+  case videoSeek = 121
+  case videoStep = 122
+  case videoWaveform = 123
+  case videoFilmstrip = 124
+  // Export queue (wave 20261130221546). Swift uses `export.jobs`,
+  // `export.cancel` and `export.retry` from the status menu.
+  case exportPresets = 130
+  case exportPresetSave = 131
+  case exportPresetDelete = 132
+  case exportEnqueue = 133
+  case exportJobs = 134
+  case exportCancel = 135
+  case exportRetry = 136
+  case exportRemove = 137
 }
 
 /// An error from the core, or from the transport (`code == "transport"`).
@@ -194,6 +221,14 @@ struct CaptureItem: Codable {
   var durationMs: UInt64? = nil
   var recovered: Bool? = nil
   var markers: [UInt64]? = nil
+  // Wave 20261130221546.
+  /// What was captured, never changed by editing.
+  var sourcePath: String? = nil
+  /// The latest export of an edited video, and when it was written.
+  var exportedPath: String? = nil
+  var exportedUnixMs: UInt64? = nil
+  /// When the video document last changed (contract, wave 20261130221546).
+  var editedUnixMs: UInt64? = nil
 
   var isVideo: Bool { kind == "video" }
 }
@@ -373,6 +408,39 @@ struct RecordFailed: Codable {
   let id: String?
 }
 
+// MARK: Export queue (wave 20261130221546)
+
+/// One render-queue job. Only `id`, `itemId` and `state` are required here.
+struct ExportJob: Codable, Equatable {
+  let id: UInt64
+  let itemId: String
+  var presetId: String? = nil
+  var label: String? = nil
+  var path: String? = nil
+  /// "file" | "clipboard" | "both"
+  var destination: String? = nil
+  /// "queued" | "running" | "done" | "failed" | "cancelled"
+  let state: String
+  /// 0...1
+  var progress: Double? = nil
+  var etaS: Double? = nil
+  var error: String? = nil
+  var createdUnixMs: UInt64? = nil
+  var finishedUnixMs: UInt64? = nil
+
+  var isActive: Bool { state == "queued" || state == "running" }
+  var isFinished: Bool { state == "done" || state == "failed" || state == "cancelled" }
+}
+
+struct ExportJobsReply: Codable {
+  let jobs: [ExportJob]
+}
+
+/// `export.cancel`, `export.retry`, `export.remove`.
+struct ExportJobRequest: Encodable {
+  let job: UInt64
+}
+
 /// An event from the core, decoded.
 enum CoreEvent {
   case hotkeyPressed(id: String, atUnixUs: UInt64)
@@ -387,4 +455,6 @@ enum CoreEvent {
   case recordFinished(CaptureFinished)
   case recordFailed(RecordFailed)
   case audioDevices([AudioDevice])
+  // Wave 20261130221546.
+  case exportProgress(ExportJob)
 }

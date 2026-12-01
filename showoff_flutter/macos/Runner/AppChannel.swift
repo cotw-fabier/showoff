@@ -67,6 +67,15 @@ final class AppChannel: NSObject, NSDraggingSource {
     case "startFileDrag":
       startFileDrag(paths: arguments["paths"] as? [String] ?? [])
       result(nil)
+    case "revealPath":
+      // The render queue's Reveal (wave 20261130221546): the file selected in
+      // Finder. NSWorkspace needs no permission.
+      guard let path = arguments["path"] as? String, !path.isEmpty else {
+        result(FlutterError(code: "invalid", message: "revealPath needs a path", details: nil))
+        return
+      }
+      NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+      result(nil)
     default:
       result(FlutterMethodNotImplemented)
     }

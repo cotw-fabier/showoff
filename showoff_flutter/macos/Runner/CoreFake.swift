@@ -41,6 +41,18 @@ import IOSurface
 //   SHOWOFF_SWIFT_FAKE_SCRIPT="2=open:window,3=hot:overlay.key.d,4=hot:overlay.key.return,9=quit"
 //   SHOWOFF_SWIFT_FAKE_SCRIPT="2=open:display,2.5=hot:overlay.key.v,3=hot:overlay.key.return,8=hot:capture.overlay,8.5=hot:hud.key.p,12=quit"
 //
+// Video editor (wave 20261130221546): the export queue is faked
+// (export.presets, enqueue, jobs, cancel, retry, remove). A job runs about
+// 3 s with `export.progress` four times a second, writes a placeholder file
+// (not playable), sets the item's `exported_path` and sends `library.changed
+// exported`. Jobs run one at a time. `export.run {clipboard}` on an edited
+// video with no current export queues a job first and replies when it is done
+// (decision 12). video.* is Dart's and not faked. Script entries: `edit`
+// marks the newest recording edited (writes its `project.json`), `export`
+// queues a job for it as Dart's export panel would, `exportfail` queues one
+// that fails halfway, `exportclip` queues one with destination clipboard.
+//   SHOWOFF_SWIFT_FAKE_SCRIPT="1=hot:capture.overlay,1.5=hot:overlay.key.v,2=hot:overlay.key.return,4=hot:hud.key.s,6=edit,6.5=export,7=export,14=quit"
+//
 // Files go under SHOWOFF_DATA_DIR (or the temp directory) in `swift-fake/`.
 // Nothing touches the pasteboard, Finder or the real library.
 // ============================================================================
@@ -60,6 +72,8 @@ final class CoreFake {
     "record_codec": "hevc", "record_fps": 60, "record_mic": false, "record_mic_device": NSNull(),
     "record_system_audio": true, "record_countdown_s": 0, "record_clicks": true, "record_keys": false,
     "shortcut_record_stop": NSNull(), "shortcut_record_pause": NSNull(), "shortcut_record_marker": NSNull(),
+    "editor_cursor_size": 1.0, "editor_cursor_smoothing": 0.5, "editor_click_rings": true,
+    "editor_hide_idle_cursor": false, "export_preset": "mp4-source",
   ]
   private var micPermission = "granted"
   private var inputPermission = "granted"
@@ -81,6 +95,12 @@ final class CoreFake {
   private var surfaces: [UInt64: IOSurface] = [:]
   private var nextToken: UInt64 = 1
   private var counter = 0
+  // The fake render queue.
+  private var jobs: [[String: Any]] = []
+  private var nextJob = 1
+  private var jobTicker: Timer?
+  /// `export.run` replies waiting for a job: job id to request id.
+  private var runWaiting: [Int: UInt64] = [:]
 
   init(client: CoreClient, scenario: String) {
     self.client = client
@@ -142,6 +162,15 @@ final class CoreFake {
               "channels": 1,
             ])
             event("audio.devices", ["inputs": devices])
+          } else if what == "edit" {
+            markNewestVideoEdited()
+          } else if ["export", "exportfail", "exportclip"].contains(what) {
+            guard let video = items.first(where: { $0["kind"] as? String == "video" }) else {
+              return log("\(what): no recording in the fake library")
+            }
+            _ = enqueue(
+              itemId: video["id"] as? String ?? "", presetId: "mp4-source",
+              destination: what == "exportclip" ? "clipboard" : "file", fails: what == "exportfail")
           } else if what.hasPrefix("hot:") {
             event("hotkey.pressed", ["id": String(what.dropFirst(4)), "at_unix_us": Int(Date().timeIntervalSince1970 * 1e6)])
           }
@@ -200,7 +229,15 @@ final class CoreFake {
       if find(request) != nil { ok(id, [:]) } else { fail(id, "not_found", "no such capture") }
     case .exportRun:
       guard let item = find(request) else { return fail(id, "not_found", "no such capture") }
-      if request["destination"] as? String == "file" {
+      if item["kind"] as? String == "video", item["edited"] as? Bool == true, item["exported_path"] == nil,
+        request["destination"] as? String == "clipboard"
+      {
+        // Decision 12: render with the default preset first, then copy.
+        let job = enqueue(
+          itemId: item["id"] as? String ?? "", presetId: settings["export_preset"] as? String ?? "mp4-source",
+          destination: "clipboard", fails: false)
+        runWaiting[job] = id
+      } else if request["destination"] as? String == "file" {
         let path = directory.appendingPathComponent("ShowOff export \(item["id"] ?? "").png").path
         try? FileManager.default.copyItem(atPath: item["media_path"] as? String ?? "", toPath: path)
         ok(id, ["path": path])
@@ -276,6 +313,37 @@ final class CoreFake {
       recordStart(id, request: ["target": target, "mic": mic])
     case .audioDevices:
       ok(id, ["inputs": devices])
+    case .exportPresets:
+      ok(id, ["presets": Self.presets])
+    case .exportEnqueue:
+      guard let item = find(request) else { return fail(id, "not_found", "no such capture") }
+      let job = enqueue(
+        itemId: item["id"] as? String ?? "",
+        presetId: request["preset_id"] as? String ?? settings["export_preset"] as? String ?? "mp4-source",
+        destination: request["destination"] as? String ?? "file", fails: false)
+      ok(id, jobs.first { $0["id"] as? Int == job } ?? [:])
+    case .exportJobs:
+      ok(id, ["jobs": jobs])
+    case .exportCancel, .exportRetry, .exportRemove:
+      guard let index = jobs.firstIndex(where: { $0["id"] as? Int == request["job"] as? Int }) else {
+        return fail(id, "job_not_found", "no such export job")
+      }
+      let state = jobs[index]["state"] as? String ?? ""
+      switch op {
+      case .exportCancel:
+        if state == "queued" || state == "running" { finishJob(at: index, state: "cancelled", error: nil) }
+        ok(id, jobs[index])
+      case .exportRetry:
+        guard state == "failed" || state == "cancelled" else { return fail(id, "invalid", "only a failed job is retried") }
+        let job = enqueue(
+          itemId: jobs[index]["item_id"] as? String ?? "", presetId: jobs[index]["preset_id"] as? String ?? "",
+          destination: jobs[index]["destination"] as? String ?? "file", fails: false)
+        ok(id, jobs.first { $0["id"] as? Int == job } ?? [:])
+      default:
+        guard state != "running" else { return fail(id, "invalid", "cancel a running job first") }
+        jobs.remove(at: index)
+        ok(id, [:])
+      }
     default:
       fail(id, "unsupported", "the Swift fake does not implement \(op)")
     }
@@ -480,6 +548,109 @@ final class CoreFake {
       "edited": false, "bytes": 0, "duration_ms": durationMs, "recovered": recovered,
       "tracks": ["system_audio": true, "mic": mic, "input": true], "markers": markers,
     ]
+  }
+
+  // MARK: Export queue
+
+  private static let presets: [[String: Any]] = [
+    ["id": "mp4-source", "name": "MP4 \u{2013} source", "builtin": true, "format": "mp4", "codec": "hevc", "audio": true],
+    [
+      "id": "mp4-1080p", "name": "MP4 \u{2013} 1080p", "builtin": true, "format": "mp4", "codec": "h264",
+      "max_width_px": 1920, "max_height_px": 1080, "audio": true,
+    ],
+    [
+      "id": "gif-720p", "name": "GIF \u{2013} 720p 15 fps", "builtin": true, "format": "gif", "max_width_px": 1280,
+      "max_height_px": 720, "fps": 15, "audio": false,
+    ],
+    ["id": "audio-m4a", "name": "Audio \u{2013} M4A", "builtin": true, "format": "m4a", "audio": true],
+  ]
+
+  private func markNewestVideoEdited() {
+    guard let index = items.firstIndex(where: { $0["kind"] as? String == "video" }) else {
+      return log("edit: no recording in the fake library")
+    }
+    items[index]["edited"] = true
+    let bundle = URL(fileURLWithPath: items[index]["bundle_path"] as? String ?? directory.path)
+    try? Data("{\"version\":1,\"kind\":\"video\",\"fake\":true}\n".utf8).write(
+      to: bundle.appendingPathComponent("project.json"))
+    event("library.changed", ["reason": "updated", "id": items[index]["id"] ?? ""])
+  }
+
+  /// Queue a job; returns its id. The ticker runs the first queued job.
+  private func enqueue(itemId: String, presetId: String, destination: String, fails: Bool) -> Int {
+    let id = nextJob
+    nextJob += 1
+    let preset = Self.presets.first { $0["id"] as? String == presetId }
+    var job: [String: Any] = [
+      "id": id, "item_id": itemId, "preset_id": presetId, "label": "\(preset?["name"] ?? presetId) \u{00B7} \(itemId)",
+      "destination": destination, "state": "queued", "progress": 0.0,
+      "created_unix_ms": Int(Date().timeIntervalSince1970 * 1000),
+    ]
+    if fails { job["fake_fails"] = true }
+    jobs.append(job)
+    event("export.progress", ["job": publicJob(job)])
+    if jobTicker == nil {
+      jobTicker = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+        MainActor.assumeIsolated { self?.jobTick() }
+      }
+    }
+    return id
+  }
+
+  private func publicJob(_ job: [String: Any]) -> [String: Any] {
+    job.filter { $0.key != "fake_fails" }
+  }
+
+  private func jobTick() {
+    guard let index = jobs.firstIndex(where: { $0["state"] as? String == "running" })
+      ?? jobs.firstIndex(where: { $0["state"] as? String == "queued" })
+    else {
+      jobTicker?.invalidate()
+      jobTicker = nil
+      return
+    }
+    var job = jobs[index]
+    job["state"] = "running"
+    let progress = min((job["progress"] as? Double ?? 0) + 0.085, 1)
+    job["progress"] = progress
+    job["eta_s"] = (1 - progress) / 0.085 * 0.25
+    jobs[index] = job
+    if job["fake_fails"] as? Bool == true, progress >= 0.5 {
+      return finishJob(at: index, state: "failed", error: "Fake engine failure halfway (engine: encoder).")
+    }
+    if progress >= 1 { return finishJob(at: index, state: "done", error: nil) }
+    event("export.progress", ["job": publicJob(job)])
+  }
+
+  private func finishJob(at index: Int, state: String, error: String?) {
+    var job = jobs[index]
+    job["state"] = state
+    job.removeValue(forKey: "eta_s")
+    job["finished_unix_ms"] = Int(Date().timeIntervalSince1970 * 1000)
+    if let error { job["error"] = error }
+    let itemId = job["item_id"] as? String ?? ""
+    if state == "done" {
+      job["progress"] = 1.0
+      let preset = Self.presets.first { $0["id"] as? String == job["preset_id"] as? String }
+      let ext = preset?["format"] as? String ?? "mp4"
+      let path = directory.appendingPathComponent("ShowOff export \(itemId) \(job["id"] ?? 0).\(ext)").path
+      try? Data("FAKE EXPORT \(itemId)\n".utf8).write(to: URL(fileURLWithPath: path))
+      job["path"] = path
+      if let item = items.firstIndex(where: { $0["id"] as? String == itemId }) {
+        items[item]["exported_path"] = path
+        items[item]["exported_unix_ms"] = job["finished_unix_ms"]
+      }
+    }
+    jobs[index] = job
+    event("export.progress", ["job": publicJob(job)])
+    if state == "done" { event("library.changed", ["reason": "exported", "id": itemId]) }
+    if let id = job["id"] as? Int, let request = runWaiting.removeValue(forKey: id) {
+      if state == "done" {
+        ok(request, ["path": job["path"] ?? NSNull()])
+      } else {
+        fail(request, state == "cancelled" ? "cancelled" : "engine", error ?? "the export was \(state)")
+      }
+    }
   }
 
   // MARK: Wire

@@ -5,10 +5,14 @@ import AppKit
 /// key status or activates the app.
 ///
 /// - Hovering pauses the countdown and shows the actions.
-/// - Dragging it out drops the capture's file into another app.
-/// - A click asks Dart to open the editor (`ui.request editor.open`); for a
-///   recording it opens the file in the default player (`library.open`),
-///   as there is no video editor before M3 (wave 20261130195709, decision 12).
+/// - Dragging it out drops the capture's file into another app. For an
+///   edited recording that is its latest export if it is newer than the last
+///   edit, else the recording (wave 20261130221546, decision 12).
+/// - A click asks Dart to open the editor (`ui.request editor.open`), for a
+///   still or a recording alike (wave 20261130221546, decision 12).
+/// - A finished export is shown here too (`showExport`): the drag hands over
+///   the exported file and a click shows it in Finder. That is the export's
+///   completion notice; it needs no notification permission.
 /// - While hovered, the action keys are temporary global hotkeys with
 ///   Command held, so they cannot collide with the overlay's bare keys.
 /// - A new capture replaces what is shown.
@@ -23,7 +27,11 @@ final class ThumbnailController: NSObject, NSDraggingSource {
   private let view: ThumbnailView
   private let keys: TemporaryHotkeys
   private var item: CaptureItem?
+  /// What a drag hands over for an unedited capture: the saved copy if there
+  /// is one, else the media file.
   private var filePath: String?
+  /// Set while a finished export is shown instead of a fresh capture.
+  private var exportPath: String?
   private var timer: Timer?
   private var hovered = false
   private var dragging = false
@@ -53,9 +61,10 @@ final class ThumbnailController: NSObject, NSDraggingSource {
   func show(_ finished: CaptureFinished, note: String? = nil) {
     let capture = finished.item
     item = capture
+    exportPath = nil
     // What a drag hands over: the exported file if one was saved, else the
     // capture's media file inside its library bundle (recording.mp4 for a
-    // recording).
+    // recording). An edited recording is decided at drag time.
     filePath = finished.savedPath ?? capture.mediaPath
     let image =
       capture.thumbPath.flatMap { NSImage(contentsOfFile: $0) }
@@ -70,6 +79,26 @@ final class ThumbnailController: NSObject, NSDraggingSource {
     if capture.isVideo, note != nil, !hovered { startTimer(Self.lifetime + 4) }
   }
 
+  /// A finished export job of `capture`: its thumbnail with "Exported ·
+  /// name" (or "Copied"), no action buttons; drag hands over the file, a
+  /// click shows it in Finder.
+  func showExport(_ job: ExportJob, capture: CaptureItem?) {
+    item = capture
+    filePath = nil
+    exportPath = job.path
+    let image = capture?.thumbPath.flatMap { NSImage(contentsOfFile: $0) }
+    let name = job.path.map { ($0 as NSString).lastPathComponent }
+    let copied = job.destination == "clipboard" || job.destination == "both"
+    var parts: [String] = []
+    if job.destination != "clipboard", let name { parts.append("Exported \(name)") }
+    if copied { parts.append("copied") }
+    if parts.isEmpty { parts.append("Exported") }
+    view.showCapture(image: image, caption: parts.joined(separator: "  \u{00B7}  "), video: false, note: nil)
+    present(size: ThumbnailView.fittingSize(for: image))
+  }
+
+  var isShowingExport: Bool { panel.isVisible && exportPath != nil }
+
   /// A failure for a recording that is already shown. False if it is not.
   func addNote(_ text: String, forItem id: String) -> Bool {
     guard panel.isVisible, item?.id == id else { return false }
@@ -82,6 +111,7 @@ final class ThumbnailController: NSObject, NSDraggingSource {
   func showMessage(_ text: String) {
     item = nil
     filePath = nil
+    exportPath = nil
     view.showMessage(text)
     present(size: CGSize(width: 300, height: 64))
   }
@@ -107,6 +137,7 @@ final class ThumbnailController: NSObject, NSDraggingSource {
     view.clear()
     item = nil
     filePath = nil
+    exportPath = nil
   }
 
   private func startTimer(_ seconds: TimeInterval) {
@@ -121,11 +152,13 @@ final class ThumbnailController: NSObject, NSDraggingSource {
   func setHovered(_ inside: Bool) {
     guard panel.isVisible else { return }
     hovered = inside
-    view.setActionsVisible(inside && item != nil)
+    // An export notice has no actions: they would act on the capture.
+    let actions = item != nil && exportPath == nil
+    view.setActionsVisible(inside && actions)
     if inside {
       timer?.invalidate()
       timer = nil
-      if item != nil { keys.activate() }
+      if actions { keys.activate() }
     } else {
       keys.deactivate()
       if !dragging { startTimer(Self.lifetimeAfterHover) }
@@ -146,7 +179,7 @@ final class ThumbnailController: NSObject, NSDraggingSource {
   }
 
   func perform(_ action: Action) {
-    guard let capture = item else { return }
+    guard let capture = item, exportPath == nil else { return }
     Task {
       do {
         switch action {
@@ -176,26 +209,51 @@ final class ThumbnailController: NSObject, NSDraggingSource {
     startTimer(1.5)
   }
 
-  /// A click that was not a drag: open the capture in the editor.
+  /// A click that was not a drag: open the capture in the editor (a still or
+  /// a recording), or show a finished export in Finder.
   func clicked() {
+    if let path = exportPath {
+      if FileManager.default.fileExists(atPath: path) {
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+      }
+      dismiss()
+      return
+    }
     guard let capture = item else {
       dismiss()
       return
     }
     Task {
-      if capture.isVideo {
-        try? await client.send(.libraryOpen, ItemId(id: capture.id))
-      } else {
-        try? await client.send(.uiRequest, UiRequest(action: "editor.open", args: UiArgs(id: capture.id)))
-      }
+      try? await client.send(.uiRequest, UiRequest(action: "editor.open", args: UiArgs(id: capture.id)))
     }
     dismiss()
   }
 
   // MARK: Drag out
 
+  /// The file a drag of `capture` hands over (wave 20261130221546, decision
+  /// 12). An edited video: its latest export if that file exists and is newer
+  /// than the last edit (`edited_unix_ms`, or failing that the mtime of the
+  /// bundle's `project.json`, which every edit rewrites), else the recording. Anything else: `fallback` (the saved
+  /// copy) or the media file.
+  static func dragPath(for capture: CaptureItem, fallback: String?) -> String {
+    guard capture.isVideo, capture.edited == true else { return fallback ?? capture.mediaPath }
+    let source = capture.sourcePath ?? capture.mediaPath
+    guard let exported = capture.exportedPath, FileManager.default.fileExists(atPath: exported) else { return source }
+    func modified(_ path: String) -> Double? {
+      ((try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date)?.timeIntervalSince1970
+    }
+    let exportedAt = capture.exportedUnixMs.map { Double($0) / 1000 } ?? modified(exported) ?? 0
+    let projectEditedAt = capture.bundlePath.flatMap {
+      modified(($0 as NSString).appendingPathComponent("project.json"))
+    }
+    guard let editedAt = capture.editedUnixMs.map({ Double($0) / 1000 }) ?? projectEditedAt else { return exported }
+    return exportedAt >= editedAt ? exported : source
+  }
+
   func beginDrag(with event: NSEvent) {
-    guard let path = filePath, FileManager.default.fileExists(atPath: path) else { return }
+    let chosen = exportPath ?? item.map { Self.dragPath(for: $0, fallback: filePath) } ?? filePath
+    guard let path = chosen, FileManager.default.fileExists(atPath: path) else { return }
     let dragItem = NSDraggingItem(pasteboardWriter: NSURL(fileURLWithPath: path))
     dragItem.setDraggingFrame(view.bounds, contents: view.dragImage())
     dragging = true
