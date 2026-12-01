@@ -111,7 +111,8 @@ impl Document {
     }
 
     /// Check the invariants every command keeps: unique ids below
-    /// `next_id`, valid shapes, a crop inside the image.
+    /// `next_id`, valid shapes, a crop inside the image, and on video
+    /// in before out and keys of known props, finite and sorted by time.
     pub fn check(&self) -> Result<(), String> {
         let mut seen = std::collections::HashSet::new();
         for o in &self.objects {
@@ -127,6 +128,24 @@ impl Document {
             o.shape
                 .validate()
                 .map_err(|e| format!("object {}: {e}", o.id.0))?;
+            if let (Some(i), Some(out)) = (o.in_us, o.out_us)
+                && i >= out
+            {
+                return Err(format!("object {}: in_us is not before out_us", o.id.0));
+            }
+            for (prop, keys) in &o.keys {
+                if !crate::ANIMATED_PROPS.contains(&prop.as_str()) {
+                    return Err(format!("object {}: unknown animated prop {prop:?}", o.id.0));
+                }
+                if keys.iter().any(|k| !k.value.is_finite())
+                    || !keys.windows(2).all(|w| w[0].t_us < w[1].t_us)
+                {
+                    return Err(format!(
+                        "object {}: keys of {prop:?} are not finite and sorted",
+                        o.id.0
+                    ));
+                }
+            }
         }
         if !(self.base.scale.is_finite() && self.base.scale > 0.0) {
             return Err("base scale must be positive".into());
@@ -268,13 +287,7 @@ impl Document {
                 }
                 let id = ObjectId(self.next_id);
                 self.next_id += 1;
-                self.objects.insert(
-                    at,
-                    Object {
-                        id,
-                        shape: shape.clone(),
-                    },
-                );
+                self.objects.insert(at, Object::new(id, shape.clone()));
                 Ok(Some(id))
             }
             Command::Update { id, shape } => {

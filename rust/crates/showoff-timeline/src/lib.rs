@@ -1,0 +1,49 @@
+//! The video document: timeline, annotations, camera (crop and zoom),
+//! cursor settings and markers, with commands, undo and the time maps.
+//!
+//! Pure Rust: no engine, no `unsafe`, no I/O. Spec sections 2.4, 2.5 and
+//! 5.5; the JSON is the contract of wave 20261130221546, and
+//! `docs/notes/20261130221546-3.md` holds samples and the full semantics.
+//!
+//! - [`VideoDocument`]: the document. Build one with
+//!   [`VideoDocument::new_for_recording`], change it only with
+//!   [`VideoCommand`]s through [`VideoDocument::apply`] or a [`History`].
+//! - Times are integer microseconds. Timeline time is the output's;
+//!   annotation timing, every keyframe and markers are the primary
+//!   recording's source time, so no timeline edit moves them.
+//! - Lookups: [`VideoDocument::clip_at`], [`VideoDocument::timeline_to_source`],
+//!   [`VideoDocument::source_to_timeline`], [`VideoDocument::duration_us`],
+//!   [`VideoDocument::visible_annotations`], [`VideoDocument::camera_at`].
+//!
+//! ```
+//! use showoff_timeline::*;
+//! let media = Media::recording("recording.mp4", 10_000_000, 1920, 1080, true, true);
+//! let doc = VideoDocument::new_for_recording(media, RecordingTracks::default(), CursorSettings::default());
+//! let mut h = History::new(doc);
+//! let split: VideoCommand = serde_json::from_str(r#"{"op":"split","at_us":4000000}"#).unwrap();
+//! h.apply(&split).unwrap();
+//! assert_eq!(h.document().tracks[0].clips.len(), 2);
+//! assert_eq!(h.document().duration_us(), 10_000_000);
+//! assert!(h.undo());
+//! assert_eq!(h.document().tracks[0].clips.len(), 1);
+//! ```
+
+mod apply;
+mod command;
+mod document;
+mod history;
+mod model;
+
+pub use apply::{Effects, NoEffects};
+pub use command::{Applied, Edge, KeyList, KeysTarget, TimelineError, VideoCommand};
+pub use document::{DOCUMENT_VERSION, DocKind, DocumentError, VideoDocument};
+pub use history::{DEFAULT_UNDO_LIMIT, History};
+pub use model::{
+    AudioRole, Camera, CameraKey, Clip, ClipId, CursorSettings, MAX_GAIN_DB, MAX_OUTPUT_PX,
+    MAX_SPEED, MIN_CLIP_US, MIN_GAIN_DB, MIN_OUTPUT_PX, MIN_SPEED, Marker, Media, MediaKind,
+    Output, RECORDING_MEDIA_ID, RecordingTracks, Stream, StreamKind, Track, TrackId, TrackKind,
+    ZoomOptions, timeline_len,
+};
+pub use showoff_annot::{
+    self as annot, ANIMATED_PROPS, Ease, Key, ObjectId, Point, Rect, Transform, evaluate,
+};

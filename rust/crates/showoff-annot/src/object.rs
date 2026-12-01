@@ -1,16 +1,17 @@
 //! The annotation objects: one struct per kind, geometry in base-image
 //! pixels, style with defaults.
 //!
-//! On a still every object is static. For video each object will later gain
-//! an in point, an out point and keyframed properties (spec 2.4); they will
-//! arrive as new optional fields on [`Object`], which is why the wire form is
-//! a flat JSON object that readers must tolerate unknown keys in.
+//! On a still every object is static. On video an object also has an in
+//! point, an out point and keyframed props (spec 2.4), optional fields on
+//! [`Object`] that stills ignore.
 
 use serde::{Deserialize, Serialize};
 
 use crate::color::Color;
 use crate::geom::{Point, Rect};
 use crate::measure::{EstimatedText, TextMeasure};
+use crate::timing::{Key, Transform, evaluate};
+use std::collections::BTreeMap;
 
 /// Identifies an object inside one [`Document`](crate::Document). Allocated
 /// by the document, never reused within it.
@@ -450,15 +451,73 @@ pub enum Shape {
     Pixelate(Pixelate),
 }
 
-/// An object in a document: an id and a shape. JSON:
-/// `{"id": 3, "kind": "arrow", "from": {...}, ...}`.
+/// An object in a document: an id, a shape and, on video, its timing.
+/// JSON: `{"id": 3, "kind": "arrow", "from": {...}, ...}`, plus
+/// `"in_us"`, `"out_us"` and `"keys"` on video when set.
+///
+/// Stills ignore the timing fields; they are left out of the JSON when
+/// absent or empty, so a still's document reads and writes as before.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Object {
     /// Unique within the document.
     pub id: ObjectId,
+    /// Video: first source microsecond the object shows, or `None` for the
+    /// start of the recording.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_us: Option<i64>,
+    /// Video: source microsecond the object stops showing (exclusive), or
+    /// `None` for the end of the recording.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub out_us: Option<i64>,
+    /// Video: keyframes per animated prop (see
+    /// [`ANIMATED_PROPS`](crate::ANIMATED_PROPS)), each list sorted by time.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub keys: BTreeMap<String, Vec<Key>>,
     /// Kind, geometry and style.
     #[serde(flatten)]
     pub shape: Shape,
+}
+
+impl Object {
+    /// An object with no timing (always visible, static).
+    pub fn new(id: ObjectId, shape: Shape) -> Self {
+        Self {
+            id,
+            in_us: None,
+            out_us: None,
+            keys: BTreeMap::new(),
+            shape,
+        }
+    }
+
+    /// Whether the object shows at this source time: `in_us <= t < out_us`,
+    /// an absent bound being open.
+    pub fn visible_at(&self, source_us: i64) -> bool {
+        self.in_us.is_none_or(|i| source_us >= i) && self.out_us.is_none_or(|o| source_us < o)
+    }
+
+    /// The object's animated state at this source time. Props without keys
+    /// keep their rest value.
+    pub fn transform_at(&self, source_us: i64) -> Transform {
+        let get = |name: &str, rest: f64| {
+            self.keys
+                .get(name)
+                .and_then(|k| evaluate(k, source_us))
+                .unwrap_or(rest)
+        };
+        Transform {
+            dx: get("x", 0.0),
+            dy: get("y", 0.0),
+            scale: get("scale", 1.0),
+            rotation: get("rotation", 0.0),
+            opacity: get("opacity", 1.0).clamp(0.0, 1.0),
+        }
+    }
+
+    /// Whether the object has any timing (in, out or keys).
+    pub fn is_timed(&self) -> bool {
+        self.in_us.is_some() || self.out_us.is_some() || !self.keys.is_empty()
+    }
 }
 
 /// Width of one character of the bundled UI font, as a fraction of the font

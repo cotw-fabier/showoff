@@ -20,8 +20,9 @@
 //! Documents and commands serialise with serde to plain snake_case JSON,
 //! tagged on `kind`; colours are `"#rrggbbaa"` strings, rectangles are
 //! `{"x","y","w","h"}`, object ids are integers. Style fields may be left
-//! out on input and take their defaults; unknown keys are ignored, which is
-//! how video fields (in and out points, keyframes) will be added.
+//! out on input and take their defaults; unknown keys are ignored. Video
+//! timing (`in_us`, `out_us`, `keys` on an object, see [`Ease`], [`Key`],
+//! [`Transform`]) is left out of the JSON when unset, and stills ignore it.
 //!
 //! ```
 //! use showoff_annot::{Command, Document, History};
@@ -44,6 +45,7 @@ pub mod lower;
 mod measure;
 mod object;
 pub mod outline;
+mod timing;
 
 pub use color::Color;
 pub use command::{Command, CommandError};
@@ -58,3 +60,4 @@ pub use object::{
     TEXT_ASCENT, TEXT_AVG_ADVANCE, TEXT_CAP_HEIGHT, TEXT_LINE_HEIGHT, TEXT_PLATE_PADDING, Text,
     estimate_text_size,
 };
+pub use timing::{ANIMATED_PROPS, Ease, Key, Transform, evaluate, locate, normalize_keys};

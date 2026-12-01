@@ -1,0 +1,98 @@
+{
+  "version": 1,
+  "kind": "video",
+  "primary": "recording",
+  "media": [
+    {
+      "id": "recording",
+      "path": "recording.mp4",
+      "kind": "video",
+      "duration_us": 12500000,
+      "width_px": 3440,
+      "height_px": 1440,
+      "streams": [
+        {"index": 0, "kind": "video"},
+        {"index": 1, "kind": "audio", "role": "system", "channels": 2},
+        {"index": 2, "kind": "audio", "role": "mic", "channels": 1}
+      ]
+    }
+  ],
+  "tracks": [
+    {
+      "id": 1, "kind": "video", "muted": false, "gain_db": 0.0,
+      "clips": [
+        {"id": 4, "media": "recording", "start_us": 0, "source_in_us": 0, "source_out_us": 5000000, "speed": 1.0, "gain_db": 0.0, "link": 4},
+        {"id": 7, "media": "recording", "start_us": 5000000, "source_in_us": 6000000, "source_out_us": 12500000, "speed": 2.0, "gain_db": 0.0, "link": 7}
+      ]
+    },
+    {
+      "id": 2, "kind": "audio", "role": "system", "muted": false, "gain_db": 0.0,
+      "clips": [
+        {"id": 5, "media": "recording", "stream": 1, "start_us": 0, "source_in_us": 0, "source_out_us": 5000000, "speed": 1.0, "gain_db": 0.0, "link": 4},
+        {"id": 8, "media": "recording", "stream": 1, "start_us": 5000000, "source_in_us": 6000000, "source_out_us": 12500000, "speed": 2.0, "gain_db": 0.0, "link": 7}
+      ]
+    },
+    {
+      "id": 3, "kind": "audio", "role": "mic", "muted": false, "gain_db": -3.0,
+      "clips": [
+        {"id": 6, "media": "recording", "stream": 2, "start_us": 0, "source_in_us": 0, "source_out_us": 5000000, "speed": 1.0, "gain_db": 0.0, "link": 4},
+        {"id": 9, "media": "recording", "stream": 2, "start_us": 5000000, "source_in_us": 6000000, "source_out_us": 12500000, "speed": 2.0, "gain_db": 0.0, "link": 7}
+      ]
+    }
+  ],
+  "annotations": {
+    "version": 1,
+    "base": {"width_px": 3440, "height_px": 1440, "scale": 2.0},
+    "crop": null,
+    "objects": [
+      {
+        "id": 10, "kind": "arrow",
+        "from": {"x": 400.0, "y": 300.0}, "to": {"x": 900.0, "y": 620.0},
+        "stroke": {"color": "#ff3b30ff", "width": 6.0}, "head": "triangle", "opacity": 1.0,
+        "in_us": 1000000, "out_us": 4000000,
+        "keys": {
+          "opacity": [
+            {"t_us": 1000000, "value": 0.0, "ease": "ease_out"},
+            {"t_us": 1300000, "value": 1.0, "ease": "hold"},
+            {"t_us": 3700000, "value": 1.0, "ease": "ease_in"},
+            {"t_us": 4000000, "value": 0.0, "ease": "linear"}
+          ]
+        }
+      },
+      {
+        "id": 11, "kind": "text",
+        "origin": {"x": 1200.0, "y": 200.0}, "text": "Click Save",
+        "font_size": 48.0, "color": "#ffffffff", "background": "#000000b3", "opacity": 1.0,
+        "in_us": 7000000,
+        "keys": {
+          "x": [
+            {"t_us": 7000000, "value": 0.0, "ease": "ease_in_out"},
+            {"t_us": 8000000, "value": 300.0, "ease": "ease_in_out"}
+          ],
+          "scale": [
+            {"t_us": 7000000, "value": 0.8, "ease": "ease_out"},
+            {"t_us": 7250000, "value": 1.0, "ease": "ease_in_out"}
+          ]
+        }
+      }
+    ],
+    "next_id": 12
+  },
+  "camera": {
+    "base": {"x": 0.0, "y": 0.0, "w": 3440.0, "h": 1440.0},
+    "keys": [
+      {"t_us": 2000000, "rect": {"x": 0.0, "y": 0.0, "w": 3440.0, "h": 1440.0}, "ease": "ease_in_out", "auto": true},
+      {"t_us": 2600000, "rect": {"x": 300.0, "y": 150.0, "w": 1720.0, "h": 720.0}, "ease": "hold", "auto": true},
+      {"t_us": 4000000, "rect": {"x": 300.0, "y": 150.0, "w": 1720.0, "h": 720.0}, "ease": "ease_in_out", "auto": true},
+      {"t_us": 4600000, "rect": {"x": 0.0, "y": 0.0, "w": 3440.0, "h": 1440.0}, "ease": "ease_in_out", "auto": true},
+      {"t_us": 9000000, "rect": {"x": 1000.0, "y": 400.0, "w": 2408.0, "h": 1008.0}, "ease": "ease_in_out", "auto": false}
+    ]
+  },
+  "output": {"width_px": 3440, "height_px": 1440},
+  "cursor": {"show": true, "size": 1.5, "smoothing": 0.5, "hide_idle_ms": 2000, "click_rings": true, "click_sound": false, "keystrokes": false},
+  "markers": [
+    {"t_us": 3200000},
+    {"t_us": 9500000, "label": "Saved"}
+  ],
+  "next_id": 12
+}
