@@ -1,0 +1,822 @@
+//! A video document and its fx layers as a [`Scene`].
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+
+use showoff_annot::lower::{Drawing, Hole, Layer, Plate, TextLayer, TextPlacement};
+use showoff_annot::{Color, Key, ObjectId, Point, Rect};
+use showoff_timeline::{Ease, StreamKind, TrackKind, VideoDocument};
+
+use super::fx::FxLayers;
+use super::scene::{
+    AudioTrack, EKey, Look, MediaClip, Motion, ParamKeys, ParamSet, Scene, Unit, Val, hash_bytes,
+    sample_keys,
+};
+use super::time::Segment;
+use crate::project::{spotlight_grey, whole_pixels};
+
+/// What the engine reported about a media file on import.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Facts {
+    /// Picture size, pixels.
+    pub size: Option<(u32, u32)>,
+    /// Frame rate as a fraction.
+    pub fps: Option<(i64, i64)>,
+}
+
+/// How long a click ring grows and fades, microseconds.
+const RING_US: i64 = 450_000;
+/// Click ring lanes (rings closer together than [`RING_US`] use the next).
+const RING_LANES: usize = 3;
+/// Diameter of the click ring picture, pixels (drawn at 100 % when fully
+/// grown; it starts at [`RING_START_SCALE`]).
+const RING_PX: u32 = 72;
+const RING_START_SCALE: f64 = 30.0;
+/// Largest sequence side; a camera range larger than this is drawn smaller.
+const MAX_FRAME_SIDE: f64 = 8192.0;
+
+/// The scene of `doc`, with media paths resolved against `bundle`.
+///
+/// `facts` holds what the engine knows of each media id (size, rate); the
+/// document's own sizes are used when the engine has none.
+pub(crate) fn scene_for(
+    doc: &VideoDocument,
+    bundle: &Path,
+    fx: &FxLayers,
+    facts: &dyn Fn(&str) -> Option<Facts>,
+) -> Scene {
+    let primary = doc.primary.clone();
+    let primary_facts = facts(&primary);
+    let media_size = |id: &str| -> (u32, u32) {
+        facts(id)
+            .and_then(|f| f.size)
+            .or_else(|| {
+                doc.media(id)
+                    .and_then(|m| Some((m.width_px?, m.height_px?)))
+            })
+            .unwrap_or((1920, 1080))
+    };
+    let source = media_size(&primary);
+    let fps = primary_facts.and_then(|f| f.fps).unwrap_or((60, 1));
+
+    // The frame covers every view the camera takes, at source pixel scale,
+    // with the output's aspect.
+    let aspect = doc.output.aspect().max(1e-3);
+    let mut range = doc.camera.base;
+    for k in &doc.camera.keys {
+        range = range.union(k.rect);
+    }
+    if range.is_empty() {
+        range = Rect::new(0.0, 0.0, f64::from(source.0), f64::from(source.1));
+    }
+    let mut fw = range.w.max(range.h * aspect);
+    let mut fh = fw / aspect;
+    let fit = (MAX_FRAME_SIDE / fw).min(MAX_FRAME_SIDE / fh).min(1.0);
+    fw *= fit;
+    fh *= fit;
+    let frame = (even(fw), even(fh));
+    // At fit < 1 the content would have to be scaled too; frames that
+    // large are not made by the recorder, so the range is centred unscaled
+    // and the camera crops it.
+    let offset = (
+        (f64::from(frame.0) - range.w) / 2.0 - range.x,
+        (f64::from(frame.1) - range.h) / 2.0 - range.y,
+    );
+    let place = |p: Point| Point::new(p.x + offset.0, p.y + offset.1);
+
+    let media = doc
+        .media
+        .iter()
+        .map(|m| {
+            let p = Path::new(&m.path);
+            let path = if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                bundle.join(p)
+            };
+            (m.id.clone(), path)
+        })
+        .collect();
+
+    // Media tracks.
+    let audio_index = |media: &str, stream: Option<u32>| -> Option<usize> {
+        let m = doc.media(media)?;
+        let s = stream?;
+        Some(
+            m.streams
+                .iter()
+                .filter(|x| x.kind == StreamKind::Audio && x.index < s)
+                .count(),
+        )
+    };
+    let clip_of = |c: &showoff_timeline::Clip, audio: bool| {
+        let size = media_size(&c.media);
+        MediaClip {
+            media: c.media.clone(),
+            audio_stream: if audio {
+                audio_index(&c.media, c.stream)
+            } else {
+                None
+            },
+            start_us: c.start_us,
+            len_us: c.len_us(),
+            source_in_us: c.source_in_us,
+            speed: c.speed,
+            gain_db: f64::from(c.gain_db),
+            centre: (
+                offset.0 + f64::from(size.0) / 2.0,
+                offset.1 + f64::from(size.1) / 2.0,
+            ),
+        }
+    };
+    let video: Vec<Vec<MediaClip>> = doc
+        .tracks
+        .iter()
+        .rev()
+        .filter(|t| t.kind == TrackKind::Video)
+        .map(|t| t.clips.iter().map(|c| clip_of(c, false)).collect())
+        .collect();
+    let audio: Vec<AudioTrack> = doc
+        .tracks
+        .iter()
+        .filter(|t| t.kind == TrackKind::Audio)
+        .map(|t| AudioTrack {
+            muted: t.muted,
+            gain_db: f64::from(t.gain_db),
+            clips: t.clips.iter().map(|c| clip_of(c, true)).collect(),
+        })
+        .collect();
+
+    // Runs of the primary recording (topmost track wins an overlap).
+    let mut segments: Vec<Segment> = Vec::new();
+    for t in doc.tracks.iter().filter(|t| t.kind == TrackKind::Video) {
+        for c in t.clips.iter().filter(|c| c.media == primary) {
+            let s = Segment {
+                start_us: c.start_us,
+                len_us: c.len_us(),
+                source_in_us: c.source_in_us,
+                speed: c.speed,
+            };
+            let overlaps = segments
+                .iter()
+                .any(|o| s.start_us < o.start_us + o.len_us && o.start_us < s.start_us + s.len_us);
+            if !overlaps && s.len_us > 0 {
+                segments.push(s);
+            }
+        }
+    }
+    segments.sort_by_key(|s| s.start_us);
+
+    let picture = vec![
+        ParamSet {
+            effect: "motion",
+            param: "position",
+            value: Val::V(
+                offset.0 + f64::from(source.0) / 2.0,
+                offset.1 + f64::from(source.1) / 2.0,
+            ),
+        },
+        ParamSet {
+            effect: "motion",
+            param: "scale",
+            value: Val::F(100.0),
+        },
+    ];
+
+    let mut under: Vec<Vec<Unit>> = Vec::new();
+    if let Some(cursor) = &fx.cursor {
+        under.extend(cursor_units(cursor, offset).into_iter().map(|u| vec![u]));
+    }
+    under.extend(ring_lanes(&fx.clicks, offset));
+
+    // Annotations: blur and pixelate, then spotlights, then drawings (the
+    // still editor's order), each object with its own span.
+    let annots = &doc.annotations;
+    let scene = showoff_annot::lower_with(annots, &crate::text::EngineText);
+    let objects: BTreeMap<ObjectId, &showoff_annot::Object> =
+        annots.objects.iter().map(|o| (o.id, o)).collect();
+    let span_of = |id: ObjectId| {
+        objects
+            .get(&id)
+            .map_or((None, None), |o| (o.in_us, o.out_us))
+    };
+    for r in &scene.regions {
+        let Some(rect) = whole_pixels(r.rect) else {
+            continue;
+        };
+        let look = match r.effect {
+            showoff_annot::lower::RegionEffect::Blur { radius, feather } => Look::Blur {
+                media: primary.clone(),
+                rect,
+                radius,
+                feather,
+                size: source,
+            },
+            showoff_annot::lower::RegionEffect::Pixelate { cell_size } => Look::Pixelate {
+                media: primary.clone(),
+                cell: cell_size,
+                rect,
+                size: source,
+            },
+        };
+        under.push(vec![Unit {
+            look,
+            span: span_of(r.object),
+            statics: picture.clone(),
+            keys: Vec::new(),
+        }]);
+    }
+    if let Some(s) = &scene.spotlight {
+        let grey = spotlight_grey(s.dim);
+        if grey < 255 {
+            let mut ids: Vec<ObjectId> = s.holes.iter().map(|h| h.object).collect();
+            ids.dedup();
+            for id in ids {
+                let holes: Vec<Hole> = s
+                    .holes
+                    .iter()
+                    .filter(|h| h.object == id)
+                    .map(|h| Hole {
+                        rect: h.rect.translate(offset.0, offset.1),
+                        ..h.clone()
+                    })
+                    .collect();
+                under.push(vec![Unit {
+                    look: Look::Dim { grey },
+                    span: span_of(id),
+                    statics: Vec::new(),
+                    keys: Vec::new(),
+                }]);
+                under.push(vec![Unit {
+                    look: Look::Holes { grey, holes },
+                    span: span_of(id),
+                    statics: Vec::new(),
+                    keys: Vec::new(),
+                }]);
+            }
+        }
+    }
+    let pivots: BTreeMap<ObjectId, Point> = crate::measured_bounds(annots)
+        .into_iter()
+        .map(|(id, r)| (id, r.center()))
+        .collect();
+    for d in &scene.drawings {
+        let object = objects.get(&d.object);
+        let mut unit = Unit {
+            look: Look::Drawing(Drawing {
+                layers: d.layers.iter().map(|l| translate(l, offset)).collect(),
+                ..d.clone()
+            }),
+            span: span_of(d.object),
+            statics: Vec::new(),
+            keys: Vec::new(),
+        };
+        if let Some(o) = object
+            && !o.keys.is_empty()
+        {
+            let pivot = place(pivots.get(&d.object).copied().unwrap_or_default());
+            animate(&mut unit, &o.keys, pivot, d.opacity);
+        }
+        under.push(vec![unit]);
+    }
+
+    // The camera: a Transform that brings the view to the whole frame.
+    let full = Rect::new(0.0, 0.0, f64::from(frame.0), f64::from(frame.1));
+    let base_view = doc.camera.base.translate(offset.0, offset.1);
+    let camera = if doc.camera.keys.is_empty() && near(base_view, full) {
+        None
+    } else {
+        Some(camera_keys(doc, frame, offset))
+    };
+
+    let over = keystroke_lanes(&fx.keystrokes, frame);
+
+    Scene {
+        frame,
+        fps,
+        offset,
+        media,
+        video,
+        audio,
+        segments,
+        under,
+        camera,
+        over,
+    }
+}
+
+fn even(v: f64) -> u32 {
+    let v = v.round().max(2.0) as u32;
+    v + (v & 1)
+}
+
+fn near(a: Rect, b: Rect) -> bool {
+    (a.x - b.x).abs() < 0.5
+        && (a.y - b.y).abs() < 0.5
+        && (a.w - b.w).abs() < 0.5
+        && (a.h - b.h).abs() < 0.5
+}
+
+/// A layer moved by `offset`.
+fn translate(layer: &Layer, offset: (f64, f64)) -> Layer {
+    let p = |q: Point| Point::new(q.x + offset.0, q.y + offset.1);
+    let r = |q: Rect| q.translate(offset.0, offset.1);
+    match layer {
+        Layer::Polygon {
+            points,
+            fill,
+            stroke,
+        } => Layer::Polygon {
+            points: points.iter().map(|q| p(*q)).collect(),
+            fill: *fill,
+            stroke: *stroke,
+        },
+        Layer::Rect {
+            rect,
+            corner_radius,
+            fill,
+            stroke,
+        } => Layer::Rect {
+            rect: r(*rect),
+            corner_radius: *corner_radius,
+            fill: *fill,
+            stroke: *stroke,
+        },
+        Layer::Ellipse { rect, fill, stroke } => Layer::Ellipse {
+            rect: r(*rect),
+            fill: *fill,
+            stroke: *stroke,
+        },
+        Layer::Text(t) => Layer::Text(TextLayer {
+            placement: match t.placement {
+                TextPlacement::Left(q) => TextPlacement::Left(p(q)),
+                TextPlacement::Centered(q) => TextPlacement::Centered(p(q)),
+                TextPlacement::Boxed(q) => TextPlacement::Boxed(r(q)),
+            },
+            ..t.clone()
+        }),
+    }
+}
+
+/// How a prop moves after each of its keys.
+fn motion_of(ease: Ease) -> Motion {
+    match ease {
+        Ease::Hold => Motion::Hold,
+        Ease::Linear => Motion::Linear,
+        _ => Motion::Curve,
+    }
+}
+
+/// Break points of several props together: every key time of any of them,
+/// with the most demanding motion of the props over the stretch after it.
+fn merged_breaks(props: &[&[Key]]) -> Vec<(i64, Motion)> {
+    let mut times: Vec<i64> = props
+        .iter()
+        .flat_map(|k| k.iter().map(|k| k.t_us))
+        .collect();
+    times.sort_unstable();
+    times.dedup();
+    times
+        .iter()
+        .map(|&t| {
+            let m = props
+                .iter()
+                .map(|keys| {
+                    // The prop's key at or before t, if t is inside its range.
+                    let before = keys.iter().rposition(|k| k.t_us <= t);
+                    match before {
+                        Some(i) if i + 1 < keys.len() => motion_of(keys[i].ease),
+                        _ => Motion::Hold,
+                    }
+                })
+                .fold(Motion::Hold, |a, b| match (a, b) {
+                    (Motion::Curve, _) | (_, Motion::Curve) => Motion::Curve,
+                    (Motion::Linear, _) | (_, Motion::Linear) => Motion::Linear,
+                    _ => Motion::Hold,
+                });
+            (t, m)
+        })
+        .collect()
+}
+
+/// Keyframes on a drawing's Motion and Opacity for its animated props.
+/// Scale and rotation pivot on `pivot` (frame pixels).
+fn animate(unit: &mut Unit, keys: &BTreeMap<String, Vec<Key>>, pivot: Point, own_opacity: f64) {
+    let get = |name: &str| keys.get(name).map(Vec::as_slice).filter(|k| !k.is_empty());
+    let eval = |k: Option<&[Key]>, t: i64, rest: f64| {
+        k.and_then(|k| showoff_annot::evaluate(k, t))
+            .unwrap_or(rest)
+    };
+    unit.statics.push(ParamSet {
+        effect: "motion",
+        param: "anchor",
+        value: Val::V(pivot.x, pivot.y),
+    });
+    unit.statics.push(ParamSet {
+        effect: "motion",
+        param: "position",
+        value: Val::V(pivot.x, pivot.y),
+    });
+    let (x, y) = (get("x"), get("y"));
+    if x.is_some() || y.is_some() {
+        let parts: Vec<&[Key]> = [x, y].into_iter().flatten().collect();
+        unit.keys.push(ParamKeys {
+            effect: "motion",
+            param: "position",
+            keys: sample_keys(&merged_breaks(&parts), |t| {
+                Val::V(pivot.x + eval(x, t, 0.0), pivot.y + eval(y, t, 0.0))
+            }),
+        });
+    }
+    if let Some(s) = get("scale") {
+        unit.keys.push(ParamKeys {
+            effect: "motion",
+            param: "scale",
+            keys: sample_keys(&merged_breaks(&[s]), |t| {
+                Val::F(eval(Some(s), t, 1.0) * 100.0)
+            }),
+        });
+    }
+    if let Some(r) = get("rotation") {
+        unit.keys.push(ParamKeys {
+            effect: "motion",
+            param: "rotation",
+            keys: sample_keys(&merged_breaks(&[r]), |t| Val::F(eval(Some(r), t, 0.0))),
+        });
+    }
+    if let Some(o) = get("opacity") {
+        unit.keys.push(ParamKeys {
+            effect: "opacity",
+            param: "opacity",
+            keys: sample_keys(&merged_breaks(&[o]), |t| {
+                Val::F((eval(Some(o), t, 1.0) * own_opacity).clamp(0.0, 1.0) * 100.0)
+            }),
+        });
+    }
+}
+
+/// The camera as Transform keys: at every source time the view (frame
+/// pixels) is scaled to the frame and centred.
+fn camera_keys(doc: &VideoDocument, frame: (u32, u32), offset: (f64, f64)) -> Vec<ParamKeys> {
+    let (fw, fh) = (f64::from(frame.0), f64::from(frame.1));
+    let view = |t: i64| doc.camera_at(t).translate(offset.0, offset.1);
+    let keys = &doc.camera.keys;
+    let breaks: Vec<(i64, Motion)> = if keys.is_empty() {
+        vec![(0, Motion::Hold)]
+    } else {
+        keys.iter()
+            .enumerate()
+            .map(|(i, k)| {
+                let m = match (k.ease, keys.get(i + 1)) {
+                    (Ease::Hold, _) | (_, None) => Motion::Hold,
+                    // A pan at one size is a straight move; anything
+                    // that changes size is not (the scale is 1 / width).
+                    (Ease::Linear, Some(n)) if (n.rect.w - k.rect.w).abs() < 1e-9 => Motion::Linear,
+                    _ => Motion::Curve,
+                };
+                (k.t_us, m)
+            })
+            .collect()
+    };
+    let anchor = sample_keys(&breaks, |t| {
+        let v = view(t);
+        let c = v.center();
+        Val::V(c.x, c.y)
+    });
+    let scale = sample_keys(&breaks, |t| Val::F(fw / view(t).w.max(1.0) * 100.0));
+    vec![
+        ParamKeys {
+            effect: "transform",
+            param: "anchor",
+            keys: anchor,
+        },
+        ParamKeys {
+            effect: "transform",
+            param: "position",
+            keys: vec![EKey {
+                t_us: 0,
+                value: Val::V(fw / 2.0, fh / 2.0),
+                hold: false,
+            }],
+        },
+        ParamKeys {
+            effect: "transform",
+            param: "scale_height",
+            keys: scale.clone(),
+        },
+        ParamKeys {
+            effect: "transform",
+            param: "scale_width",
+            keys: scale,
+        },
+    ]
+}
+
+/// Width and height of a PNG from its header.
+fn png_size(png: &[u8]) -> Option<(u32, u32)> {
+    let w = png.get(16..20)?;
+    let h = png.get(20..24)?;
+    Some((
+        u32::from_be_bytes([w[0], w[1], w[2], w[3]]),
+        u32::from_be_bytes([h[0], h[1], h[2], h[3]]),
+    ))
+}
+
+/// One unit per cursor image: all share the path, opacity holds switch
+/// which one shows.
+fn cursor_units(cursor: &super::fx::CursorTrack, offset: (f64, f64)) -> Vec<Unit> {
+    let position: Vec<EKey> = cursor
+        .position
+        .iter()
+        .map(|&(t, x, y)| EKey {
+            t_us: t,
+            value: Val::V(x + offset.0, y + offset.1),
+            hold: false,
+        })
+        .collect();
+    let first = cursor.image.first().map_or(0, |i| i.0);
+    cursor
+        .images
+        .iter()
+        .filter_map(|img| {
+            let (pw, _) = png_size(&img.png)?;
+            let scale = img.size_px.0 / f64::from(pw.max(1)) * f64::from(cursor.scale) * 100.0;
+            let mut opacity = vec![EKey {
+                t_us: first.min(0) - 1,
+                value: Val::F(0.0),
+                hold: true,
+            }];
+            opacity.extend(cursor.image.iter().map(|&(t, id)| EKey {
+                t_us: t,
+                value: Val::F(if id == Some(img.id) { 100.0 } else { 0.0 }),
+                hold: true,
+            }));
+            opacity.dedup_by(|b, a| a.t_us == b.t_us);
+            let mut keys = vec![ParamKeys {
+                effect: "opacity",
+                param: "opacity",
+                keys: opacity,
+            }];
+            if !position.is_empty() {
+                keys.push(ParamKeys {
+                    effect: "motion",
+                    param: "position",
+                    keys: position.clone(),
+                });
+            }
+            Some(Unit {
+                look: Look::Image {
+                    hash: hash_bytes(&img.png),
+                    png: Arc::clone(&img.png),
+                },
+                span: (None, None),
+                statics: vec![
+                    ParamSet {
+                        effect: "motion",
+                        param: "anchor",
+                        value: Val::V(img.hotspot_px.0, img.hotspot_px.1),
+                    },
+                    ParamSet {
+                        effect: "motion",
+                        param: "scale",
+                        value: Val::F(scale),
+                    },
+                ],
+                keys,
+            })
+        })
+        .collect()
+}
+
+/// The click ring picture: a white ring with a dark edge, premultiplied
+/// nowhere (straight alpha PNG).
+pub(crate) fn ring_png() -> Arc<Vec<u8>> {
+    static RING: std::sync::OnceLock<Arc<Vec<u8>>> = std::sync::OnceLock::new();
+    Arc::clone(RING.get_or_init(|| {
+        let n = RING_PX as usize;
+        let c = (n as f64 - 1.0) / 2.0;
+        let outer = c - 1.0;
+        let width = 5.0;
+        let mut px = vec![0u8; n * n * 4];
+        for y in 0..n {
+            for x in 0..n {
+                let d = ((x as f64 - c).powi(2) + (y as f64 - c).powi(2)).sqrt();
+                // Coverage of the ring band, anti-aliased over one pixel.
+                let a = ((outer - d + 0.5).clamp(0.0, 1.0))
+                    * ((d - (outer - width) + 0.5).clamp(0.0, 1.0));
+                let edge = ((d - (outer - 1.5)).clamp(0.0, 1.0))
+                    .max(((outer - width + 1.5) - d).clamp(0.0, 1.0));
+                let v = (255.0 * (1.0 - 0.75 * edge)) as u8;
+                let i = (y * n + x) * 4;
+                px[i] = v;
+                px[i + 1] = v;
+                px[i + 2] = v;
+                px[i + 3] = (a * 235.0) as u8;
+            }
+        }
+        let mut out = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut out, RING_PX, RING_PX);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            if let Ok(mut w) = enc.write_header() {
+                let _ = w.write_image_data(&px);
+            }
+        }
+        Arc::new(out)
+    }))
+}
+
+/// Click rings in a few lanes: each lane is one picture moved to each of
+/// its clicks, growing and fading.
+fn ring_lanes(clicks: &[super::fx::ClickMark], offset: (f64, f64)) -> Vec<Vec<Unit>> {
+    if clicks.is_empty() {
+        return Vec::new();
+    }
+    let mut sorted: Vec<super::fx::ClickMark> = clicks.to_vec();
+    sorted.sort_by_key(|c| c.t_us);
+    let mut lanes: Vec<Vec<super::fx::ClickMark>> = vec![Vec::new(); RING_LANES];
+    for c in sorted {
+        // The first lane whose last ring has finished, else the one that
+        // finished first (that ring is cut short).
+        let free = lanes
+            .iter()
+            .position(|l| l.last().is_none_or(|p| p.t_us + RING_US <= c.t_us));
+        let lane = free.unwrap_or_else(|| {
+            (0..RING_LANES)
+                .min_by_key(|&i| lanes[i].last().map_or(i64::MIN, |p| p.t_us))
+                .unwrap_or(0)
+        });
+        lanes[lane].push(c);
+    }
+    let png = ring_png();
+    let hash = hash_bytes(&png);
+    let half = f64::from(RING_PX) / 2.0;
+    lanes
+        .into_iter()
+        .filter(|l| !l.is_empty())
+        .map(|lane| {
+            let mut position = Vec::new();
+            let mut scale = Vec::new();
+            let mut opacity = vec![EKey {
+                t_us: lane[0].t_us - 1,
+                value: Val::F(0.0),
+                hold: true,
+            }];
+            for (i, c) in lane.iter().enumerate() {
+                let end = lane
+                    .get(i + 1)
+                    .map_or(c.t_us + RING_US, |n| (c.t_us + RING_US).min(n.t_us - 1));
+                position.push(EKey {
+                    t_us: c.t_us,
+                    value: Val::V(c.x + offset.0, c.y + offset.1),
+                    hold: true,
+                });
+                let grow = sample_keys(&[(c.t_us, Motion::Curve), (end, Motion::Hold)], |t| {
+                    let u = ((t - c.t_us) as f64 / RING_US as f64).clamp(0.0, 1.0);
+                    let e = 1.0 - (1.0 - u).powi(3);
+                    Val::F(RING_START_SCALE + (100.0 - RING_START_SCALE) * e)
+                });
+                scale.extend(grow);
+                opacity.push(EKey {
+                    t_us: c.t_us,
+                    value: Val::F(90.0),
+                    hold: false,
+                });
+                opacity.push(EKey {
+                    t_us: end,
+                    value: Val::F(0.0),
+                    hold: true,
+                });
+            }
+            scale.dedup_by(|b, a| a.t_us == b.t_us);
+            opacity.dedup_by(|b, a| a.t_us == b.t_us);
+            vec![Unit {
+                look: Look::Image {
+                    png: Arc::clone(&png),
+                    hash,
+                },
+                span: (None, None),
+                statics: vec![ParamSet {
+                    effect: "motion",
+                    param: "anchor",
+                    value: Val::V(half, half),
+                }],
+                keys: vec![
+                    ParamKeys {
+                        effect: "motion",
+                        param: "position",
+                        keys: position,
+                    },
+                    ParamKeys {
+                        effect: "motion",
+                        param: "scale",
+                        keys: scale,
+                    },
+                    ParamKeys {
+                        effect: "opacity",
+                        param: "opacity",
+                        keys: opacity,
+                    },
+                ],
+            }]
+        })
+        .collect()
+}
+
+/// Keystroke captions, bottom centre of the frame, packed into lanes so
+/// captions that overlap in time sit on different tracks.
+fn keystroke_lanes(keys: &[super::fx::KeyCaption], frame: (u32, u32)) -> Vec<Vec<Unit>> {
+    let (fw, fh) = (f64::from(frame.0), f64::from(frame.1));
+    let size = (fh * 0.045).clamp(14.0, 96.0);
+    let mut lanes: Vec<Vec<Unit>> = Vec::new();
+    let mut ends: Vec<i64> = Vec::new();
+    let mut sorted: Vec<&super::fx::KeyCaption> =
+        keys.iter().filter(|k| k.end_us > k.t_us).collect();
+    sorted.sort_by_key(|k| k.t_us);
+    for k in sorted {
+        let unit = Unit {
+            look: Look::Drawing(Drawing {
+                object: ObjectId(0),
+                opacity: 1.0,
+                blend: showoff_annot::lower::BlendMode::Normal,
+                layers: vec![Layer::Text(TextLayer {
+                    text: k.text.clone(),
+                    font_size: size,
+                    color: Color::rgb(255, 255, 255),
+                    bold: true,
+                    placement: TextPlacement::Centered(Point::new(fw / 2.0, fh - size * 1.6)),
+                    plate: Some(Plate {
+                        color: Color::rgba(0, 0, 0, 190),
+                        padding: size * 0.35,
+                        radius: size * 0.3,
+                    }),
+                })],
+            }),
+            span: (Some(k.t_us), Some(k.end_us)),
+            statics: Vec::new(),
+            keys: Vec::new(),
+        };
+        match ends.iter().position(|&e| e <= k.t_us) {
+            Some(i) => {
+                ends[i] = k.end_us;
+                lanes[i].push(unit);
+            }
+            None => {
+                ends.push(k.end_us);
+                lanes.push(vec![unit]);
+            }
+        }
+    }
+    lanes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ring_picture_is_a_png() {
+        let png = ring_png();
+        assert_eq!(png_size(&png), Some((RING_PX, RING_PX)));
+    }
+
+    #[test]
+    fn breaks_take_the_most_demanding_motion() {
+        let x = [
+            Key {
+                t_us: 0,
+                value: 0.0,
+                ease: Ease::Linear,
+            },
+            Key {
+                t_us: 10,
+                value: 1.0,
+                ease: Ease::Linear,
+            },
+        ];
+        let y = [
+            Key {
+                t_us: 5,
+                value: 0.0,
+                ease: Ease::EaseIn,
+            },
+            Key {
+                t_us: 20,
+                value: 1.0,
+                ease: Ease::Linear,
+            },
+        ];
+        let b = merged_breaks(&[&x, &y]);
+        assert_eq!(
+            b,
+            vec![
+                (0, Motion::Linear),
+                (5, Motion::Curve),
+                (10, Motion::Curve),
+                (20, Motion::Hold)
+            ]
+        );
+    }
+}

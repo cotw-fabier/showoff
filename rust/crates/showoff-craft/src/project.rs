@@ -37,7 +37,7 @@ use crate::error::CraftError;
 const FPS: f64 = 60.0;
 const FRAME_SECONDS: f64 = 1.0 / FPS;
 /// The engine's Gaussian Blur radius is half its "blurriness".
-const BLURRINESS_PER_RADIUS: f64 = 2.0;
+pub(crate) const BLURRINESS_PER_RADIUS: f64 = 2.0;
 /// The dark greys the spotlight may multiply by, for a `dim` above 0.9.
 ///
 /// The lit area is restored by dividing by the same grey, which magnifies
@@ -68,7 +68,7 @@ pub(crate) fn spotlight_grey(dim: f64) -> u8 {
 }
 
 /// The most tracks `sequence.addTracks` takes in one command.
-const MAX_TRACKS_PER_COMMAND: usize = 99;
+pub(crate) const MAX_TRACKS_PER_COMMAND: usize = 99;
 
 /// What one slot (one video track above the base image) holds.
 #[derive(Debug, Clone, PartialEq)]
@@ -162,7 +162,7 @@ pub(crate) enum TrackRole {
 /// `r` with its edges on whole pixels, or `None` when nothing is left.
 /// Blur and pixelate areas are whole pixels so that their edges are exact:
 /// a fractional edge would let the untouched image show through one row.
-fn whole_pixels(r: Rect) -> Option<Rect> {
+pub(crate) fn whole_pixels(r: Rect) -> Option<Rect> {
     let out = Rect::from_points(
         Point::new(r.x.round(), r.y.round()),
         Point::new(r.right().round(), r.bottom().round()),
@@ -213,7 +213,7 @@ pub(crate) fn slots_for(scene: &Scene) -> Vec<SlotSpec> {
     out
 }
 
-fn rgba(c: Color) -> Value {
+pub(crate) fn rgba(c: Color) -> Value {
     json!([
         f64::from(c.r) / 255.0,
         f64::from(c.g) / 255.0,
@@ -222,14 +222,18 @@ fn rgba(c: Color) -> Value {
     ])
 }
 
-fn u64_field(v: &Value, command: &'static str, field: &'static str) -> Result<u64, CraftError> {
+pub(crate) fn u64_field(
+    v: &Value,
+    command: &'static str,
+    field: &'static str,
+) -> Result<u64, CraftError> {
     v.get(field)
         .and_then(Value::as_u64)
         .ok_or(CraftError::EngineReply { command, field })
 }
 
 /// The id of the clip a `timeline.place` made.
-fn placed_clip(v: &Value) -> Result<u64, CraftError> {
+pub(crate) fn placed_clip(v: &Value) -> Result<u64, CraftError> {
     let first = v
         .get("clips")
         .and_then(Value::as_array)
@@ -649,62 +653,7 @@ impl StillProject {
     fn graphic_clip(&mut self, track: usize, layers: &[&Layer]) -> Result<Option<u64>, CraftError> {
         let mut clip: Option<u64> = None;
         for layer in layers {
-            let (command, mut params, mut props): (
-                &'static str,
-                Value,
-                serde_json::Map<String, Value>,
-            ) = match layer {
-                Layer::Polygon {
-                    points,
-                    fill,
-                    stroke,
-                } => {
-                    // Points relative to their bounding box: small numbers
-                    // for the engine's f32 path, the box corner as position.
-                    let origin = Rect::bounding(points)
-                        .map(|b| Point::new(b.x, b.y))
-                        .unwrap_or_default();
-                    let rel: Vec<[f64; 2]> = points
-                        .iter()
-                        .map(|p| [p.x - origin.x, p.y - origin.y])
-                        .collect();
-                    let mut props = serde_json::Map::new();
-                    fill_props(&mut props, Some(*fill));
-                    stroke_props(&mut props, *stroke);
-                    (
-                        "graphics.newShape",
-                        json!({"shape": "path", "position": self.to_output(origin), "points": rel}),
-                        props,
-                    )
-                }
-                Layer::Rect {
-                    rect,
-                    corner_radius,
-                    fill,
-                    stroke,
-                } => {
-                    let mut props = serde_json::Map::new();
-                    fill_props(&mut props, *fill);
-                    stroke_props(&mut props, *stroke);
-                    props.insert("corner_radius".into(), json!(corner_radius));
-                    (
-                        "graphics.newShape",
-                        json!({"shape": "rectangle", "position": self.to_output(rect.center()), "size": [rect.w, rect.h]}),
-                        props,
-                    )
-                }
-                Layer::Ellipse { rect, fill, stroke } => {
-                    let mut props = serde_json::Map::new();
-                    fill_props(&mut props, *fill);
-                    stroke_props(&mut props, *stroke);
-                    (
-                        "graphics.newShape",
-                        json!({"shape": "ellipse", "position": self.to_output(rect.center()), "size": [rect.w, rect.h]}),
-                        props,
-                    )
-                }
-                Layer::Text(t) => self.text_layer(t),
-            };
+            let (command, mut params, mut props) = layer_command(layer, self.offset());
             match clip {
                 Some(c) => params["clip"] = json!(c),
                 None => {
@@ -728,41 +677,112 @@ impl StillProject {
         Ok(clip)
     }
 
-    fn text_layer(&self, t: &TextLayer) -> (&'static str, Value, serde_json::Map<String, Value>) {
-        let mut props = serde_json::Map::new();
-        // The text goes in as a property, not through `graphics.newText`:
-        // that command rewrites straight quotes as curly ones.
-        props.insert("text".into(), json!(t.text));
-        props.insert("fill_color".into(), rgba(t.color));
-        if t.bold {
-            props.insert("font_style".into(), json!("Bold"));
-        }
-        if let Some(plate) = t.plate {
-            props.insert("background".into(), json!(true));
-            props.insert("background_color".into(), rgba(plate.color.with_alpha(255)));
-            props.insert(
-                "background_opacity".into(),
-                json!(f64::from(plate.color.a) / 255.0 * 100.0),
-            );
-            props.insert("background_size".into(), json!(plate.padding));
-            props.insert("background_radius".into(), json!(plate.radius));
-        }
-        let mut params = json!({"text": "", "size": t.font_size});
-        match t.placement {
-            TextPlacement::Left(p) => params["position"] = json!(self.to_output(p)),
-            TextPlacement::Centered(p) => {
-                params["position"] = json!(self.to_output(p));
-                props.insert("align".into(), json!("center"));
-            }
-            TextPlacement::Boxed(r) => {
-                params["position"] = json!(self.to_output(Point::new(r.x, r.y)));
-                params["box"] = json!([r.w, r.h]);
-                // Height 0: wrap at the width but never drop a line. With a
-                // real height the engine does not draw lines that do not
-                // fit, and losing text silently is worse than overflowing.
-                props.insert("box_height".into(), json!(0.0));
-            }
-        }
-        ("graphics.newText", params, props)
+    /// What is added to a base-image point to place it in the output frame.
+    fn offset(&self) -> (f64, f64) {
+        (-self.output.x, -self.output.y)
     }
+}
+
+/// The engine command, its parameters and the layer properties that draw
+/// `layer` as one graphic layer, with base-image points moved by `offset`
+/// into the frame.
+pub(crate) fn layer_command(
+    layer: &Layer,
+    offset: (f64, f64),
+) -> (&'static str, Value, serde_json::Map<String, Value>) {
+    let at = |p: Point| [p.x + offset.0, p.y + offset.1];
+    match layer {
+        Layer::Polygon {
+            points,
+            fill,
+            stroke,
+        } => {
+            // Points relative to their bounding box: small numbers for the
+            // engine's f32 path, the box corner as position.
+            let origin = Rect::bounding(points)
+                .map(|b| Point::new(b.x, b.y))
+                .unwrap_or_default();
+            let rel: Vec<[f64; 2]> = points
+                .iter()
+                .map(|p| [p.x - origin.x, p.y - origin.y])
+                .collect();
+            let mut props = serde_json::Map::new();
+            fill_props(&mut props, Some(*fill));
+            stroke_props(&mut props, *stroke);
+            (
+                "graphics.newShape",
+                json!({"shape": "path", "position": at(origin), "points": rel}),
+                props,
+            )
+        }
+        Layer::Rect {
+            rect,
+            corner_radius,
+            fill,
+            stroke,
+        } => {
+            let mut props = serde_json::Map::new();
+            fill_props(&mut props, *fill);
+            stroke_props(&mut props, *stroke);
+            props.insert("corner_radius".into(), json!(corner_radius));
+            (
+                "graphics.newShape",
+                json!({"shape": "rectangle", "position": at(rect.center()), "size": [rect.w, rect.h]}),
+                props,
+            )
+        }
+        Layer::Ellipse { rect, fill, stroke } => {
+            let mut props = serde_json::Map::new();
+            fill_props(&mut props, *fill);
+            stroke_props(&mut props, *stroke);
+            (
+                "graphics.newShape",
+                json!({"shape": "ellipse", "position": at(rect.center()), "size": [rect.w, rect.h]}),
+                props,
+            )
+        }
+        Layer::Text(t) => text_layer(t, offset),
+    }
+}
+
+fn text_layer(
+    t: &TextLayer,
+    offset: (f64, f64),
+) -> (&'static str, Value, serde_json::Map<String, Value>) {
+    let at = |p: Point| [p.x + offset.0, p.y + offset.1];
+    let mut props = serde_json::Map::new();
+    // The text goes in as a property, not through `graphics.newText`: that
+    // command rewrites straight quotes as curly ones.
+    props.insert("text".into(), json!(t.text));
+    props.insert("fill_color".into(), rgba(t.color));
+    if t.bold {
+        props.insert("font_style".into(), json!("Bold"));
+    }
+    if let Some(plate) = t.plate {
+        props.insert("background".into(), json!(true));
+        props.insert("background_color".into(), rgba(plate.color.with_alpha(255)));
+        props.insert(
+            "background_opacity".into(),
+            json!(f64::from(plate.color.a) / 255.0 * 100.0),
+        );
+        props.insert("background_size".into(), json!(plate.padding));
+        props.insert("background_radius".into(), json!(plate.radius));
+    }
+    let mut params = json!({"text": "", "size": t.font_size});
+    match t.placement {
+        TextPlacement::Left(p) => params["position"] = json!(at(p)),
+        TextPlacement::Centered(p) => {
+            params["position"] = json!(at(p));
+            props.insert("align".into(), json!("center"));
+        }
+        TextPlacement::Boxed(r) => {
+            params["position"] = json!(at(Point::new(r.x, r.y)));
+            params["box"] = json!([r.w, r.h]);
+            // Height 0: wrap at the width but never drop a line. With a real
+            // height the engine does not draw lines that do not fit, and
+            // losing text silently is worse than overflowing.
+            props.insert("box_height".into(), json!(0.0));
+        }
+    }
+    ("graphics.newText", params, props)
 }

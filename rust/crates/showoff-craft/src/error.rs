@@ -42,6 +42,9 @@ pub enum CraftError {
     /// No usable GPU, or the device was lost.
     #[error("GPU: {0}")]
     Gpu(String),
+    /// A media file could not be read, or is not in the project.
+    #[error("media: {0}")]
+    Media(String),
     /// An IOSurface or its Metal texture could not be made.
     #[error("IOSurface: {0}")]
     Surface(String),

@@ -925,7 +925,7 @@ fn cut_out(planned: &[PlanLayer], areas: &[PixelRect]) -> Option<Vec<PlanLayer>>
 /// frees them: dragging an arrow that spans a 3440x1440 image leaves up to
 /// 96 images of 79 MB behind. There is no call to clear it, so this asks it
 /// for 96 one-pixel rasters, which pushes everything else out.
-fn flush_engine_rasters() {
+pub(crate) fn flush_engine_rasters() {
     let layer = filmcraft_project::graphic::new_shape_layer(
         0,
         Vec2::new(0.0, 0.0),

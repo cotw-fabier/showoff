@@ -1,9 +1,11 @@
 //! The engine adapter: the only crate allowed to import FilmCraft or
 //! craft-libs (spec 5.5).
 //!
-//! This wave covers stills. A still is a one-frame engine sequence: the base
-//! PNG as a still clip, each annotation as a graphic clip or an effect clip
-//! above it, the crop as the sequence's frame.
+//! A still is a one-frame engine sequence: the base PNG as a still clip,
+//! each annotation as a graphic clip or an effect clip above it, the crop as
+//! the sequence's frame. A video is a sequence built from a
+//! `showoff_timeline::VideoDocument` ([`VideoProject`]) and played by
+//! [`VideoPreview`] with sound; the export of either is in `export`.
 //!
 //! - [`render_still`]: a document over a base PNG to pixels, for export.
 //! - [`StillPreview`]: the same picture kept open, updated after each edit
@@ -33,25 +35,37 @@
 //!
 //! # Threads
 //!
-//! Everything here blocks. `StillPreview` and the device are `Send`; drive
-//! them from one worker thread.
+//! Everything here blocks. `StillPreview`, `VideoProject` and the device
+//! are `Send`; drive them from one worker thread. `VideoPreview` runs its
+//! own render thread and is driven by messages.
 
 mod error;
 mod export;
 mod gpu;
 mod image;
+mod platform;
 mod preview;
 mod project;
 mod surface;
 mod text;
+mod video;
+mod webp;
 
 pub use error::CraftError;
-pub use export::render_still;
+pub use export::*;
 pub use gpu::Gpu;
 pub use image::Image;
+pub use platform::register as register_platform;
 pub use preview::{Backdrop, StillPreview, UpdateStats};
 pub use surface::Surface;
 pub use text::{EngineText, hit_test, measured_bounds};
+pub use video::fx::{ClickMark, CursorImage, CursorTrack, FxLayers, KeyCaption};
+pub use video::preview::{
+    AudioMode, PlaybackState, PlayheadSink, Present, PreviewOptions, PreviewStats, VideoPreview,
+};
+pub use video::project::{SyncStats, VideoProject};
+pub use video::strip::{FilmstripFrame, FilmstripJob};
+pub use webp::{AnimatedWebp, WebpError};
 
 /// The FilmCraft revision this crate is built against (also pinned in the
 /// workspace manifest).

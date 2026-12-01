@@ -63,7 +63,7 @@ fn addr(selector: u32) -> AudioObjectPropertyAddress {
 /// than on the main run loop, so a watch works in a process whose main
 /// thread does not run CoreAudio's run loop (the CLI, tests) and does not
 /// depend on the app's main thread being free. Process-wide, once.
-fn hal_own_thread() {
+pub(crate) fn hal_own_thread() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         let a = addr(sys::kAudioHardwarePropertyRunLoop);

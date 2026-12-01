@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 showoff-annot = { workspace = true }
+showoff-audio = { workspace = true }
+showoff-timeline = { workspace = true }
 filmcraft-engine = { workspace = true }
 filmcraft-project = { workspace = true }
 filmcraft-render = { workspace = true }
@@ -23,9 +25,18 @@ objc2-core-foundation = { workspace = true }
 pollster = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+png = { workspace = true }
+filmcraft-platform = { workspace = true }
+filmcraft-media = { workspace = true }
+# For -5's export modules (src/export/**, src/webp/**).
+filmcraft-export = { workspace = true }
+image-webp = { workspace = true }
+# For -5's GIF writer (src/export/gif.rs).
+gif = { workspace = true }
+color_quant = { workspace = true }
+rayon = { workspace = true }
 
 [dev-dependencies]
-png = { workspace = true }
 tempfile = { workspace = true }
 
 [[example]]

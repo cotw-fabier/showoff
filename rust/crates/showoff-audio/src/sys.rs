@@ -84,6 +84,136 @@ unsafe extern "C" {
     ) -> OSStatus;
 }
 
+pub const kAudioHardwarePropertyDefaultOutputDevice: u32 = fourcc(b"dOut");
+pub const kAudioObjectPropertyScopeOutput: u32 = fourcc(b"outp");
+pub const kAudioDevicePropertyLatency: u32 = fourcc(b"ltnc");
+pub const kAudioDevicePropertySafetyOffset: u32 = fourcc(b"saft");
+
+// ---- AudioToolbox: the default output unit -------------------------------
+
+pub type AudioComponent = *mut c_void;
+pub type AudioUnit = *mut c_void;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AudioComponentDescription {
+    pub componentType: u32,
+    pub componentSubType: u32,
+    pub componentManufacturer: u32,
+    pub componentFlags: u32,
+    pub componentFlagsMask: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AudioStreamBasicDescription {
+    pub mSampleRate: f64,
+    pub mFormatID: u32,
+    pub mFormatFlags: u32,
+    pub mBytesPerPacket: u32,
+    pub mFramesPerPacket: u32,
+    pub mBytesPerFrame: u32,
+    pub mChannelsPerFrame: u32,
+    pub mBitsPerChannel: u32,
+    pub mReserved: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SMPTETime {
+    pub mSubframes: i16,
+    pub mSubframeDivisor: i16,
+    pub mCounter: u32,
+    pub mType: u32,
+    pub mFlags: u32,
+    pub mHours: i16,
+    pub mMinutes: i16,
+    pub mSeconds: i16,
+    pub mFrames: i16,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AudioTimeStamp {
+    pub mSampleTime: f64,
+    pub mHostTime: u64,
+    pub mRateScalar: f64,
+    pub mWordClockTime: u64,
+    pub mSMPTETime: SMPTETime,
+    pub mFlags: u32,
+    pub mReserved: u32,
+}
+
+pub const kAudioTimeStampHostTimeValid: u32 = 1 << 1;
+
+#[repr(C)]
+#[derive(Debug)]
+pub struct AudioBuffer {
+    pub mNumberChannels: u32,
+    pub mDataByteSize: u32,
+    pub mData: *mut c_void,
+}
+
+/// `AudioBufferList` with its variable-length tail: `mBuffers` holds
+/// `mNumberBuffers` entries, of which only the first is declared.
+#[repr(C)]
+#[derive(Debug)]
+pub struct AudioBufferList {
+    pub mNumberBuffers: u32,
+    pub mBuffers: [AudioBuffer; 1],
+}
+
+pub type AURenderCallback = unsafe extern "C-unwind" fn(
+    in_ref_con: *mut c_void,
+    io_action_flags: *mut u32,
+    in_time_stamp: *const AudioTimeStamp,
+    in_bus_number: u32,
+    in_number_frames: u32,
+    io_data: *mut AudioBufferList,
+) -> OSStatus;
+
+#[repr(C)]
+pub struct AURenderCallbackStruct {
+    pub inputProc: AURenderCallback,
+    pub inputProcRefCon: *mut c_void,
+}
+
+pub const kAudioUnitType_Output: u32 = fourcc(b"auou");
+pub const kAudioUnitSubType_DefaultOutput: u32 = fourcc(b"def ");
+pub const kAudioUnitManufacturer_Apple: u32 = fourcc(b"appl");
+pub const kAudioUnitProperty_StreamFormat: u32 = 8;
+pub const kAudioUnitProperty_SetRenderCallback: u32 = 23;
+pub const kAudioUnitScope_Input: u32 = 1;
+pub const kAudioFormatLinearPCM: u32 = fourcc(b"lpcm");
+pub const kAudioFormatFlagIsFloat: u32 = 1 << 0;
+pub const kAudioFormatFlagIsPacked: u32 = 1 << 3;
+pub const kAudioUnitRenderAction_OutputIsSilence: u32 = 1 << 4;
+
+#[link(name = "AudioToolbox", kind = "framework")]
+unsafe extern "C" {
+    pub fn AudioComponentFindNext(
+        in_component: AudioComponent,
+        in_desc: *const AudioComponentDescription,
+    ) -> AudioComponent;
+    pub fn AudioComponentInstanceNew(
+        in_component: AudioComponent,
+        out_instance: *mut AudioUnit,
+    ) -> OSStatus;
+    pub fn AudioComponentInstanceDispose(in_instance: AudioUnit) -> OSStatus;
+    pub fn AudioUnitSetProperty(
+        in_unit: AudioUnit,
+        in_id: u32,
+        in_scope: u32,
+        in_element: u32,
+        in_data: *const c_void,
+        in_data_size: u32,
+    ) -> OSStatus;
+    pub fn AudioUnitInitialize(in_unit: AudioUnit) -> OSStatus;
+    pub fn AudioUnitUninitialize(in_unit: AudioUnit) -> OSStatus;
+    pub fn AudioOutputUnitStart(ci: AudioUnit) -> OSStatus;
+    pub fn AudioOutputUnitStop(ci: AudioUnit) -> OSStatus;
+}
+
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     pub fn CFStringGetLength(s: CFStringRef) -> CFIndex;

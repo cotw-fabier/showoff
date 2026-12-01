@@ -1,6 +1,8 @@
 //! Audio for ShowOff: input devices, their changes, microphone permission,
 //! level metering, and the normaliser that turns ScreenCaptureKit's
-//! microphone buffers into one gapless 48 kHz mono track.
+//! microphone buffers into one gapless 48 kHz mono track, and the
+//! editor's audio output ([`Output`]: default device, play-ahead ring,
+//! played-frame clock).
 //!
 //! Spec section 2.2; wave 20261130195709 decision 5. The microphone itself
 //! is captured by ScreenCaptureKit in the recorder's `SCStream`
@@ -11,18 +13,20 @@
 mod device;
 mod level;
 mod normalize;
+mod output;
 mod pcm;
 mod permission;
 mod sck;
 mod sys;
 mod watch;
 
-pub use device::{AudioDevice, default_input_device, input_devices};
+pub use device::{AudioDevice, default_input_device, default_output_device, input_devices};
 pub use level::{
     PeakMeter, SILENCE_DBFS, amplitude_to_dbfs, level_dbfs, level_dbfs_i16, level_dbfs_i32,
     level_dbfs_pcm, rms_dbfs,
 };
 pub use normalize::{MIC_RATE, MicChunk, MicNormalizer};
+pub use output::{Output, OutputConfig};
 pub use pcm::{PcmFormat, flags as format_flags};
 pub use permission::{Permission, mic_permission, request_mic_permission};
 pub use sck::{BufferInfo, buffer_info, buffer_level_dbfs, with_pcm};
@@ -45,11 +49,23 @@ pub enum AudioError {
     /// A sample buffer had no valid presentation time.
     #[error("sample buffer has no valid time")]
     InvalidTime,
+    /// There is no audio output device (play with [`Output::null`]).
+    #[error("no audio output device")]
+    NoOutputDevice,
+    /// The output configuration cannot be used.
+    #[error("invalid output configuration: {0}")]
+    InvalidConfig(&'static str),
 }
 
 /// Now on the host clock, in ns (mach absolute time scaled by the timebase).
 /// Video and audio pts from ScreenCaptureKit are on this clock.
 pub fn host_time_ns() -> u64 {
+    // SAFETY: no preconditions.
+    host_ticks_to_ns(unsafe { sys::mach_absolute_time() })
+}
+
+/// Mach absolute time ticks (`mHostTime` of CoreAudio time stamps) in ns.
+pub(crate) fn host_ticks_to_ns(t: u64) -> u64 {
     static TB: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
     let (numer, denom) = *TB.get_or_init(|| {
         let mut tb = sys::MachTimebaseInfo::default();
@@ -57,8 +73,6 @@ pub fn host_time_ns() -> u64 {
         unsafe { sys::mach_timebase_info(&mut tb) };
         (tb.numer.max(1), tb.denom.max(1))
     });
-    // SAFETY: no preconditions.
-    let t = unsafe { sys::mach_absolute_time() };
     (t as u128 * numer as u128 / denom as u128) as u64
 }
 

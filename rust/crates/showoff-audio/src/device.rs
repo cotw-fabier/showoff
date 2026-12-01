@@ -27,7 +27,7 @@ pub struct AudioDevice {
     pub transport: String,
 }
 
-fn addr(selector: u32, scope: u32) -> AudioObjectPropertyAddress {
+pub(crate) fn addr(selector: u32, scope: u32) -> AudioObjectPropertyAddress {
     AudioObjectPropertyAddress {
         mSelector: selector,
         mScope: scope,
@@ -43,7 +43,7 @@ fn check(status: sys::OSStatus, what: &'static str) -> Result<(), AudioError> {
     }
 }
 
-fn get_u32(
+pub(crate) fn get_u32(
     obj: AudioObjectID,
     a: AudioObjectPropertyAddress,
     what: &'static str,
@@ -66,7 +66,7 @@ fn get_u32(
     Ok(v)
 }
 
-fn get_f64(obj: AudioObjectID, a: AudioObjectPropertyAddress) -> Option<f64> {
+pub(crate) fn get_f64(obj: AudioObjectID, a: AudioObjectPropertyAddress) -> Option<f64> {
     let mut v: f64 = 0.0;
     let mut size = size_of::<f64>() as u32;
     // SAFETY: `v` is an f64 out buffer of `size` bytes.
@@ -83,7 +83,7 @@ fn get_f64(obj: AudioObjectID, a: AudioObjectPropertyAddress) -> Option<f64> {
     (st == 0).then_some(v)
 }
 
-fn get_string(obj: AudioObjectID, selector: u32) -> Option<String> {
+pub(crate) fn get_string(obj: AudioObjectID, selector: u32) -> Option<String> {
     let a = addr(selector, sys::kAudioObjectPropertyScopeGlobal);
     let mut s: sys::CFStringRef = ptr::null();
     let mut size = size_of::<sys::CFStringRef>() as u32;
@@ -196,6 +196,52 @@ fn default_input_id() -> Option<AudioObjectID> {
     )
     .ok()
     .filter(|&id| id != sys::kAudioObjectUnknown)
+}
+
+/// The system default output device's object id, if there is one.
+pub(crate) fn default_output_id() -> Option<AudioObjectID> {
+    get_u32(
+        sys::kAudioObjectSystemObject,
+        addr(
+            sys::kAudioHardwarePropertyDefaultOutputDevice,
+            sys::kAudioObjectPropertyScopeGlobal,
+        ),
+        "default output",
+    )
+    .ok()
+    .filter(|&id| id != sys::kAudioObjectUnknown)
+}
+
+/// How long a sample takes from the IO cycle that hands it over to the
+/// speaker on output device `id`: its latency plus its safety offset, in
+/// ns. 0 when the device does not say.
+pub(crate) fn output_latency_ns(id: AudioObjectID) -> u64 {
+    let out = sys::kAudioObjectPropertyScopeOutput;
+    let frames = [
+        sys::kAudioDevicePropertyLatency,
+        sys::kAudioDevicePropertySafetyOffset,
+    ]
+    .iter()
+    .filter_map(|sel| get_u32(id, addr(*sel, out), "output latency").ok())
+    .fold(0u64, |acc, f| acc + u64::from(f));
+    let rate = get_f64(
+        id,
+        addr(
+            sys::kAudioDevicePropertyNominalSampleRate,
+            sys::kAudioObjectPropertyScopeGlobal,
+        ),
+    )
+    .filter(|r| *r > 0.0)
+    .unwrap_or(48_000.0);
+    (frames as f64 * 1e9 / rate) as u64
+}
+
+/// The name of the system default output device, if there is one.
+pub fn default_output_device() -> Option<String> {
+    default_output_id().and_then(|id| {
+        get_string(id, sys::kAudioObjectPropertyName)
+            .or_else(|| get_string(id, sys::kAudioDevicePropertyDeviceUID))
+    })
 }
 
 fn fourcc_string(v: u32) -> String {
