@@ -9,20 +9,22 @@ use serde::{Deserialize, Serialize};
 
 mod dto;
 mod edit;
+mod record;
 
 pub use dto::*;
 pub use edit::*;
+pub use record::*;
 
 /// Version of the C ABI, the op table and the DTO shapes. Bump on any change
 /// an older front-end cannot read.
-pub const ABI_VERSION: u32 = 3;
+pub const ABI_VERSION: u32 = 4;
 
 macro_rules! ops {
     ($( $(#[$doc:meta])* $variant:ident = $code:literal, $name:literal; )+) => {
         /// An operation a front-end can ask the core to perform.
         ///
         /// Codes are stable. Never reuse a retired code. 70 to 79 belong to
-        /// the edit session; 79 is free.
+        /// the edit session (79 is free); 90 to 99 to recording.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         #[repr(u32)]
         pub enum Op {
@@ -79,6 +81,12 @@ ops! {
     LibraryDelete = 52, "library.delete";
     /// Show a capture in Finder. Payload: [`ItemId`]. Replies `{}`.
     LibraryReveal = 53, "library.reveal";
+    /// Open a capture's media in its default app. Payload: [`ItemId`].
+    /// Replies `{}`.
+    LibraryOpen = 54, "library.open";
+    /// The user has seen a recovered recording. Payload: [`ItemId`].
+    /// Replies with the [`CaptureItem`], `recovered` now false.
+    LibraryAckRecovered = 55, "library.ack_recovered";
     /// Export a capture. Payload: [`ExportRequest`]. Replies with
     /// [`ExportReply`].
     ExportRun = 60, "export.run";
@@ -112,6 +120,36 @@ ops! {
     /// Ask another front-end to do something. Payload: [`UiRequest`].
     /// Replies `{}` and is re-broadcast as [`Event::UiRequested`].
     UiRequest = 80, "ui.request";
+    /// Warm what a recording needs before the user confirms. Payload:
+    /// [`RecordPrepareRequest`]. Replies `{}`; idempotent.
+    RecordPrepare = 90, "record.prepare";
+    /// Start recording. Payload: [`RecordStartRequest`]. Replies with the
+    /// [`RecordingState`].
+    RecordStart = 91, "record.start";
+    /// Pause. No payload. Replies with the [`RecordingState`].
+    RecordPause = 92, "record.pause";
+    /// Resume. No payload. Replies with the [`RecordingState`].
+    RecordResume = 93, "record.resume";
+    /// Stop and save. No payload. Replies with the finished
+    /// [`CaptureItem`].
+    RecordStop = 94, "record.stop";
+    /// Stop and throw the recording away. No payload. Replies `{}`.
+    RecordDiscard = 95, "record.discard";
+    /// Discard and start again with the same target and options. No
+    /// payload. Replies with the new [`RecordingState`].
+    RecordRestart = 96, "record.restart";
+    /// Drop a marker. Payload: [`RecordMarkerRequest`]. Replies with
+    /// [`RecordMarkerReply`].
+    RecordMarker = 97, "record.marker";
+    /// The recording in progress. No payload. Replies with
+    /// [`RecordStatusReply`].
+    RecordStatus = 98, "record.status";
+    /// Change the microphone, also while recording. Payload:
+    /// [`RecordSetMicRequest`]. Replies with the [`RecordingState`].
+    RecordSetMic = 99, "record.set_mic";
+    /// The audio input devices. No payload. Replies with
+    /// [`AudioDevicesReply`].
+    AudioDevices = 100, "audio.devices";
 }
 
 impl Op {
@@ -152,6 +190,23 @@ pub enum ErrorCode {
     Io,
     /// The editing engine failed. The message says where.
     Engine,
+    /// A recording is already running.
+    Busy,
+    /// Not enough free disk space.
+    DiskFull,
+    /// The op needs a recording and there is none.
+    NotRecording,
+    /// `record.failed` after an automatic stop: the recorded window closed.
+    WindowClosed,
+    /// `record.failed` after an automatic stop: the recorded display went
+    /// away.
+    DisplayRemoved,
+    /// `record.failed` after an automatic stop: free disk space fell under
+    /// 1 GB.
+    DiskLow,
+    /// `record.failed` after an automatic stop, or a writer failure: the
+    /// screen stream failed.
+    StreamFailed,
 }
 
 /// An error returned to a front-end.
@@ -267,6 +322,52 @@ pub enum Event {
         session: u64,
         /// The capture it was editing.
         id: String,
+    },
+    /// The recording's state changed; also once a second while recording.
+    #[serde(rename = "record.state")]
+    RecordState {
+        /// The recording now, or `null` when it has ended.
+        state: Option<RecordingState>,
+    },
+    /// Audio levels, about 15 a second while recording or paused.
+    #[serde(rename = "record.levels")]
+    RecordLevels {
+        /// The microphone's level in dBFS, when it is recorded.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mic_dbfs: Option<f32>,
+        /// System audio's level in dBFS, when it is recorded.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        system_dbfs: Option<f32>,
+    },
+    /// A recording is in the library and its destinations have run.
+    #[serde(rename = "record.finished")]
+    RecordFinished {
+        /// The recording.
+        item: CaptureItem,
+        /// Whether the file was put on the clipboard.
+        copied: bool,
+        /// The file it was saved as, if it was.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        saved_path: Option<String>,
+        /// Why it ended.
+        reason: RecordEndReason,
+    },
+    /// A recording could not start, or ended with an error.
+    #[serde(rename = "record.failed")]
+    RecordFailed {
+        /// Machine-readable reason.
+        code: ErrorCode,
+        /// Detail, for logs.
+        message: String,
+        /// The capture, when something was saved.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
+    /// An audio input device was added or removed, or the default changed.
+    #[serde(rename = "audio.devices")]
+    AudioDevices {
+        /// Every audio input device now.
+        inputs: Vec<AudioDevice>,
     },
     /// A front-end asked for a UI action through `ui.request`.
     #[serde(rename = "ui.requested")]

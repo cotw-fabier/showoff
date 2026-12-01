@@ -79,10 +79,10 @@ fn a_callback_sink_gets_the_ping_response() {
     );
     let text = next_matching(&rx, |t| t.starts_with(r#"{"k":"res""#));
     assert!(
-        text.starts_with(r#"{"k":"res","id":42,"ok":{"#) && text.contains(r#""abi":3"#),
+        text.starts_with(r#"{"k":"res","id":42,"ok":{"#) && text.contains(r#""abi":4"#),
         "{text}"
     );
-    assert_eq!(so_abi_version(), 3);
+    assert_eq!(so_abi_version(), 4);
     assert_eq!(so_detach(sink), status::OK);
     assert_eq!(so_detach(sink), status::INVALID_SINK);
     assert!(last_error().is_some());

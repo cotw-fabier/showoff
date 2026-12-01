@@ -189,6 +189,9 @@ impl Global {
         let core = Arc::new(Core::open(config).map_err(|e| format!("core failed to start: {e}"))?);
         let session = Session::with_backend(core.clone());
         let mut events = session.subscribe();
+        // Launch work: retention and crash recovery (wave decision 9).
+        let background = core.clone();
+        runtime.spawn(async move { background.start_background().await });
         runtime.spawn(async move {
             loop {
                 match events.recv().await {

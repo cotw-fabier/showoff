@@ -11,7 +11,8 @@ use showoff_core::{Core, CoreConfig, RetainedSurface};
 use showoff_types::{
     CoreError, EditApplyRequest, EditAttachTextureRequest, EditHitTestRequest, EditSessionRef,
     Empty, Envelope, ErrorCode, Event, ExportRequest, HotkeyBinding, HotkeyId, ItemId,
-    LibraryListRequest, Op, PermissionRequest, SnapshotRequest, TakeRequest, UiRequest,
+    LibraryListRequest, Op, PermissionRequest, RecordMarkerRequest, RecordPrepareRequest,
+    RecordSetMicRequest, RecordStartRequest, SnapshotRequest, TakeRequest, UiRequest,
 };
 use tokio::sync::broadcast;
 
@@ -33,6 +34,18 @@ pub trait CoreBackend: Send + Sync + 'static {
 fn decode<T: DeserializeOwned>(op: Op, payload: &[u8]) -> Result<T, CoreError> {
     serde_json::from_slice(payload)
         .map_err(|e| CoreError::new(ErrorCode::InvalidArgument, format!("{}: {e}", op.name())))
+}
+
+/// Like [`decode`], but an empty payload (no bytes, only whitespace, or
+/// `null`) is the default value: for ops whose payload is all optional keys.
+fn decode_or_default<T: DeserializeOwned + Default>(
+    op: Op,
+    payload: &[u8],
+) -> Result<T, CoreError> {
+    if payload.trim_ascii().is_empty() || payload.trim_ascii() == b"null" {
+        return Ok(T::default());
+    }
+    decode(op, payload)
 }
 
 fn encode<T: serde::Serialize>(value: &T) -> Result<Value, CoreError> {
@@ -98,6 +111,15 @@ impl CoreBackend for Core {
                     self.library_reveal(id.id).await?;
                     empty()
                 }
+                Op::LibraryOpen => {
+                    let id: ItemId = decode(op, &payload)?;
+                    self.library_open(id.id).await?;
+                    empty()
+                }
+                Op::LibraryAckRecovered => {
+                    let id: ItemId = decode(op, &payload)?;
+                    encode(&self.library_ack_recovered(id.id).await?)
+                }
                 Op::ExportRun => {
                     let request: ExportRequest = decode(op, &payload)?;
                     encode(&self.export(request).await?)
@@ -145,6 +167,33 @@ impl CoreBackend for Core {
                     self.ui_request(request)?;
                     empty()
                 }
+                Op::RecordPrepare => {
+                    let request: RecordPrepareRequest = decode_or_default(op, &payload)?;
+                    self.record_prepare(request).await?;
+                    empty()
+                }
+                Op::RecordStart => {
+                    let request: RecordStartRequest = decode(op, &payload)?;
+                    encode(&self.record_start(request).await?)
+                }
+                Op::RecordPause => encode(&self.record_pause().await?),
+                Op::RecordResume => encode(&self.record_resume().await?),
+                Op::RecordStop => encode(&self.record_stop().await?),
+                Op::RecordDiscard => {
+                    self.record_discard().await?;
+                    empty()
+                }
+                Op::RecordRestart => encode(&self.record_restart().await?),
+                Op::RecordMarker => {
+                    let request: RecordMarkerRequest = decode_or_default(op, &payload)?;
+                    encode(&self.record_marker(request).await?)
+                }
+                Op::RecordStatus => encode(&self.record_status().await?),
+                Op::RecordSetMic => {
+                    let request: RecordSetMicRequest = decode_or_default(op, &payload)?;
+                    encode(&self.record_set_mic(request).await?)
+                }
+                Op::AudioDevices => encode(&self.audio_devices().await?),
             }
         })
     }

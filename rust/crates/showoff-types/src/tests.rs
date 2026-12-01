@@ -97,6 +97,10 @@ fn item() -> CaptureItem {
         thumb_path: "/d/Library/01J.showoff/thumb.png".into(),
         edited: false,
         bytes: 12345,
+        duration_ms: None,
+        recovered: false,
+        tracks: None,
+        markers: None,
     }
 }
 
@@ -107,7 +111,8 @@ const ITEM: &str = concat!(
     r#""bundle_path":"/d/Library/01J.showoff","#,
     r#""media_path":"/d/Library/01J.showoff/capture.png","#,
     r#""source_path":"/d/Library/01J.showoff/capture.png","#,
-    r#""thumb_path":"/d/Library/01J.showoff/thumb.png","edited":false,"bytes":12345}"#
+    r#""thumb_path":"/d/Library/01J.showoff/thumb.png","edited":false,"bytes":12345,"#,
+    r#""recovered":false}"#
 );
 
 fn settings() -> Settings {
@@ -118,7 +123,10 @@ const SETTINGS: &str = concat!(
     r#"{"primary_shortcut":"cmd+shift+2","copy_after_capture":true,"#,
     r#""save_after_capture":false,"show_thumbnail":true,"still_format":"png","#,
     r#""jpeg_quality":90,"export_dir":"/d/Pictures","library_dir":"/d/Pictures/Library","#,
-    r#""retention_days":null}"#
+    r#""retention_days":null,"record_codec":"hevc","record_fps":60,"record_mic":false,"#,
+    r#""record_mic_device":null,"record_system_audio":true,"record_countdown_s":0,"#,
+    r#""record_clicks":true,"record_keys":false,"shortcut_record_stop":null,"#,
+    r#""shortcut_record_pause":null,"shortcut_record_marker":null}"#
 );
 
 #[test]
@@ -142,6 +150,8 @@ fn the_op_table_is_the_contract() {
             (51, "library.get"),
             (52, "library.delete"),
             (53, "library.reveal"),
+            (54, "library.open"),
+            (55, "library.ack_recovered"),
             (60, "export.run"),
             (70, "edit.open"),
             (71, "edit.apply"),
@@ -153,9 +163,20 @@ fn the_op_table_is_the_contract() {
             (77, "edit.hit_test"),
             (78, "edit.revert"),
             (80, "ui.request"),
+            (90, "record.prepare"),
+            (91, "record.start"),
+            (92, "record.pause"),
+            (93, "record.resume"),
+            (94, "record.stop"),
+            (95, "record.discard"),
+            (96, "record.restart"),
+            (97, "record.marker"),
+            (98, "record.status"),
+            (99, "record.set_mic"),
+            (100, "audio.devices"),
         ]
     );
-    assert_eq!(ABI_VERSION, 3);
+    assert_eq!(ABI_VERSION, 4);
     for op in Op::ALL {
         assert_eq!(Op::from_name(op.name()), Some(*op));
     }
@@ -175,6 +196,13 @@ fn error_codes_are_snake_case() {
         (ErrorCode::Cancelled, "cancelled"),
         (ErrorCode::Io, "io"),
         (ErrorCode::Engine, "engine"),
+        (ErrorCode::Busy, "busy"),
+        (ErrorCode::DiskFull, "disk_full"),
+        (ErrorCode::NotRecording, "not_recording"),
+        (ErrorCode::WindowClosed, "window_closed"),
+        (ErrorCode::DisplayRemoved, "display_removed"),
+        (ErrorCode::DiskLow, "disk_low"),
+        (ErrorCode::StreamFailed, "stream_failed"),
     ];
     for (code, name) in codes {
         pin(&code, &format!("\"{name}\""));
@@ -267,10 +295,11 @@ fn settings_shape_and_defaults() {
     let json = serde_json::to_string(&full).unwrap();
     assert!(
         json.ends_with(&format!(
-            r#""retention_days":30,"last_region":{{"display":1,"rect":{RECT}}}}}"#
+            r#""shortcut_record_marker":null,"last_region":{{"display":1,"rect":{RECT}}}}}"#
         )),
         "{json}"
     );
+    assert!(json.contains(r#""retention_days":30,"#), "{json}");
     assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), full);
     pin(&StillFormat::Jpeg, r#""jpeg""#);
     // KEYS is what the struct serialises, in order.
@@ -335,10 +364,24 @@ fn permission_shapes() {
         r#"{"kind":"screen_recording"}"#,
     );
     pin(
+        &PermissionRequest {
+            kind: PermissionKind::Microphone,
+        },
+        r#"{"kind":"microphone"}"#,
+    );
+    pin(
+        &PermissionRequest {
+            kind: PermissionKind::InputMonitoring,
+        },
+        r#"{"kind":"input_monitoring"}"#,
+    );
+    pin(
         &PermissionReply {
             screen_recording: Permission::Denied,
+            microphone: Permission::Granted,
+            input_monitoring: Permission::Unknown,
         },
-        r#"{"screen_recording":"denied"}"#,
+        r#"{"screen_recording":"denied","microphone":"granted","input_monitoring":"unknown"}"#,
     );
 }
 
@@ -347,9 +390,9 @@ fn request_and_reply_shapes() {
     pin(
         &PingReply {
             version: "0.0.1".into(),
-            abi: 3,
+            abi: 4,
         },
-        r#"{"version":"0.0.1","abi":3}"#,
+        r#"{"version":"0.0.1","abi":4}"#,
     );
     pin(
         &CoreInfo {
@@ -516,6 +559,13 @@ fn event_shapes() {
         },
         r#"{"k":"evt","t":"library.changed","v":{"reason":"rebuilt"}}"#,
     );
+    pin_event(
+        Event::LibraryChanged {
+            reason: LibraryChange::Recovered,
+            id: Some("01J".into()),
+        },
+        r#"{"k":"evt","t":"library.changed","v":{"reason":"recovered","id":"01J"}}"#,
+    );
     pin(&LibraryChange::Removed, r#""removed""#);
     pin(&LibraryChange::Updated, r#""updated""#);
     pin_event(
@@ -677,4 +727,364 @@ fn edit_event_shapes() {
         },
         r#"{"k":"evt","t":"edit.closed","v":{"session":4,"id":"01J"}}"#,
     );
+}
+
+fn video_item() -> CaptureItem {
+    CaptureItem {
+        kind: CaptureKind::Video,
+        media_path: "/d/Library/01J.showoff/recording.mp4".into(),
+        source_path: "/d/Library/01J.showoff/recording.mp4".into(),
+        duration_ms: Some(12_345),
+        recovered: true,
+        tracks: Some(RecordedTracks {
+            system_audio: true,
+            mic: false,
+            input: true,
+        }),
+        markers: Some(vec![1_000, 4_500]),
+        ..item()
+    }
+}
+
+const VIDEO_ITEM: &str = concat!(
+    r#"{"id":"01J","kind":"video","created_unix_ms":1796053507000,"width_px":600,"#,
+    r#""height_px":400,"scale":2.0,"title":"Safari","source":{"kind":"window","#,
+    r#""app":"Safari","window_title":"Start Page","display":1},"#,
+    r#""bundle_path":"/d/Library/01J.showoff","#,
+    r#""media_path":"/d/Library/01J.showoff/recording.mp4","#,
+    r#""source_path":"/d/Library/01J.showoff/recording.mp4","#,
+    r#""thumb_path":"/d/Library/01J.showoff/thumb.png","edited":false,"bytes":12345,"#,
+    r#""duration_ms":12345,"recovered":true,"#,
+    r#""tracks":{"system_audio":true,"mic":false,"input":true},"markers":[1000,4500]}"#
+);
+
+#[test]
+fn video_capture_item_shape() {
+    pin(&video_item(), VIDEO_ITEM);
+    // An M1 item (no video keys, no `recovered`) still reads, as a still
+    // that is not recovered.
+    let m1 = ITEM.replace(r#","recovered":false"#, "");
+    assert_eq!(serde_json::from_str::<CaptureItem>(&m1).unwrap(), item());
+}
+
+fn recording_state() -> RecordingState {
+    RecordingState {
+        id: "01J".into(),
+        state: RecordingPhase::Recording,
+        target: Target::Display { display: 1 },
+        width_px: 3024,
+        height_px: 1964,
+        started_unix_ms: 1_796_053_507_000,
+        elapsed_ms: 4_200,
+        countdown_ms: None,
+        mic: MicState {
+            enabled: true,
+            device: Some("BuiltInMicrophoneDevice".into()),
+            device_name: Some("MacBook Pro Microphone".into()),
+        },
+        system_audio: true,
+        clicks: true,
+        keys: false,
+        markers: vec![1_000],
+        bytes: 1_048_576,
+    }
+}
+
+const RECORDING_STATE: &str = concat!(
+    r#"{"id":"01J","state":"recording","target":{"kind":"display","display":1},"#,
+    r#""width_px":3024,"height_px":1964,"started_unix_ms":1796053507000,"#,
+    r#""elapsed_ms":4200,"mic":{"enabled":true,"device":"BuiltInMicrophoneDevice","#,
+    r#""device_name":"MacBook Pro Microphone"},"system_audio":true,"clicks":true,"#,
+    r#""keys":false,"markers":[1000],"bytes":1048576}"#
+);
+
+fn audio_device() -> AudioDevice {
+    AudioDevice {
+        id: "BuiltInMicrophoneDevice".into(),
+        name: "MacBook Pro Microphone".into(),
+        default: true,
+        channels: 1,
+    }
+}
+
+const AUDIO_DEVICE: &str = r#"{"id":"BuiltInMicrophoneDevice","name":"MacBook Pro Microphone","default":true,"channels":1}"#;
+
+#[test]
+fn recording_dto_shapes() {
+    pin(&recording_state(), RECORDING_STATE);
+    // Counting down, mic off: the optional keys are left out, not null.
+    let counting = RecordingState {
+        state: RecordingPhase::Countdown,
+        target: Target::Region {
+            display: 1,
+            rect: rect(),
+        },
+        elapsed_ms: 0,
+        countdown_ms: Some(2_500),
+        mic: MicState {
+            enabled: false,
+            device: None,
+            device_name: None,
+        },
+        markers: vec![],
+        bytes: 0,
+        ..recording_state()
+    };
+    pin(
+        &counting,
+        &format!(
+            concat!(
+                r#"{{"id":"01J","state":"countdown","target":{{"kind":"region","display":1,"rect":{}}},"#,
+                r#""width_px":3024,"height_px":1964,"started_unix_ms":1796053507000,"#,
+                r#""elapsed_ms":0,"countdown_ms":2500,"mic":{{"enabled":false}},"#,
+                r#""system_audio":true,"clicks":true,"keys":false,"markers":[],"bytes":0}}"#
+            ),
+            RECT
+        ),
+    );
+    for (phase, name) in [
+        (RecordingPhase::Countdown, "countdown"),
+        (RecordingPhase::Recording, "recording"),
+        (RecordingPhase::Paused, "paused"),
+        (RecordingPhase::Stopping, "stopping"),
+    ] {
+        pin(&phase, &format!("\"{name}\""));
+    }
+    pin(&audio_device(), AUDIO_DEVICE);
+    pin(
+        &RecordedTracks {
+            system_audio: false,
+            mic: true,
+            input: false,
+        },
+        r#"{"system_audio":false,"mic":true,"input":false}"#,
+    );
+    pin(&RecordCodec::Hevc, r#""hevc""#);
+    pin(&RecordCodec::H264, r#""h264""#);
+    for (reason, name) in [
+        (RecordEndReason::Stopped, "stopped"),
+        (RecordEndReason::WindowClosed, "window_closed"),
+        (RecordEndReason::DisplayRemoved, "display_removed"),
+        (RecordEndReason::DiskLow, "disk_low"),
+        (RecordEndReason::StreamFailed, "stream_failed"),
+    ] {
+        pin(&reason, &format!("\"{name}\""));
+    }
+}
+
+#[test]
+fn recording_request_and_reply_shapes() {
+    pin(&RecordPrepareRequest { target: None }, "{}");
+    pin(
+        &RecordPrepareRequest {
+            target: Some(Target::Window { window: 77 }),
+        },
+        r#"{"target":{"kind":"window","window":77}}"#,
+    );
+    pin(
+        &RecordStartRequest {
+            target: Target::Display { display: 1 },
+            mic: None,
+            system_audio: None,
+            countdown_s: None,
+        },
+        r#"{"target":{"kind":"display","display":1}}"#,
+    );
+    pin(
+        &RecordStartRequest {
+            target: Target::LastRegion,
+            mic: Some(true),
+            system_audio: Some(false),
+            countdown_s: Some(3),
+        },
+        r#"{"target":{"kind":"last_region"},"mic":true,"system_audio":false,"countdown_s":3}"#,
+    );
+    pin(&RecordMarkerRequest { label: None }, "{}");
+    pin(
+        &RecordMarkerRequest {
+            label: Some("intro".into()),
+        },
+        r#"{"label":"intro"}"#,
+    );
+    pin(&RecordMarkerReply { at_ms: 4_200 }, r#"{"at_ms":4200}"#);
+    pin(&RecordStatusReply { state: None }, r#"{"state":null}"#);
+    pin(
+        &RecordStatusReply {
+            state: Some(recording_state()),
+        },
+        &format!(r#"{{"state":{RECORDING_STATE}}}"#),
+    );
+    // set_mic: an absent device leaves it, null means the system default.
+    pin(&RecordSetMicRequest::default(), "{}");
+    pin(
+        &RecordSetMicRequest {
+            enabled: Some(false),
+            device: None,
+        },
+        r#"{"enabled":false}"#,
+    );
+    pin(
+        &RecordSetMicRequest {
+            enabled: None,
+            device: Some(None),
+        },
+        r#"{"device":null}"#,
+    );
+    pin(
+        &RecordSetMicRequest {
+            enabled: Some(true),
+            device: Some(Some("USB-Mic".into())),
+        },
+        r#"{"enabled":true,"device":"USB-Mic"}"#,
+    );
+    pin(
+        &AudioDevicesReply {
+            inputs: vec![audio_device()],
+        },
+        &format!(r#"{{"inputs":[{AUDIO_DEVICE}]}}"#),
+    );
+    pin(&AudioDevicesReply { inputs: vec![] }, r#"{"inputs":[]}"#);
+}
+
+#[test]
+fn recording_event_shapes() {
+    pin_event(
+        Event::RecordState { state: None },
+        r#"{"k":"evt","t":"record.state","v":{"state":null}}"#,
+    );
+    pin_event(
+        Event::RecordState {
+            state: Some(recording_state()),
+        },
+        &format!(r#"{{"k":"evt","t":"record.state","v":{{"state":{RECORDING_STATE}}}}}"#),
+    );
+    pin_event(
+        Event::RecordLevels {
+            mic_dbfs: Some(-12.5),
+            system_dbfs: Some(-60.0),
+        },
+        r#"{"k":"evt","t":"record.levels","v":{"mic_dbfs":-12.5,"system_dbfs":-60.0}}"#,
+    );
+    pin_event(
+        Event::RecordLevels {
+            mic_dbfs: None,
+            system_dbfs: Some(-3.25),
+        },
+        r#"{"k":"evt","t":"record.levels","v":{"system_dbfs":-3.25}}"#,
+    );
+    pin_event(
+        Event::RecordFinished {
+            item: video_item(),
+            copied: true,
+            saved_path: None,
+            reason: RecordEndReason::Stopped,
+        },
+        &format!(
+            r#"{{"k":"evt","t":"record.finished","v":{{"item":{VIDEO_ITEM},"copied":true,"reason":"stopped"}}}}"#
+        ),
+    );
+    pin_event(
+        Event::RecordFinished {
+            item: video_item(),
+            copied: false,
+            saved_path: Some("/d/Pictures/a.mp4".into()),
+            reason: RecordEndReason::WindowClosed,
+        },
+        &format!(
+            r#"{{"k":"evt","t":"record.finished","v":{{"item":{VIDEO_ITEM},"copied":false,"saved_path":"/d/Pictures/a.mp4","reason":"window_closed"}}}}"#
+        ),
+    );
+    pin_event(
+        Event::RecordFailed {
+            code: ErrorCode::DiskFull,
+            message: "1.2 GB free".into(),
+            id: None,
+        },
+        r#"{"k":"evt","t":"record.failed","v":{"code":"disk_full","message":"1.2 GB free"}}"#,
+    );
+    pin_event(
+        Event::RecordFailed {
+            code: ErrorCode::Platform,
+            message: "stream failed".into(),
+            id: Some("01J".into()),
+        },
+        r#"{"k":"evt","t":"record.failed","v":{"code":"platform","message":"stream failed","id":"01J"}}"#,
+    );
+    pin_event(
+        Event::AudioDevices {
+            inputs: vec![audio_device()],
+        },
+        &format!(r#"{{"k":"evt","t":"audio.devices","v":{{"inputs":[{AUDIO_DEVICE}]}}}}"#),
+    );
+}
+
+#[test]
+fn recording_settings_validate_and_patch() {
+    let base = settings();
+    assert_eq!(base.record_codec, RecordCodec::Hevc);
+    assert_eq!(base.record_fps, 60);
+    assert!(!base.record_mic && base.record_system_audio && base.record_clicks);
+    assert!(!base.record_keys);
+    assert_eq!(base.record_countdown_s, 0);
+    assert_eq!(base.record_mic_device, None);
+    assert_eq!(base.shortcut_record_stop, None);
+
+    let patched = base
+        .patched(
+            &serde_json::json!({
+                "record_codec": "h264", "record_fps": 30, "record_countdown_s": 5,
+                "record_mic": true, "record_mic_device": "USB-Mic",
+                "shortcut_record_stop": "cmd+shift+s",
+            }),
+            true,
+        )
+        .unwrap();
+    assert_eq!(patched.record_codec, RecordCodec::H264);
+    assert_eq!(patched.record_fps, 30);
+    assert_eq!(patched.record_countdown_s, 5);
+    assert_eq!(patched.record_mic_device.as_deref(), Some("USB-Mic"));
+    assert_eq!(patched.shortcut_record_stop.as_deref(), Some("cmd+shift+s"));
+    let cleared = patched
+        .patched(
+            &serde_json::json!({"record_mic_device": null, "shortcut_record_stop": null}),
+            true,
+        )
+        .unwrap();
+    assert_eq!(cleared.record_mic_device, None);
+    assert_eq!(cleared.shortcut_record_stop, None);
+
+    for bad in [
+        serde_json::json!({"record_codec": "av1"}),
+        serde_json::json!({"record_fps": 24}),
+        serde_json::json!({"record_fps": null}),
+        serde_json::json!({"record_countdown_s": 4}),
+        serde_json::json!({"record_mic": null}),
+        serde_json::json!({"record_mic_device": ""}),
+        serde_json::json!({"shortcut_record_pause": " "}),
+        serde_json::json!({"shortcut_record_marker": 3}),
+    ] {
+        let err = base.patched(&bad, true).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArgument, "{bad}");
+    }
+}
+
+#[test]
+fn an_m1_settings_file_takes_the_recording_defaults() {
+    // What an M1 build wrote: none of the recording keys.
+    let m1 = serde_json::json!({
+        "primary_shortcut": "cmd+shift+3", "copy_after_capture": false,
+        "save_after_capture": true, "show_thumbnail": true, "still_format": "jpeg",
+        "jpeg_quality": 80, "export_dir": "/e", "library_dir": "/e/Library",
+        "retention_days": 30,
+    });
+    let read = settings().patched(&m1, false).unwrap();
+    assert_eq!(read.primary_shortcut, "cmd+shift+3");
+    assert_eq!(read.still_format, StillFormat::Jpeg);
+    assert_eq!(read.retention_days, Some(30));
+    let defaults = settings();
+    assert_eq!(read.record_codec, defaults.record_codec);
+    assert_eq!(read.record_fps, defaults.record_fps);
+    assert_eq!(read.record_system_audio, defaults.record_system_audio);
+    assert_eq!(read.record_clicks, defaults.record_clicks);
+    assert_eq!(read.shortcut_record_marker, None);
 }

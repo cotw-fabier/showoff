@@ -38,7 +38,7 @@ async fn ping_and_info_round_trip_through_the_dispatcher() {
     assert_eq!(reply.abi, ABI_VERSION);
     let info: CoreInfo =
         serde_json::from_value(call(&f.session, Op::CoreInfo, Value::Null).await.unwrap()).unwrap();
-    assert_eq!(info.abi, 3);
+    assert_eq!(info.abi, 4);
     assert_eq!(std::path::Path::new(&info.data_dir), f.dir.path());
 }
 
@@ -129,6 +129,7 @@ async fn every_op_decodes_its_payload_and_reaches_the_core() {
     let f = fixture();
     let unsupported = Some(ErrorCode::Unsupported);
     let not_found = Some(ErrorCode::NotFound);
+    let not_recording = Some(ErrorCode::NotRecording);
     let region =
         json!({"kind": "region", "display": 1, "rect": {"x": 0, "y": 0, "w": 10, "h": 10}});
     // (op, a good payload, the error a good payload gets, takes a payload)
@@ -205,6 +206,46 @@ async fn every_op_decodes_its_payload_and_reaches_the_core() {
         ),
         (Op::EditRevert, json!({"session": 1}), not_found, true),
         (Op::UiRequest, json!({"action": "library.open"}), None, true),
+        (Op::LibraryOpen, json!({"id": "a"}), unsupported, true),
+        (
+            Op::LibraryAckRecovered,
+            json!({"id": "a"}),
+            unsupported,
+            true,
+        ),
+        // Recording: no recorder yet (M2 phase A). Payloads of all-optional
+        // keys ignore unknown ones, so they have no malformed case here.
+        (
+            Op::RecordPrepare,
+            json!({"target": region}),
+            unsupported,
+            false,
+        ),
+        (
+            Op::RecordStart,
+            json!({"target": region, "mic": true}),
+            unsupported,
+            true,
+        ),
+        (Op::RecordPause, Value::Null, not_recording, false),
+        (Op::RecordResume, Value::Null, not_recording, false),
+        (Op::RecordStop, Value::Null, not_recording, false),
+        (Op::RecordDiscard, Value::Null, not_recording, false),
+        (Op::RecordRestart, Value::Null, not_recording, false),
+        (
+            Op::RecordMarker,
+            json!({"label": "x"}),
+            not_recording,
+            false,
+        ),
+        (Op::RecordStatus, Value::Null, None, false),
+        (
+            Op::RecordSetMic,
+            json!({"enabled": true, "device": null}),
+            not_recording,
+            false,
+        ),
+        (Op::AudioDevices, Value::Null, unsupported, false),
     ];
     // `hotkey.unregister` needs a main run loop to answer; its decoding is
     // covered below with the malformed payload.
@@ -229,6 +270,29 @@ async fn every_op_decodes_its_payload_and_reaches_the_core() {
             );
         }
     }
+    // The all-optional payloads: empty means `{}`, a wrong type is refused.
+    for (op, bad, expected) in [
+        (Op::RecordPrepare, json!({"target": 5}), unsupported),
+        (Op::RecordMarker, json!({"label": 5}), not_recording),
+        (Op::RecordSetMic, json!({"device": 5}), not_recording),
+    ] {
+        let err = call(&f.session, op, bad).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArgument, "{}", op.name());
+        for empty in [&b""[..], b" ", b"null", b"{}"] {
+            let Envelope::Response { err, .. } = f.session.call(1, op as u32, empty.to_vec()).await
+            else {
+                panic!("expected a response");
+            };
+            assert_eq!(
+                err.map(|e| e.code),
+                expected,
+                "{} with {empty:?}",
+                op.name()
+            );
+        }
+    }
+    let status = call(&f.session, Op::RecordStatus, Value::Null).await;
+    assert_eq!(status.unwrap(), json!({"state": null}));
     let bad = call(&f.session, Op::HotkeyUnregister, json!({})).await;
     assert_eq!(bad.unwrap_err().code, ErrorCode::InvalidArgument);
     let Envelope::Response { err, .. } = f
@@ -266,6 +330,8 @@ async fn the_real_library_answers_through_the_dispatcher() {
         (Op::LibraryGet, json!({"id": "nope"})),
         (Op::LibraryDelete, json!({"id": "nope"})),
         (Op::LibraryReveal, json!({"id": "nope"})),
+        (Op::LibraryOpen, json!({"id": "nope"})),
+        (Op::LibraryAckRecovered, json!({"id": "nope"})),
         (Op::ExportRun, json!({"id": "nope", "destination": "file"})),
     ] {
         let err = call(&session, op, payload).await.unwrap_err();

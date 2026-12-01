@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{CoreError, ErrorCode};
+use crate::{CoreError, ErrorCode, RecordCodec, RecordedTracks};
 
 /// A rectangle in points. Global rects use CoreGraphics global space: origin
 /// at the top-left of the main display, y down.
@@ -124,6 +124,10 @@ pub struct CaptureSource {
 }
 
 /// One capture in the library.
+///
+/// For a video, `media_path` and `source_path` are `recording.mp4`,
+/// `thumb_path` the thumbnail, and `width_px` / `height_px` the video's
+/// pixel size.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CaptureItem {
     /// The library id.
@@ -157,6 +161,19 @@ pub struct CaptureItem {
     pub edited: bool,
     /// Size of the source media in bytes.
     pub bytes: u64,
+    /// A video's length in milliseconds. Absent for stills.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    /// Whether this is a recording finished by crash recovery that the user
+    /// has not acknowledged yet (`library.ack_recovered`). False for stills.
+    #[serde(default)]
+    pub recovered: bool,
+    /// Which tracks a video holds. Absent for stills.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tracks: Option<RecordedTracks>,
+    /// A video's markers, in video time in milliseconds. Absent for stills.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub markers: Option<Vec<u64>>,
 }
 
 /// An image format for stills.
@@ -202,13 +219,38 @@ pub struct Settings {
     pub library_dir: String,
     /// Delete captures older than this many days; `null` keeps them.
     pub retention_days: Option<u32>,
+    /// The video codec of recordings.
+    pub record_codec: RecordCodec,
+    /// Recording frame rate: 30 or 60.
+    pub record_fps: u32,
+    /// Record the microphone.
+    pub record_mic: bool,
+    /// The microphone (an [`crate::AudioDevice`] id); `null` follows the
+    /// system default.
+    pub record_mic_device: Option<String>,
+    /// Record system audio.
+    pub record_system_audio: bool,
+    /// Countdown before a recording starts, in seconds: 0, 3 or 5.
+    pub record_countdown_s: u32,
+    /// Put clicks and scrolls in the input track (needs Input Monitoring).
+    pub record_clicks: bool,
+    /// Put key presses in the input track, for keystroke display.
+    pub record_keys: bool,
+    /// Global shortcut that stops a recording; `null` is unbound.
+    pub shortcut_record_stop: Option<String>,
+    /// Global shortcut that pauses and resumes a recording; `null` is
+    /// unbound.
+    pub shortcut_record_pause: Option<String>,
+    /// Global shortcut that drops a marker; `null` is unbound.
+    pub shortcut_record_marker: Option<String>,
     /// The last region captured, for "last region again".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_region: Option<DisplayRegion>,
 }
 
 impl Settings {
-    /// The settings a fresh install starts with (wave decisions 3 and 4).
+    /// The settings a fresh install starts with (M1a decisions 3 and 4, M2
+    /// contract).
     /// The two directories depend on the data root, so the caller gives them.
     pub fn defaults(export_dir: impl Into<String>, library_dir: impl Into<String>) -> Self {
         Self {
@@ -221,6 +263,17 @@ impl Settings {
             export_dir: export_dir.into(),
             library_dir: library_dir.into(),
             retention_days: None,
+            record_codec: RecordCodec::Hevc,
+            record_fps: 60,
+            record_mic: false,
+            record_mic_device: None,
+            record_system_audio: true,
+            record_countdown_s: 0,
+            record_clicks: true,
+            record_keys: false,
+            shortcut_record_stop: None,
+            shortcut_record_pause: None,
+            shortcut_record_marker: None,
             last_region: None,
         }
     }
@@ -228,7 +281,8 @@ impl Settings {
     /// These settings with the keys of `patch` replaced (`settings.set`).
     ///
     /// `patch` is a JSON object, or `null` for no change. A key given as
-    /// `null` clears an optional setting (`retention_days`, `last_region`).
+    /// `null` clears an optional setting (`retention_days`, `last_region`,
+    /// `record_mic_device`, the `shortcut_record_…` keys).
     /// Unknown keys are an error when `strict`, and ignored otherwise (for
     /// reading a settings file written by a newer version).
     pub fn patched(&self, patch: &Value, strict: bool) -> Result<Settings, CoreError> {
@@ -273,8 +327,34 @@ impl Settings {
         "export_dir",
         "library_dir",
         "retention_days",
+        "record_codec",
+        "record_fps",
+        "record_mic",
+        "record_mic_device",
+        "record_system_audio",
+        "record_countdown_s",
+        "record_clicks",
+        "record_keys",
+        "shortcut_record_stop",
+        "shortcut_record_pause",
+        "shortcut_record_marker",
         "last_region",
     ];
+
+    /// The optional global shortcuts, by settings key.
+    pub fn record_shortcuts(&self) -> [(&'static str, Option<&str>); 3] {
+        [
+            ("shortcut_record_stop", self.shortcut_record_stop.as_deref()),
+            (
+                "shortcut_record_pause",
+                self.shortcut_record_pause.as_deref(),
+            ),
+            (
+                "shortcut_record_marker",
+                self.shortcut_record_marker.as_deref(),
+            ),
+        ]
+    }
 
     /// Check the ranges serde cannot express.
     pub fn validate(&self) -> Result<(), CoreError> {
@@ -287,6 +367,27 @@ impl Settings {
         }
         if self.export_dir.is_empty() || self.library_dir.is_empty() {
             return invalid("settings: export_dir and library_dir must not be empty");
+        }
+        if !matches!(self.record_fps, 30 | 60) {
+            return invalid("settings: record_fps must be 30 or 60");
+        }
+        if !matches!(self.record_countdown_s, 0 | 3 | 5) {
+            return invalid("settings: record_countdown_s must be 0, 3 or 5");
+        }
+        if self
+            .record_mic_device
+            .as_deref()
+            .is_some_and(|device| device.is_empty())
+        {
+            return invalid("settings: record_mic_device is empty (use null for the default)");
+        }
+        for (key, shortcut) in self.record_shortcuts() {
+            if shortcut.is_some_and(|s| s.trim().is_empty()) {
+                return Err(CoreError::new(
+                    ErrorCode::InvalidArgument,
+                    format!("settings: {key} is empty (use null to unbind)"),
+                ));
+            }
         }
         Ok(())
     }
@@ -310,6 +411,10 @@ pub enum Permission {
 pub enum PermissionKind {
     /// Screen Recording.
     ScreenRecording,
+    /// Microphone.
+    Microphone,
+    /// Input Monitoring (clicks, scrolls and keys in the input track).
+    InputMonitoring,
 }
 
 /// Reply to `core.info`.
@@ -337,6 +442,10 @@ pub struct PermissionRequest {
 pub struct PermissionReply {
     /// Screen Recording.
     pub screen_recording: Permission,
+    /// Microphone.
+    pub microphone: Permission,
+    /// Input Monitoring.
+    pub input_monitoring: Permission,
 }
 
 /// Reply to `capture.content`.
@@ -404,8 +513,8 @@ pub struct LibraryListReply {
     pub total: u32,
 }
 
-/// Names a capture. Payload of `library.get`, `library.delete` and
-/// `library.reveal`.
+/// Names a capture. Payload of `library.get`, `library.delete`,
+/// `library.reveal`, `library.open` and `library.ack_recovered`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemId {
     /// The library id.
@@ -422,7 +531,8 @@ pub enum ExportDestination {
     File,
 }
 
-/// Payload of `export.run`.
+/// Payload of `export.run`. For a video, `clipboard` puts the file on the
+/// pasteboard and `file` copies the MP4; `format` and `quality` are ignored.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExportRequest {
     /// The capture to export.
@@ -472,6 +582,8 @@ pub enum LibraryChange {
     Updated,
     /// The index was rebuilt; reload everything.
     Rebuilt,
+    /// An unfinished recording was finished by crash recovery.
+    Recovered,
 }
 
 /// The reply to an op that has nothing to say: `{}`.
