@@ -1,8 +1,8 @@
 # ShowOff: product and architecture spec
 
-Status: DRAFT 0.6, 2026-12-01. Not yet approved. Revised after M0 to M3;
-items marked **[M0]** to **[M3]** were measured there, with evidence in
-`docs/notes/M0.md` to `docs/notes/M3.md`.
+Status: DRAFT 0.7, 2026-12-01. Not yet approved. Revised after M0 to M5;
+items marked **[M0]** to **[M5]** were measured or decided there, with
+evidence in `docs/notes/M0.md` to `docs/notes/M5.md`.
 
 ## 1. What ShowOff is
 
@@ -318,6 +318,19 @@ user grants it.
   (the editable master). **This is the hook for instant share:** a later
   "baked" sink can write a cursor-included, ready-to-send file in parallel
   without touching the master path.
+- **Live shows [M5].** A show records each live source (display, window,
+  region; deduplicated by target) through its own `SCStream` and encoder on
+  one host clock, video only, with mic and system audio on the first
+  source (a display is put first, so a closed window cannot end the
+  audio). Pause applies one host time to every source; a source that fails
+  ends alone. Each source has its own input track with its own
+  `capture_frame` records. Measured on an M4 Max: six 1080p sources at
+  60 fps with no pipeline drop, and encoder sessions are not the limit (16
+  held at once); ScreenCaptureKit delivery is. Because that machine has a
+  second media engine most Macs lack, **the limits are half of what it
+  sustained**: at most three live sources, and 60 fps only while the
+  sources together are at most three 1080p frames of pixels, else 30 fps
+  (a single 4K source records at 30).
 
 ### 5.3 Input track
 
@@ -402,6 +415,24 @@ timeline, compositor and exporter, and **craft-libs** for codecs and formats.
   clock, output and input latency included (measured -1.1 ms on the
   built-in speaker and mic). Imported videos are probed from their headers
   only.
+- **Live shows [M5].** A show is a library item with a plan (`show.json`:
+  scenes, each a slide, clip, display, window or region with a number key)
+  and, once recorded, a video document of kind `show` with no primary: its
+  frame is the output, like a storyboard's. Recording writes a switch log
+  as it goes (so a crash keeps the cut), stamped with each key's host time;
+  stopping builds the cut like a narration pass. Every live source is a
+  media entry with `show_offset_us` (the show time of its first frame) and
+  an **angle**; show time is `source_at(t) + show_offset_us` on every clip
+  (a hold with a negative source range covers the fraction of a frame
+  before a source's first frame), so `switch_angle`, `cut` and `roll` keep
+  any segment in sync. Mic, system and voice tracks are **sync-locked** to
+  the program: a rippling edit of the program applies the same ripple to
+  them (never a stretch); angle edits and lifts leave them alone. Each live
+  angle draws its own cursor from its own input track, only while it is on
+  the program. The editor's angle grid is its own engine scene in show
+  time, one decoder thread per angle kept open between refreshes; the
+  preview starts the next angle's decoder up to 500 ms before a cut (this
+  took cuts from 1.5 to 1.9 % dropped frames to none).
 - Where the engine lacks something we need (for example a cursor layer driven
   by the input track), the order of preference is: express it with existing
   engine features, then contribute upstream, then carry a small patch.
@@ -487,6 +518,15 @@ playing 1.1 GB, 1.38 GB with the camera zoomed. Export of a 30 s 1080p edit:
 HEVC 6.8 s, H.264 1080p 6.9 s, 720p 10.3 s, GIF 720p 4.3 s, WebP 720p
 3.6 s, M4A 0.4 s.
 
+Measured in M5 **[M5]** (M4 Max, under load, so upper bounds): show start
+to every source's first frame 167 ms for one source to 467 ms for six,
+stop 61 to 164 ms; sources in step within one capture interval (0 to
+21 ms); an angle edit synced in 0.35 ms (1.2 ms worst) on a 30-minute show
+of 201 clips; the angle grid of four 1080p angles refreshes in 13 to 16 ms
+while playing (30 ms worst) and 67 ms after a random jump (126 ms worst,
+four decoders seeking at once), with no program frame dropped at 14
+refreshes a second.
+
 ## 7. Milestones
 
 Large objective waves are **M-waves**. Each is carried out as timestamp
@@ -504,8 +544,9 @@ exit criteria.
 | **M3** | Video editor | Timeline, trim / split / ripple, keyframed annotations, cursor effects, auto zoom, keyframed crop, export presets and render queue |
 | **M4** | Narration and storyboard | Voiceover with punch-in; import images and videos from disk into the library and onto the timeline; arrange slides, then record live narration and annotation over them |
 | **M5** | Live show | Pre-arranged scenes switched by hotkey during recording, with every source kept editable |
-| **M6** | Webcam module | Its own capture, track, live flow and editing, built for later background removal |
-| **M7** | Linux | X11, then Wayland (portal + PipeWire); overlays rewritten for the platform |
+| **M6** | Live annotation | Draw over the screen anywhere, with or without a recording (for example while screen sharing in a webinar): a hotkey toggles a click-through overlay into drawing mode; the annotation tools and keys; clear on command and fading strokes; laser pointer, spotlight and zoom lens; drawings over a window follow it; while a recording or show runs, every stroke is also kept as an editable annotation in that source's time |
+| **M7** | Webcam module | Its own capture, track, live flow and editing, built for later background removal |
+| **M8** | Linux | X11, then Wayland (portal + PipeWire); overlays rewritten for the platform |
 
 M0 spikes:
 
@@ -569,7 +610,7 @@ files are kept as upstream requires.
    the input track has positions but no images and the renderer draws a
    standard arrow.
 
-## 11. Roadmap after M7
+## 11. Roadmap after M8
 
 Upload destinations and share links; destination and effect plugins; instant
 share; webcam background removal; virtual camera and live streaming for
@@ -644,3 +685,24 @@ Taken in M4 (`docs/notes/WAVE_20261201002821.md`, decisions 1 to 11):
 19. Voiceover records from the playhead with a pre-roll and overwrites the
     voice track in its range, never rippling; unused takes are deleted when
     the editor closes.
+
+Taken in M5 (`docs/notes/WAVE_20261201054417.md`, decisions 1 to 11):
+
+20. A show is a library item that copies its slides and clips into its
+    bundle; recording one records every live source in full, deduplicated
+    by target, and a second recording replaces the cut in one undo step
+    (the earlier take's sources are deleted when nothing uses them).
+21. Scene switches are stamped with the host time of the key that caused
+    them. Global shortcuts (⌃⌥1–9, ⌃⌥→ / ←, ⌃⌥P, ⌃⌥S) are registered by
+    the core only while a show runs; the stage window takes plain keys;
+    the HUD's key mode takes digits.
+22. The stage window shows slide and clip scenes; Swift orders it out for
+    live scenes, straight from `show.state`, and brings a window scene's
+    app forward. With the optional Accessibility permission (asked only on
+    the user's click) the exact window is raised.
+23. After a show the cut is edited by angle: `1`–`9` cut while playing and
+    switch while paused, cut lines roll without ripple, and mic, system
+    and voice audio are sync-locked to the program.
+24. Show limits are set for the average Mac, at half of what an M4 Max
+    sustained: three live sources, 60 fps up to three 1080p frames of
+    pixels, else 30 fps.

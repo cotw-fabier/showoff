@@ -5,7 +5,7 @@ The convention is labyrinth's, adapted for ShowOff.
 ## M-waves and timestamp waves
 
 - An **M-wave** is a large objective from `docs/spec/SPEC.md` section 7
-  (M0 to M7). Each has `docs/notes/M<n>.md`: its exit criteria, the timestamp
+  (M0 to M8). Each has `docs/notes/M<n>.md`: its exit criteria, the timestamp
   waves that carried it out, and its outcome.
 - A **timestamp wave** is one planned batch of work inside an M-wave. It is
   named by the time its plan was created, to the second, in local time:
