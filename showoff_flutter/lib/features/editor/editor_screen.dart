@@ -294,7 +294,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             child: _Toolbar(c: _c, onSaveAs: _saveAs),
           ),
           Divider(height: 1, thickness: 1, color: colors.border),
-          _StyleBar(c: _c),
+          EditorStyleBar(c: _c),
           Divider(height: 1, thickness: 1, color: colors.border),
           Expanded(child: _canvas(colors)),
           Divider(height: 1, thickness: 1, color: colors.border),
@@ -379,10 +379,14 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                       ),
                     ),
                   CustomPaint(
-                    painter: _ChromePainter(c: _c, view: view, colors: colors),
+                    painter: EditorChromePainter(
+                      c: _c,
+                      view: view,
+                      colors: colors,
+                    ),
                   ),
                   if (_c.textEdit != null)
-                    _InlineText(
+                    EditorInlineText(
                       key: ValueKey(_c.textEdit),
                       edit: _c.textEdit!,
                       view: view,
@@ -396,7 +400,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                       left: 12,
                       right: 12,
                       top: 10,
-                      child: _Banner(
+                      child: EditorBanner(
                         'Approximate preview: $_textureProblem. '
                         'Copy and Save still render the real picture.',
                       ),
@@ -461,12 +465,15 @@ class _RectClipper extends CustomClipper<Rect> {
 }
 
 /// The selection frame and its handles, and the crop frame.
-class _ChromePainter extends CustomPainter {
-  _ChromePainter({required this.c, required this.view, required this.colors})
-    : bounds = c.selectedBounds,
-      handles = c.handles,
-      crop = c.tool == EditorTool.crop ? c.cropDraft : null,
-      cropHandles = c.cropHandles;
+class EditorChromePainter extends CustomPainter {
+  EditorChromePainter({
+    required this.c,
+    required this.view,
+    required this.colors,
+  }) : bounds = c.selectedBounds,
+       handles = c.handles,
+       crop = c.tool == EditorTool.crop ? c.cropDraft : null,
+       cropHandles = c.cropHandles;
 
   final EditorController c;
   final EditorView view;
@@ -563,12 +570,12 @@ class _ChromePainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_ChromePainter old) => true;
+  bool shouldRepaint(EditorChromePainter old) => true;
 }
 
 /// The field text is typed in, over the picture where the text will be.
-class _InlineText extends StatefulWidget {
-  const _InlineText({
+class EditorInlineText extends StatefulWidget {
+  const EditorInlineText({
     super.key,
     required this.edit,
     required this.view,
@@ -580,10 +587,10 @@ class _InlineText extends StatefulWidget {
   final ValueChanged<String> onDone;
 
   @override
-  State<_InlineText> createState() => _InlineTextState();
+  State<EditorInlineText> createState() => _EditorInlineTextState();
 }
 
-class _InlineTextState extends State<_InlineText> {
+class _EditorInlineTextState extends State<EditorInlineText> {
   late final _text = TextEditingController(text: widget.edit.initial);
   late final _node = FocusNode(onKeyEvent: _onKey);
   var _done = false;
@@ -701,8 +708,9 @@ class _InlineTextState extends State<_InlineText> {
   }
 }
 
-class _Banner extends StatelessWidget {
-  const _Banner(this.text);
+/// A one-line notice across the top of the picture.
+class EditorBanner extends StatelessWidget {
+  const EditorBanner(this.text, {super.key});
 
   final String text;
 
@@ -746,7 +754,7 @@ class _Toolbar extends StatelessWidget {
               child: Row(
                 children: [
                   for (final tool in EditorTool.values)
-                    _ToolButton(
+                    EditorToolButton(
                       tool: tool,
                       selected: c.tool == tool,
                       onTap: ready ? () => c.setTool(tool) : null,
@@ -756,13 +764,13 @@ class _Toolbar extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 8),
-          _IconAction(
+          EditorIconAction(
             icon: Icons.undo,
             label: 'Undo',
             keys: '⌘Z',
             onTap: ready && c.canUndo ? c.undo : null,
           ),
-          _IconAction(
+          EditorIconAction(
             icon: Icons.redo,
             label: 'Redo',
             keys: '⇧⌘Z',
@@ -792,26 +800,39 @@ class _Toolbar extends StatelessWidget {
   }
 }
 
-class _ToolButton extends StatelessWidget {
-  const _ToolButton({
+/// A toolbar button for one tool, showing its key.
+class EditorToolButton extends StatelessWidget {
+  const EditorToolButton({
+    super.key,
     required this.tool,
     required this.selected,
     required this.onTap,
+    this.keyLabel,
   });
 
+  /// The tool.
   final EditorTool tool;
+
+  /// Whether it is the armed tool.
   final bool selected;
+
+  /// Arms the tool.
   final VoidCallback? onTap;
+
+  /// The key shown, when a window binds the tool to another key than its
+  /// own ([EditorTool.keyLabel]).
+  final String? keyLabel;
 
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
+    final keyLabel = this.keyLabel ?? tool.keyLabel;
     return Tooltip(
-      message: '${tool.label} (${tool.keyLabel})',
+      message: '${tool.label} ($keyLabel)',
       child: Semantics(
         button: true,
         selected: selected,
-        label: '${tool.label}, key ${tool.keyLabel}',
+        label: '${tool.label}, key $keyLabel',
         child: MouseRegion(
           cursor: SystemMouseCursors.click,
           child: GestureDetector(
@@ -838,7 +859,7 @@ class _ToolButton extends StatelessWidget {
                       color: selected ? c.accent : c.text,
                     ),
                     Text(
-                      tool.keyLabel,
+                      keyLabel,
                       style: TextStyle(
                         fontSize: 9.5,
                         height: 1.1,
@@ -856,8 +877,10 @@ class _ToolButton extends StatelessWidget {
   }
 }
 
-class _IconAction extends StatelessWidget {
-  const _IconAction({
+/// A toolbar icon button with a tooltip naming its key.
+class EditorIconAction extends StatelessWidget {
+  const EditorIconAction({
+    super.key,
     required this.icon,
     required this.label,
     required this.keys,
@@ -902,8 +925,8 @@ class _IconAction extends StatelessWidget {
 
 /// The style of the selection or of the armed tool; or what the crop tool
 /// does.
-class _StyleBar extends StatelessWidget {
-  const _StyleBar({required this.c});
+class EditorStyleBar extends StatelessWidget {
+  const EditorStyleBar({super.key, required this.c});
 
   final EditorController c;
 
@@ -1161,7 +1184,7 @@ class _StatusBar extends StatelessWidget {
             ),
           const SizedBox(width: 14),
           if (c.ready) ...[
-            _IconAction(
+            EditorIconAction(
               icon: Icons.remove,
               label: 'Zoom Out',
               keys: '⌘-',
@@ -1175,7 +1198,7 @@ class _StatusBar extends StatelessWidget {
                 style: small,
               ),
             ),
-            _IconAction(
+            EditorIconAction(
               icon: Icons.add,
               label: 'Zoom In',
               keys: '⌘+',

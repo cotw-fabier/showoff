@@ -6,11 +6,22 @@ import 'package:showoff_core_fake/showoff_core_fake.dart';
 import 'package:test/test.dart';
 
 void main() {
-  coreApiConformance('fake', () async => FakeCore(), captureMustWork: true);
+  Future<CaptureItem> video(CoreApi core) async => (core as FakeCore).addItem(
+    title: 'Conformance recording',
+    kind: CaptureKind.video,
+    durationMs: 10000,
+  );
+  coreApiConformance(
+    'fake',
+    () async => FakeCore(),
+    captureMustWork: true,
+    makeVideo: video,
+  );
   coreApiConformance(
     'fake, seeded',
     () async => FakeCore.seeded(),
     captureMustWork: true,
+    makeVideo: video,
   );
 
   group('FakeCore', _fakeOnly);

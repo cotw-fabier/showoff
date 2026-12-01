@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -7,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:showoff_core_api/showoff_core_api.dart';
 import 'package:showoff_core_fake/showoff_core_fake.dart';
 import 'package:showoff_flutter/app/platform_bridge.dart';
+import 'package:showoff_flutter/features/export/export_panel.dart';
 import 'package:showoff_flutter/features/library/library_controller.dart';
 import 'package:showoff_flutter/features/library/library_view.dart';
 
@@ -414,9 +416,8 @@ void main() {
   });
 
   group('recordings', () {
-    testWidgets('a video shows its length and opens in the player', (
-      tester,
-    ) async {
+    testWidgets('a video shows its length, edits in the video editor and '
+        'opens in the player with ⌘O', (tester) async {
       final core = FakeCore.seeded(count: 2);
       final video = core.addItem(
         title: 'Screen recording',
@@ -427,25 +428,28 @@ void main() {
       expect(container.read(libraryProvider).selectedId, video.id);
       expect(find.text('1:02:03'), findsOneWidget);
       expect(semanticsLabelled('Video, 1:02:03'), findsOneWidget);
-      expect(find.text('Open'), findsOneWidget, reason: 'not Edit');
-      expect(find.text('Edit'), findsNothing);
+      expect(find.text('Edit'), findsOneWidget);
+      expect(find.text('Open in Player'), findsOneWidget);
+      expect(find.text('Export…'), findsOneWidget);
 
       await press(tester, LogicalKeyboardKey.space);
       expect(find.textContaining('1:02:03 · '), findsWidgets);
       await press(tester, LogicalKeyboardKey.escape);
 
       await press(tester, LogicalKeyboardKey.enter);
+      expect(core.uiRequests.single.action, UiAction.editorOpen);
+      expect(core.uiRequests.single.args['id'], video.id);
+      expect(core.opened, isEmpty);
+
+      await pressCommand(tester, LogicalKeyboardKey.keyO);
       expect(core.opened, [video.id]);
-      expect(core.uiRequests, isEmpty, reason: 'no still editor');
-      expect(core.sessions, isEmpty);
       expect(find.textContaining('in the default player'), findsOneWidget);
 
-      // A still still opens the editor.
+      // A still has no player action.
       await press(tester, LogicalKeyboardKey.arrowRight);
-      expect(find.text('Edit'), findsOneWidget);
-      await tester.tap(find.text('Edit'));
-      await tester.pumpAndSettle();
-      expect(core.uiRequests.single.action, UiAction.editorOpen);
+      expect(find.text('Open in Player'), findsNothing);
+      await pressCommand(tester, LogicalKeyboardKey.keyO);
+      expect(core.opened, [video.id]);
     });
 
     testWidgets('copy, save as, reveal and delete work on a video', (
@@ -483,10 +487,11 @@ void main() {
       expect(find.text('Recovered'), findsOneWidget);
       expect(find.text('Dismiss Recovered'), findsNothing);
 
-      // Select it (it is the newest), then open it.
+      // Select it (it is the newest), then open it in the player. (Opening
+      // it in the editor acknowledges it too: the router does.)
       await press(tester, LogicalKeyboardKey.home);
       expect(find.text('Dismiss Recovered'), findsOneWidget);
-      await press(tester, LogicalKeyboardKey.enter);
+      await pressCommand(tester, LogicalKeyboardKey.keyO);
       expect(core.opened, [item.id]);
       expect(core.items.firstWhere((i) => i.id == item.id).recovered, isFalse);
       expect(find.text('Recovered'), findsNothing);
@@ -534,6 +539,78 @@ void main() {
       expect(formatDuration(7400), '0:07');
       expect(formatDuration(750000), '12:30');
       expect(formatDuration(3723000), '1:02:03');
+    });
+  });
+
+  group('edited recordings', () {
+    Future<CaptureItem> edited(FakeCore core) async {
+      final item = core.addItem(title: 'Demo', kind: CaptureKind.video);
+      final s = await core.videoOpen(item.id);
+      await core.videoApply(s.session, const SplitCommand(atUs: 1000000));
+      return core.videoClose(s.session);
+    }
+
+    testWidgets('copy renders first; once exported the tile says so and a '
+        'drag hands over the export', (tester) async {
+      final core = FakeCore();
+      final item = await edited(core);
+      final bridge = FakeBridge();
+      await pumpWindow(tester, core, const LibraryView(), bridge: bridge);
+      expect(find.text('Edited'), findsOneWidget);
+      await pressCommand(tester, LogicalKeyboardKey.keyC);
+      expect(core.jobs.single.destination, JobDestination.clipboard);
+      expect(find.textContaining('it is copied when done'), findsOneWidget);
+      core.advanceExports(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      expect(core.clipboard, [item.id]);
+      expect(find.text('Exported'), findsOneWidget);
+      await tester.drag(find.text('Demo'), const Offset(40, 0));
+      await tester.pumpAndSettle();
+      expect(bridge.dragged.single, [core.jobs.single.path]);
+      await press(tester, LogicalKeyboardKey.space);
+      expect(find.textContaining('Exported Demo'), findsOneWidget);
+    });
+
+    testWidgets('⇧⌘E opens the export panel; Export queues it', (tester) async {
+      final core = FakeCore();
+      final item = core.addItem(title: 'Demo', kind: CaptureKind.video);
+      await pumpWindow(tester, core, const LibraryView());
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyE);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      await tester.pumpAndSettle();
+      expect(find.byType(ExportPanel), findsOneWidget);
+      await tester.tap(find.byKey(ExportPanel.exportKey));
+      await tester.pumpAndSettle();
+      expect(core.jobs.single.itemId, item.id);
+      expect(find.textContaining('⌥⌘E shows the exports'), findsOneWidget);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyE);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      await tester.pumpAndSettle();
+      expect(core.uiRequests.last.action, UiAction.exportQueue);
+    });
+
+    testWidgets('the context menu has Edit, Open in Default Player and '
+        'Export', (tester) async {
+      final core = FakeCore();
+      final item = core.addItem(title: 'Demo', kind: CaptureKind.video);
+      await pumpWindow(tester, core, const LibraryView());
+      await tester.tap(find.text('Demo'), buttons: kSecondaryButton);
+      await tester.pumpAndSettle();
+      expect(find.text('Export…'), findsWidgets);
+      await tester.tap(find.text('Open in Default Player'));
+      await tester.pumpAndSettle();
+      expect(core.opened, [item.id]);
+      await tester.tap(find.text('Demo'), buttons: kSecondaryButton);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Edit').last);
+      await tester.pumpAndSettle();
+      expect(core.uiRequests.single.args['id'], item.id);
     });
   });
 }

@@ -22,11 +22,14 @@ void main() {
     expect(find.widgetWithText(TextField, core.settings.exportDir), findsOne);
     expect(find.widgetWithText(TextField, core.settings.libraryDir), findsOne);
     final boxes = tester.widgetList<Checkbox>(find.byType(Checkbox));
-    // Copy, save, thumbnail; system audio, mic; clicks, keys.
+    // Copy, save, thumbnail; system audio, mic; clicks, keys; click rings,
+    // hide idle cursor.
     expect(boxes.map((b) => b.value), [
       true,
       false,
       true,
+      true,
+      false,
       true,
       false,
       true,
@@ -334,5 +337,33 @@ void main() {
       ]);
       expect(find.text('Granted'), findsNWidgets(3));
     });
+  });
+
+  testWidgets('the editor defaults and the default video preset reach the '
+      'core', (tester) async {
+    final core = FakeCore();
+    await pumpWindow(tester, core, const SettingsView(), size: size);
+    expect(find.text('1.0×'), findsOneWidget);
+    expect(find.text('50 %'), findsOneWidget);
+    await tester.tap(find.text('Show rings at clicks'));
+    await tester.tap(find.text('Hide the cursor when it stops moving'));
+    await tester.pumpAndSettle();
+    expect(core.settings.editorClickRings, isFalse);
+    expect(core.settings.editorHideIdleCursor, isTrue);
+
+    final slider = find.descendant(
+      of: find.byKey(const ValueKey('settings.editorCursorSize')),
+      matching: find.byType(Slider),
+    );
+    await tester.drag(slider, const Offset(400, 0));
+    await tester.pumpAndSettle();
+    expect(core.settings.editorCursorSize, 3);
+
+    expect(find.text('MP4 – source'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('settings.exportPreset')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('GIF – 480p 10 fps').last);
+    await tester.pumpAndSettle();
+    expect(core.settings.exportPreset, 'gif-480p');
   });
 }

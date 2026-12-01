@@ -51,6 +51,29 @@ abstract final class _Op {
   static const recordStatus = 98;
   static const recordSetMic = 99;
   static const audioDevices = 100;
+  static const videoOpen = 110;
+  static const videoApply = 111;
+  static const videoEndGesture = 112;
+  static const videoUndo = 113;
+  static const videoRedo = 114;
+  static const videoAttachTexture = 115;
+  static const videoClose = 116;
+  static const videoHitTest = 117;
+  static const videoRevert = 118;
+  static const videoPlay = 119;
+  static const videoPause = 120;
+  static const videoSeek = 121;
+  static const videoStep = 122;
+  static const videoWaveform = 123;
+  static const videoFilmstrip = 124;
+  static const exportPresets = 130;
+  static const exportPresetSave = 131;
+  static const exportPresetDelete = 132;
+  static const exportEnqueue = 133;
+  static const exportJobs = 134;
+  static const exportCancel = 135;
+  static const exportRetry = 136;
+  static const exportRemove = 137;
 }
 
 /// The core that lives in Rust.
@@ -386,6 +409,156 @@ final class RealCore implements CoreApi {
         AudioDevice.fromJson((d as Map).cast<String, Object?>()),
     ];
   }
+
+  Future<VideoState> _video(int op, Map<String, Object?> payload) async =>
+      VideoState.fromJson(await _callMap(op, payload));
+
+  @override
+  Future<VideoState> videoOpen(String id) => _video(_Op.videoOpen, {'id': id});
+
+  @override
+  Future<VideoState> videoApply(
+    int session,
+    VideoCommand command, {
+    int? gesture,
+  }) => _video(_Op.videoApply, {
+    'session': session,
+    'command': command.toJson(),
+    'gesture': ?gesture,
+  });
+
+  @override
+  Future<VideoState> videoEndGesture(int session) =>
+      _video(_Op.videoEndGesture, {'session': session});
+
+  @override
+  Future<VideoState> videoUndo(int session) =>
+      _video(_Op.videoUndo, {'session': session});
+
+  @override
+  Future<VideoState> videoRedo(int session) =>
+      _video(_Op.videoRedo, {'session': session});
+
+  @override
+  Future<void> videoAttachTexture(int session, int texture) =>
+      _call(_Op.videoAttachTexture, {'session': session, 'texture': texture});
+
+  @override
+  Future<CaptureItem> videoClose(int session) async => CaptureItem.fromJson(
+    await _callMap(_Op.videoClose, {'session': session}),
+  );
+
+  @override
+  Future<List<int>> videoHitTest(
+    int session,
+    PixelPoint point, {
+    double tolerance = 4,
+  }) async {
+    final reply = await _callMap(_Op.videoHitTest, {
+      'session': session,
+      'point': point.toJson(),
+      'tolerance': tolerance,
+    });
+    return [for (final id in reply['ids']! as List) id as int];
+  }
+
+  @override
+  Future<VideoState> videoRevert(int session) =>
+      _video(_Op.videoRevert, {'session': session});
+
+  @override
+  Future<VideoState> videoPlay(int session, {double? rate}) =>
+      _video(_Op.videoPlay, {'session': session, 'rate': ?rate});
+
+  @override
+  Future<VideoState> videoPause(int session) =>
+      _video(_Op.videoPause, {'session': session});
+
+  @override
+  Future<VideoState> videoSeek(int session, int atUs, {bool scrub = false}) =>
+      _video(_Op.videoSeek, {
+        'session': session,
+        'at_us': atUs,
+        if (scrub) 'scrub': true,
+      });
+
+  @override
+  Future<VideoState> videoStep(int session, int frames) =>
+      _video(_Op.videoStep, {'session': session, 'frames': frames});
+
+  @override
+  Future<List<double>> videoWaveform(
+    int session,
+    int track,
+    int buckets,
+  ) async {
+    final reply = await _callMap(_Op.videoWaveform, {
+      'session': session,
+      'track': track,
+      'buckets': buckets,
+    });
+    return [for (final p in reply['peaks']! as List) (p as num).toDouble()];
+  }
+
+  @override
+  Future<List<FilmstripFrame>> videoFilmstrip(
+    int session,
+    int count,
+    int heightPx,
+  ) async {
+    final reply = await _callMap(_Op.videoFilmstrip, {
+      'session': session,
+      'count': count,
+      'height_px': heightPx,
+    });
+    return [
+      for (final f in reply['frames']! as List)
+        FilmstripFrame.fromJson((f as Map).cast<String, Object?>()),
+    ];
+  }
+
+  @override
+  Future<List<ExportPreset>> exportPresets() async {
+    final reply = await _callMap(_Op.exportPresets);
+    return [
+      for (final p in reply['presets']! as List)
+        ExportPreset.fromJson((p as Map).cast<String, Object?>()),
+    ];
+  }
+
+  @override
+  Future<ExportPreset> exportPresetSave(ExportPreset preset) async =>
+      ExportPreset.fromJson(
+        await _callMap(_Op.exportPresetSave, preset.toJson()),
+      );
+
+  @override
+  Future<void> exportPresetDelete(String id) =>
+      _call(_Op.exportPresetDelete, {'id': id});
+
+  @override
+  Future<ExportJob> exportEnqueue(ExportEnqueue request) async =>
+      ExportJob.fromJson(await _callMap(_Op.exportEnqueue, request.toJson()));
+
+  @override
+  Future<List<ExportJob>> exportJobs() async {
+    final reply = await _callMap(_Op.exportJobs);
+    return [
+      for (final j in reply['jobs']! as List)
+        ExportJob.fromJson((j as Map).cast<String, Object?>()),
+    ];
+  }
+
+  @override
+  Future<ExportJob> exportCancel(int job) async =>
+      ExportJob.fromJson(await _callMap(_Op.exportCancel, {'job': job}));
+
+  @override
+  Future<ExportJob> exportRetry(int job) async =>
+      ExportJob.fromJson(await _callMap(_Op.exportRetry, {'job': job}));
+
+  @override
+  Future<void> exportRemove(int job) => _call(_Op.exportRemove, {'job': job});
 
   @override
   Future<void> uiRequest(String action, {Map<String, Object?>? args}) =>

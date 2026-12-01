@@ -39,6 +39,15 @@ class FakeBridge extends PlatformBridge {
     dragged.add(paths);
     return true;
   }
+
+  /// Paths shown in Finder with `revealPath`.
+  final revealedPaths = <String>[];
+
+  @override
+  Future<bool> revealPath(String path) async {
+    revealedPaths.add(path);
+    return true;
+  }
 }
 
 /// Shows [child] as a ShowOff window of [size] over [core].

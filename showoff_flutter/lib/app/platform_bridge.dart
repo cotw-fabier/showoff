@@ -66,6 +66,17 @@ class PlatformBridge {
   Future<PanelChoice> chooseDirectory({String? directory}) =>
       _panel('chooseDirectory', {'directory': ?directory});
 
+  /// `revealPath`: shows the file at [path] selected in Finder. False where
+  /// the runner does not implement it yet.
+  Future<bool> revealPath(String path) async {
+    try {
+      await _app.invokeMethod<void>('revealPath', {'path': path});
+      return true;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
   /// `startFileDrag`: begins an AppKit dragging session carrying the files at
   /// [paths] from the current mouse event. False where unavailable.
   Future<bool> startFileDrag(List<String> paths) async {

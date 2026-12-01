@@ -260,10 +260,25 @@ class LibraryController extends Notifier<LibraryState> {
     }
   }
 
-  /// Copies [item] to the clipboard.
+  /// Whether [item] is an edited recording whose edit has not been exported
+  /// since it last changed: copying or saving it renders first.
+  static bool needsRender(CaptureItem item) =>
+      item.kind == CaptureKind.video && item.edited && !item.exportIsCurrent;
+
+  /// The file a drag of [item] hands over: an edited recording's current
+  /// export, otherwise its media.
+  static String dragPath(CaptureItem item) =>
+      item.kind == CaptureKind.video && item.edited && item.exportIsCurrent
+      ? item.exportedPath!
+      : item.mediaPath;
+
+  /// Copies [item] to the clipboard. An edited recording with no current
+  /// export is rendered with the default preset first (a queued export).
   Future<void> copy(CaptureItem item) => _run('Copy', () async {
     await _core.export(ExportRequest.clipboard(item.id));
-    return 'Copied “${item.title}”';
+    return needsRender(item)
+        ? 'Exporting “${item.title}”; it is copied when done'
+        : 'Copied “${item.title}”';
   });
 
   /// Saves [item] where the user chooses, or to the export folder where the
@@ -282,6 +297,10 @@ class LibraryController extends Notifier<LibraryState> {
         );
     if (choice.available && choice.path == null) return 'Save cancelled';
     final path = choice.path;
+    if (needsRender(item)) {
+      await _core.exportEnqueue(ExportEnqueue(id: item.id, path: path));
+      return 'Exporting “${item.title}”';
+    }
     final result = await _core.export(
       ExportRequest(
         id: item.id,
@@ -299,18 +318,30 @@ class LibraryController extends Notifier<LibraryState> {
     return 'Shown in Finder';
   });
 
-  /// Opens [item]: a still in the editor, a recording in the default player
-  /// (there is no video editor yet). Opening a recovered recording
-  /// acknowledges it.
+  /// Opens [item] in its editor: a still in the still editor, a recording
+  /// in the video editor (which acknowledges a recovered one).
   Future<void> openInEditor(CaptureItem item) => _run('Open', () async {
-    if (item.kind == CaptureKind.video) {
-      await _core.libraryOpen(item.id);
-      if (item.recovered) await _core.libraryAckRecovered(item.id);
-      return 'Opened “${item.title}” in the default player';
-    }
     await _core.uiRequest(UiAction.editorOpen, args: {'id': item.id});
     return 'Opened “${item.title}”';
   });
+
+  /// Opens a recording in the default player. Opening a recovered one
+  /// acknowledges it.
+  Future<void> openInPlayer(CaptureItem item) => _run('Open', () async {
+    await _core.libraryOpen(item.id);
+    if (item.recovered) await _core.libraryAckRecovered(item.id);
+    return 'Opened “${item.title}” in the default player';
+  });
+
+  /// Opens the render queue window.
+  Future<void> openQueue() => _run('Exports', () async {
+    await _core.uiRequest(UiAction.exportQueue);
+    return 'Exports';
+  });
+
+  /// Says that an export of [job] was queued.
+  void exportQueued(ExportJob job) =>
+      _notify('Exporting “${job.label}”. ⌥⌘E shows the exports.');
 
   /// Clears the recovered mark of [item] without opening it.
   Future<void> dismissRecovered(CaptureItem item) => _run('Dismiss', () async {

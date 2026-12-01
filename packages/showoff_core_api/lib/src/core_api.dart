@@ -6,7 +6,8 @@ import 'dto.dart';
 /// Every method is asynchronous and none blocks the UI thread. Failures are
 /// [CoreException]s. The op each method maps to is named in its comment; the
 /// tables are in `docs/notes/WAVE_20261130153507.md` and, for recording,
-/// `docs/notes/WAVE_20261130195709.md`.
+/// `docs/notes/WAVE_20261130195709.md`, for the video editor and export
+/// `docs/notes/WAVE_20261130221546.md`.
 ///
 /// `capture.snapshot` (41) is not here on purpose: its reply is an IOSurface
 /// token only Swift can redeem.
@@ -166,6 +167,105 @@ abstract interface class CoreApi {
   /// `edit.revert` (78): back to the capture as taken (no objects, no crop),
   /// as one undoable step. The reply is full.
   Future<EditState> editRevert(int session);
+
+  /// `video.open` (110): opens the recording [id] in a video edit session,
+  /// or returns the session already open on it. The reply is full.
+  /// `not_found` for an unknown id, `invalid_argument` for a still.
+  Future<VideoState> videoOpen(String id);
+
+  /// `video.apply` (111): applies [command]. Calls with the same [gesture]
+  /// number, one after another, share one undo step and their replies leave
+  /// out the document. `invalid_argument` for a command the document
+  /// refuses; `not_found` for an unknown session.
+  Future<VideoState> videoApply(
+    int session,
+    VideoCommand command, {
+    int? gesture,
+  });
+
+  /// `video.end_gesture` (112). The reply is full.
+  Future<VideoState> videoEndGesture(int session);
+
+  /// `video.undo` (113). The reply is full.
+  Future<VideoState> videoUndo(int session);
+
+  /// `video.redo` (114). The reply is full.
+  Future<VideoState> videoRedo(int session);
+
+  /// `video.attach_texture` (115): presents the session's frames into the
+  /// external texture [texture], now and on every change and frame.
+  Future<void> videoAttachTexture(int session, int texture);
+
+  /// `video.close` (116): flushes the document, renders a poster and
+  /// thumbnail, and returns the item. Every front-end then receives
+  /// [VideoClosed] and [LibraryChanged] `updated`.
+  Future<CaptureItem> videoClose(int session);
+
+  /// `video.hit_test` (117): the annotations visible at the playhead under
+  /// [point] (source pixels), topmost first.
+  Future<List<int>> videoHitTest(
+    int session,
+    PixelPoint point, {
+    double tolerance = 4,
+  });
+
+  /// `video.revert` (118): back to the fresh document, as one undoable step.
+  Future<VideoState> videoRevert(int session);
+
+  /// `video.play` (119): plays at [rate] (1; -8 to 8). [VideoPlayhead]
+  /// events follow, about 30 a second.
+  Future<VideoState> videoPlay(int session, {double? rate});
+
+  /// `video.pause` (120).
+  Future<VideoState> videoPause(int session);
+
+  /// `video.seek` (121): replies once the frame at [atUs] is on screen.
+  /// [scrub] allows a nearby key frame while dragging.
+  Future<VideoState> videoSeek(int session, int atUs, {bool scrub = false});
+
+  /// `video.step` (122): moves the playhead by [frames] (negative: back).
+  Future<VideoState> videoStep(int session, int frames);
+
+  /// `video.waveform` (123): [buckets] peaks (0 to 1) over [track]'s
+  /// timeline length.
+  Future<List<double>> videoWaveform(int session, int track, int buckets);
+
+  /// `video.filmstrip` (124): [count] frames over the timeline, PNGs
+  /// [heightPx] high in a cache directory.
+  Future<List<FilmstripFrame>> videoFilmstrip(
+    int session,
+    int count,
+    int heightPx,
+  );
+
+  /// `export.presets` (130): the built-in presets, then the user's.
+  Future<List<ExportPreset>> exportPresets();
+
+  /// `export.preset_save` (131): saves [preset] (a new one when it has no
+  /// id) and returns it with its id.
+  Future<ExportPreset> exportPresetSave(ExportPreset preset);
+
+  /// `export.preset_delete` (132). Built-ins refuse with `invalid_argument`;
+  /// `not_found` for an unknown id.
+  Future<void> exportPresetDelete(String id);
+
+  /// `export.enqueue` (133): queues an export. [ExportProgress] events
+  /// follow.
+  Future<ExportJob> exportEnqueue(ExportEnqueue request);
+
+  /// `export.jobs` (134): this launch's jobs, oldest first.
+  Future<List<ExportJob>> exportJobs();
+
+  /// `export.cancel` (135). `job_not_found` for an unknown job.
+  Future<ExportJob> exportCancel(int job);
+
+  /// `export.retry` (136): queues a failed or cancelled job again, as a new
+  /// job.
+  Future<ExportJob> exportRetry(int job);
+
+  /// `export.remove` (137): removes a queued or finished job; a running one
+  /// must be cancelled first (`invalid_argument`).
+  Future<void> exportRemove(int job);
 
   /// `ui.request`: asks whichever front-end handles [action] to act. Arrives
   /// at every front-end, this one included, as [UiRequested].

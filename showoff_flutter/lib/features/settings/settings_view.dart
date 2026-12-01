@@ -8,6 +8,7 @@ import '../../app/platform_bridge.dart';
 import '../../app/shortcuts.dart';
 import '../../ui/controls.dart';
 import '../../ui/theme.dart';
+import '../export/export_controller.dart';
 import 'settings_controller.dart';
 
 /// The settings window.
@@ -208,6 +209,54 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     ];
   }
 
+  List<Widget> _editor(Settings s) => [
+    _Row(
+      label: 'Cursor size',
+      help:
+          'How a newly opened recording starts. Each recording keeps its '
+          'own once opened.',
+      child: ValueSlider(
+        key: const ValueKey('settings.editorCursorSize'),
+        value: s.editorCursorSize,
+        min: 0.5,
+        max: 3,
+        divisions: 10,
+        label: (v) => '${v.toStringAsFixed(2).replaceAll(RegExp(r'0$'), '')}×',
+        onChanged: (v) => _change(SettingsPatch(editorCursorSize: v)),
+      ),
+    ),
+    _Row(
+      label: 'Cursor smoothing',
+      child: ValueSlider(
+        key: const ValueKey('settings.editorCursorSmoothing'),
+        value: s.editorCursorSmoothing,
+        min: 0,
+        max: 1,
+        divisions: 10,
+        label: (v) => '${(v * 100).round()} %',
+        onChanged: (v) => _change(SettingsPatch(editorCursorSmoothing: v)),
+      ),
+    ),
+    _Row(
+      label: 'Cursor',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _Toggle(
+            label: 'Show rings at clicks',
+            value: s.editorClickRings,
+            onChanged: (v) => _change(SettingsPatch(editorClickRings: v)),
+          ),
+          _Toggle(
+            label: 'Hide the cursor when it stops moving',
+            value: s.editorHideIdleCursor,
+            onChanged: (v) => _change(SettingsPatch(editorHideIdleCursor: v)),
+          ),
+        ],
+      ),
+    ),
+  ];
+
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
@@ -254,6 +303,8 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
           ),
           const _Section('Recording'),
           ..._recording(s),
+          const _Section('Video editor'),
+          ..._editor(s),
           const _Section('Export'),
           _Row(
             label: 'Still format',
@@ -278,6 +329,16 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
             child: _Quality(
               value: s.jpegQuality,
               onChanged: (q) => _change(SettingsPatch(jpegQuality: q)),
+            ),
+          ),
+          _Row(
+            label: 'Video preset',
+            help:
+                'What a recording is exported with unless you choose '
+                'otherwise, and what Copy renders an edited recording with.',
+            child: _PresetPicker(
+              selected: s.exportPreset,
+              onSelected: (id) => _change(SettingsPatch(exportPreset: id)),
             ),
           ),
           _Row(
@@ -808,6 +869,31 @@ class _MicPicker extends ConsumerWidget {
             ),
           ),
       ],
+    );
+  }
+}
+
+class _PresetPicker extends ConsumerWidget {
+  const _PresetPicker({required this.selected, required this.onSelected});
+
+  final String selected;
+  final ValueChanged<String> onSelected;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final presets = ref.watch(presetsProvider);
+    final list = presets.value ?? const <ExportPreset>[];
+    return PickerBox<String>(
+      key: const ValueKey('settings.exportPreset'),
+      selected: selected,
+      enabled: list.isNotEmpty,
+      items: [
+        for (final p in list)
+          if (p.id != null) (p.id!, p.name),
+        if (!list.any((p) => p.id == selected))
+          (selected, presets.isLoading ? 'Loading…' : 'A preset that is gone'),
+      ],
+      onSelected: onSelected,
     );
   }
 }

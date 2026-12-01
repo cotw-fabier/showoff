@@ -25,11 +25,21 @@ import 'showoff_core_api.dart';
 /// `library.open` and `library.ack_recovered` are always tested. The recording tests record the main
 /// display for about a second, with the mic, system audio, clicks and keys
 /// off, into the core's data root, and delete what they made.
+///
+/// [skipVideo], when given, skips the tests that need a video edit session
+/// or a working render queue (`video.*` on a real recording,
+/// `export.preset_save`, `export.enqueue` and after), with that reason. The
+/// answers that need neither (presets listed, built-ins not deletable,
+/// unknown sessions and jobs) are always tested. [makeVideo] supplies the
+/// recording the video tests edit; by default one is recorded as the
+/// recording tests do (about 1.5 s of the main display).
 void coreApiConformance(
   String name,
   Future<CoreApi> Function() create, {
   bool captureMustWork = false,
   String? skipRecording,
+  String? skipVideo,
+  Future<CaptureItem?> Function(CoreApi core)? makeVideo,
 }) {
   group('CoreApi conformance: $name', () {
     late CoreApi core;
@@ -836,6 +846,508 @@ void coreApiConformance(
         expect(result.path, path);
         final bytes = File(path).readAsBytesSync();
         expect(bytes.sublist(0, 4), [0x89, 0x50, 0x4e, 0x47]);
+      });
+    });
+
+    group('video and export, idle', () {
+      test('presets list the built-ins, mp4-source first', () async {
+        final presets = await core.exportPresets();
+        final builtin = presets.where((p) => p.builtin).toList();
+        expect(builtin.map((p) => p.id), [
+          'mp4-source',
+          'mp4-1080p',
+          'mp4-720p',
+          'gif-720p',
+          'gif-480p',
+          'webp-720p',
+          'audio-m4a',
+        ]);
+        expect(builtin.first.format, ExportFormat.mp4);
+        expect(builtin.first.codec, ExportCodec.hevc);
+        expect(builtin.last.format, ExportFormat.m4a);
+        for (final p in presets) {
+          expect(p.id, isNotEmpty);
+          expect(p.name, isNotEmpty);
+        }
+        expect((await core.getSettings()).exportPreset, isNotEmpty);
+      });
+
+      test('a built-in preset cannot be deleted; an unknown one is '
+          'not_found', () async {
+        await expectLater(
+          core.exportPresetDelete('mp4-source'),
+          fails(CoreErrorCode.invalidArgument),
+        );
+        await expectLater(
+          core.exportPresetDelete('no-such-preset'),
+          fails(CoreErrorCode.notFound),
+        );
+      });
+
+      test('unknown jobs are job_not_found', () async {
+        final jobs = await core.exportJobs();
+        const job = 987654321;
+        expect(jobs.map((j) => j.id), isNot(contains(job)));
+        for (final op in <Future<Object?> Function()>[
+          () => core.exportCancel(job),
+          () => core.exportRetry(job),
+          () => core.exportRemove(job),
+        ]) {
+          await expectLater(op(), fails(CoreErrorCode.jobNotFound));
+        }
+      });
+
+      test('an unknown session or capture is not_found', () async {
+        await expectLater(
+          core.videoOpen('no-such-item'),
+          fails(CoreErrorCode.notFound),
+        );
+        const session = 987654321;
+        for (final op in <Future<Object?> Function()>[
+          () => core.videoApply(session, const MarkerCommand(tUs: 0)),
+          () => core.videoUndo(session),
+          () => core.videoPlay(session),
+          () => core.videoSeek(session, 0),
+          () => core.videoClose(session),
+        ]) {
+          await expectLater(op(), fails(CoreErrorCode.notFound));
+        }
+      });
+
+      test('video.open on a still is invalid_argument', () async {
+        final item = await capture();
+        if (item == null) return;
+        addTearDown(() => core.libraryDelete(item.id).catchError((_) {}));
+        await expectLater(
+          core.videoOpen(item.id),
+          fails(CoreErrorCode.invalidArgument),
+        );
+      });
+
+      test('editor and export settings round-trip', () async {
+        final before = await core.getSettings();
+        addTearDown(
+          () => core.setSettings(
+            SettingsPatch(
+              editorCursorSize: before.editorCursorSize,
+              editorCursorSmoothing: before.editorCursorSmoothing,
+              editorClickRings: before.editorClickRings,
+              editorHideIdleCursor: before.editorHideIdleCursor,
+              exportPreset: before.exportPreset,
+            ),
+          ),
+        );
+        final after = await core.setSettings(
+          SettingsPatch(
+            editorCursorSize: 2,
+            editorCursorSmoothing: 0.25,
+            editorClickRings: !before.editorClickRings,
+            editorHideIdleCursor: !before.editorHideIdleCursor,
+            exportPreset: 'gif-480p',
+          ),
+        );
+        expect(after.editorCursorSize, 2);
+        expect(after.editorCursorSmoothing, 0.25);
+        expect(after.editorClickRings, !before.editorClickRings);
+        expect(after.editorHideIdleCursor, !before.editorHideIdleCursor);
+        expect(after.exportPreset, 'gif-480p');
+        expect((await core.getSettings()).exportPreset, 'gif-480p');
+        await expectLater(
+          core.setSettings(const SettingsPatch(editorCursorSize: 9)),
+          fails(CoreErrorCode.invalidArgument),
+        );
+      });
+    });
+
+    group('video', skip: skipVideo, () {
+      /// A recording to edit, deleted when the test ends; null (and the
+      /// test skipped) where this process cannot record.
+      Future<CaptureItem?> video() async {
+        CaptureItem? item;
+        if (makeVideo != null) {
+          item = await makeVideo(core);
+        } else {
+          final status = await core.permissionStatus();
+          if (status.screenRecording != Permission.granted) {
+            markTestSkipped(
+              'Screen Recording is ${status.screenRecording.name}',
+            );
+            return null;
+          }
+          final before = await core.getSettings();
+          await core.setSettings(
+            const SettingsPatch(
+              recordMic: false,
+              recordClicks: false,
+              recordKeys: false,
+              recordCountdownS: 0,
+            ),
+          );
+          try {
+            final content = await core.captureContent();
+            final display = content.displays.firstWhere((d) => d.main);
+            await core.recordStart(
+              CaptureTarget.display(display.id),
+              mic: false,
+              systemAudio: false,
+              countdownS: 0,
+            );
+            await Future<void>.delayed(const Duration(milliseconds: 1500));
+            item = await core.recordStop();
+          } finally {
+            await core.setSettings(
+              SettingsPatch(
+                recordMic: before.recordMic,
+                recordClicks: before.recordClicks,
+                recordKeys: before.recordKeys,
+                recordCountdownS: before.recordCountdownS,
+              ),
+            );
+          }
+        }
+        if (item == null) return null;
+        final id = item.id;
+        addTearDown(() => core.libraryDelete(id).catchError((_) {}));
+        return item;
+      }
+
+      /// A fresh recording open for editing; closed when the test ends.
+      Future<(CaptureItem, VideoState)?> openFresh() async {
+        final item = await video();
+        if (item == null) return null;
+        final state = await core.videoOpen(item.id);
+        addTearDown(
+          () => core
+              .videoClose(state.session)
+              .then<void>((_) {})
+              .catchError((_) {}),
+        );
+        return (item, state);
+      }
+
+      test('open builds the document from the recording, and again returns '
+          'the same session', () async {
+        final opened = await openFresh();
+        if (opened == null) return;
+        final (item, state) = opened;
+        expect(state.id, item.id);
+        expect(state.isFull, isTrue);
+        final doc = state.document!;
+        expect(doc.primaryMedia, isNotNull);
+        expect(doc.primaryMedia!.kind, MediaKind.video);
+        expect(doc.primaryMedia!.durationUs, greaterThan(0));
+        expect(doc.tracks.first.kind, MediaKind.video);
+        final clip = doc.tracks.first.clips.single;
+        expect(clip.startUs, 0);
+        expect(clip.media, doc.primary);
+        expect(state.durationUs, doc.durationUs);
+        expect(state.durationUs, greaterThan(0));
+        expect(state.playheadUs, 0);
+        expect(state.playing, isFalse);
+        expect(state.outputWidthPx, doc.outputWidthPx);
+        expect(state.outputHeightPx, doc.outputHeightPx);
+        expect(doc.camera.keys, isEmpty);
+        expect(doc.annotations.objects, isEmpty);
+        expect(state.canUndo, isFalse);
+        expect(state.canRedo, isFalse);
+        final again = await core.videoOpen(item.id);
+        expect(again.session, state.session);
+      });
+
+      test('split, undo and redo; the change is announced', () async {
+        final opened = await openFresh();
+        if (opened == null) return;
+        final (_, state) = opened;
+        final mid = state.durationUs ~/ 2;
+        final split = await core.videoApply(
+          state.session,
+          SplitCommand(atUs: mid),
+        );
+        expect(split.isFull, isTrue);
+        final clips = split.document!.tracks.first.clips;
+        expect(clips, hasLength(2));
+        expect(clips[0].endUs, lessThanOrEqualTo(clips[1].startUs));
+        expect(clips[1].startUs, mid);
+        expect(split.touched, contains(clips[1].id));
+        expect(split.canUndo, isTrue);
+        expect(split.durationUs, state.durationUs);
+        await log.next<VideoChanged>(
+          (e) => e.session == state.session && e.revision == split.revision,
+        );
+        final undone = await core.videoUndo(state.session);
+        expect(undone.document!.tracks.first.clips, hasLength(1));
+        expect(undone.canRedo, isTrue);
+        final redone = await core.videoRedo(state.session);
+        expect(redone.document!.tracks.first.clips, hasLength(2));
+      });
+
+      test('a ripple delete shortens the timeline; keyframes stay on the '
+          'content', () async {
+        final opened = await openFresh();
+        if (opened == null) return;
+        final (_, state) = opened;
+        final quarter = state.durationUs ~/ 4;
+        await core.videoApply(
+          state.session,
+          BatchCommand([
+            SplitCommand(atUs: quarter),
+            SplitCommand(atUs: quarter * 2),
+          ]),
+        );
+        final key = CameraKey(
+          tUs: quarter * 3,
+          rect: state.document!.camera.base,
+        );
+        await core.videoApply(state.session, CameraKeysCommand([key]));
+        final withKey = await core.videoEndGesture(state.session);
+        final middle = withKey.document!.tracks.first.clips[1];
+        final deleted = await core.videoApply(
+          state.session,
+          DeleteClipsCommand(clips: [middle.id], ripple: true),
+        );
+        expect(
+          deleted.durationUs,
+          closeTo(state.durationUs - middle.durationUs, 2),
+        );
+        expect(deleted.document!.tracks.first.clips, hasLength(2));
+        expect(deleted.document!.camera.keys.single.tUs, key.tUs);
+      });
+
+      test('a gesture is one undo step and its replies are slim', () async {
+        final opened = await openFresh();
+        if (opened == null) return;
+        final (_, state) = opened;
+        const gesture = 7;
+        for (final size in [1.25, 1.5, 2.0]) {
+          final step = await core.videoApply(
+            state.session,
+            CursorCommand(size: size),
+            gesture: gesture,
+          );
+          expect(step.isFull, isFalse);
+        }
+        final ended = await core.videoEndGesture(state.session);
+        expect(ended.isFull, isTrue);
+        expect(ended.document!.cursor.size, 2.0);
+        final undone = await core.videoUndo(state.session);
+        expect(undone.document!.cursor.size, state.document!.cursor.size);
+        expect(undone.canUndo, isFalse);
+      });
+
+      test('annotations take in and out points in source time', () async {
+        final opened = await openFresh();
+        if (opened == null) return;
+        final (_, state) = opened;
+        final out = state.durationUs ~/ 2;
+        final added = await core.videoApply(
+          state.session,
+          AnnotCommand(
+            const EditCommand.add(
+              RectangleShape(
+                rect: PixelRect(10, 10, 40, 30),
+                fill: AnnotColor.blue,
+              ),
+            ),
+            inUs: 0,
+            outUs: out,
+          ),
+        );
+        final id = added.touched!.single;
+        final object = added.document!.annotations.object(id)!;
+        expect(object.inUs, 0);
+        expect(object.outUs, out);
+        expect(added.bounds!.keys, contains(id));
+        expect(
+          await core.videoHitTest(state.session, const PixelPoint(20, 20)),
+          [id],
+        );
+        final cleared = await core.videoApply(
+          state.session,
+          AnnotTimeCommand(id: id, outUs: const Change(null)),
+        );
+        expect(cleared.document!.annotations.object(id)!.outUs, isNull);
+        await core.videoSeek(state.session, out + 1000);
+        final keyed = await core.videoApply(
+          state.session,
+          AnnotKeysCommand(
+            id: id,
+            prop: AnnotProp.opacity,
+            keys: const [
+              VideoKey(tUs: 0, value: 0),
+              VideoKey(tUs: 100000, value: 1),
+            ],
+          ),
+        );
+        expect(
+          keyed.document!.annotations.object(id)!.keys[AnnotProp.opacity],
+          hasLength(2),
+        );
+      });
+
+      test('commands the document refuses are invalid_argument', () async {
+        final opened = await openFresh();
+        if (opened == null) return;
+        final (_, state) = opened;
+        final clip = state.document!.tracks.first.clips.single;
+        await expectLater(
+          core.videoApply(
+            state.session,
+            SpeedCommand(clips: [clip.id], speed: 10),
+          ),
+          fails(CoreErrorCode.invalidArgument),
+        );
+        await expectLater(
+          core.videoApply(
+            state.session,
+            const DeleteClipsCommand(clips: [987654321]),
+          ),
+          fails(CoreErrorCode.invalidArgument),
+        );
+        expect((await core.videoEndGesture(state.session)).canUndo, isFalse);
+      });
+
+      test('seek, step, play and pause move the playhead', () async {
+        final opened = await openFresh();
+        if (opened == null) return;
+        final (_, state) = opened;
+        final half = state.durationUs ~/ 2;
+        final sought = await core.videoSeek(state.session, half);
+        expect(sought.playheadUs, closeTo(half, 1000));
+        await log.next<VideoPlayhead>((e) => e.session == state.session);
+        final stepped = await core.videoStep(state.session, 1);
+        expect(stepped.playheadUs, greaterThan(sought.playheadUs));
+        final back = await core.videoStep(state.session, -1);
+        expect(back.playheadUs, lessThan(stepped.playheadUs));
+        final playing = await core.videoPlay(state.session);
+        expect(playing.playing, isTrue);
+        expect(playing.rate, 1);
+        final paused = await core.videoPause(state.session);
+        expect(paused.playing, isFalse);
+        final start = await core.videoSeek(state.session, -5);
+        expect(start.playheadUs, 0);
+      });
+
+      test('filmstrip frames are files; waveform peaks are 0 to 1', () async {
+        final opened = await openFresh();
+        if (opened == null) return;
+        final (_, state) = opened;
+        final frames = await core.videoFilmstrip(state.session, 3, 40);
+        expect(frames, hasLength(3));
+        for (final f in frames) {
+          expect(File(f.path).existsSync(), isTrue);
+          expect(f.tUs, inInclusiveRange(0, state.durationUs));
+        }
+        final audio = state.document!.audioTracks.firstOrNull;
+        if (audio != null) {
+          final peaks = await core.videoWaveform(state.session, audio.id, 50);
+          expect(peaks, hasLength(50));
+          expect(peaks, everyElement(inInclusiveRange(0, 1)));
+        }
+      });
+
+      test('close keeps the edit, marks the item edited and announces it; '
+          'revert goes back', () async {
+        final opened = await openFresh();
+        if (opened == null) return;
+        final (item, state) = opened;
+        await core.videoApply(
+          state.session,
+          SplitCommand(atUs: state.durationUs ~/ 2),
+        );
+        final closed = await core.videoClose(state.session);
+        expect(closed.id, item.id);
+        expect(closed.edited, isTrue);
+        expect(closed.editedAt, isNotNull);
+        await log.next<VideoClosed>((e) => e.session == state.session);
+        await log.next<LibraryChanged>(
+          (e) => e.id == item.id && e.reason == LibraryChangeReason.updated,
+        );
+        expect((await core.libraryGet(item.id)).edited, isTrue);
+        await expectLater(
+          core.videoUndo(state.session),
+          fails(CoreErrorCode.notFound),
+        );
+
+        final reopened = await core.videoOpen(item.id);
+        addTearDown(
+          () => core
+              .videoClose(reopened.session)
+              .then<void>((_) {})
+              .catchError((_) {}),
+        );
+        expect(reopened.document!.tracks.first.clips, hasLength(2));
+        final reverted = await core.videoRevert(reopened.session);
+        expect(reverted.document!.tracks.first.clips, hasLength(1));
+        expect(reverted.canUndo, isTrue);
+        final closedAgain = await core.videoClose(reopened.session);
+        expect(closedAgain.edited, isFalse);
+      });
+
+      test('a preset can be saved, changed and deleted', () async {
+        final saved = await core.exportPresetSave(
+          const ExportPreset(
+            name: 'Conformance GIF',
+            format: ExportFormat.gif,
+            maxWidthPx: 640,
+            maxHeightPx: 360,
+            fps: 12,
+            audio: false,
+          ),
+        );
+        addTearDown(
+          () => core.exportPresetDelete(saved.id!).catchError((_) {}),
+        );
+        expect(saved.id, isNotEmpty);
+        expect(saved.builtin, isFalse);
+        expect(saved.fps, 12);
+        final changed = await core.exportPresetSave(
+          saved.copyWith(name: 'Conformance GIF 2'),
+        );
+        expect(changed.id, saved.id);
+        final presets = await core.exportPresets();
+        expect(
+          presets.where((p) => p.id == saved.id).single.name,
+          'Conformance GIF 2',
+        );
+        await core.exportPresetDelete(saved.id!);
+        expect(
+          (await core.exportPresets()).map((p) => p.id),
+          isNot(contains(saved.id)),
+        );
+      });
+
+      test('an export is queued, announced, cancelled, retried and '
+          'removed', () async {
+        final item = await video();
+        if (item == null) return;
+        final job = await core.exportEnqueue(
+          ExportEnqueue(id: item.id, presetId: 'mp4-720p'),
+        );
+        expect(job.itemId, item.id);
+        expect(job.presetId, 'mp4-720p');
+        expect(job.state, isNot(ExportJobState.failed));
+        await log.next<ExportProgress>((e) => e.job.id == job.id);
+        expect((await core.exportJobs()).map((j) => j.id), contains(job.id));
+        final cancelled = await core.exportCancel(job.id);
+        expect(
+          cancelled.state,
+          anyOf(ExportJobState.cancelled, ExportJobState.done),
+        );
+        final retried = await core.exportRetry(job.id);
+        expect(retried.id, isNot(job.id));
+        expect(retried.itemId, item.id);
+        await core.exportCancel(retried.id);
+        await core.exportRemove(job.id);
+        await core.exportRemove(retried.id);
+        final ids = (await core.exportJobs()).map((j) => j.id);
+        expect(ids, isNot(contains(job.id)));
+        expect(ids, isNot(contains(retried.id)));
+        await expectLater(
+          core.exportEnqueue(
+            ExportEnqueue(id: item.id, presetId: 'no-such-preset'),
+          ),
+          fails(CoreErrorCode.notFound),
+        );
       });
     });
 

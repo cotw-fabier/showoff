@@ -1,9 +1,10 @@
 import 'annot.dart';
 
 part 'record.dart';
+part 'video.dart';
 
 /// The ABI version this package speaks. Matches `showoff_types::ABI_VERSION`.
-const int showoffAbiVersion = 4;
+const int showoffAbiVersion = 5;
 
 /// Why a core call failed. Mirrors `showoff_types::ErrorCode`.
 enum CoreErrorCode {
@@ -57,6 +58,9 @@ enum CoreErrorCode {
 
   /// A recording ended on its own because the stream or writer failed.
   streamFailed('stream_failed'),
+
+  /// An export job id the queue does not know.
+  jobNotFound('job_not_found'),
 
   /// A bug in the core.
   internal('internal');
@@ -504,6 +508,9 @@ class CaptureItem {
     this.recovered = false,
     this.tracks,
     this.markers,
+    this.exportedPath,
+    this.exported,
+    this.editedAt,
   }) : sourcePath = sourcePath ?? mediaPath;
 
   /// Decodes the wire form.
@@ -532,6 +539,13 @@ class CaptureItem {
     markers: json['markers'] == null
         ? null
         : [for (final m in json['markers']! as List) m as int],
+    exportedPath: json['exported_path'] as String?,
+    exported: json['exported_unix_ms'] == null
+        ? null
+        : DateTime.fromMillisecondsSinceEpoch(json['exported_unix_ms']! as int),
+    editedAt: json['edited_unix_ms'] == null
+        ? null
+        : DateTime.fromMillisecondsSinceEpoch(json['edited_unix_ms']! as int),
   );
 
   /// The item's id.
@@ -592,6 +606,26 @@ class CaptureItem {
   /// A video's markers, video time in ms.
   final List<int>? markers;
 
+  /// The latest export of an edited video, if any.
+  final String? exportedPath;
+
+  /// When [exportedPath] was written.
+  final DateTime? exported;
+
+  /// The last change to the edit, if any.
+  final DateTime? editedAt;
+
+  /// Whether [exportedPath] is there and newer than the last edit: copy and
+  /// drag-out use it instead of rendering.
+  bool get exportIsCurrent =>
+      exportedPath != null &&
+      exported != null &&
+      (editedAt == null || !exported!.isBefore(editedAt!));
+
+  /// Whether the item has an export (the core sends [exportedPath] only for
+  /// an edited video's latest export).
+  bool get hasExport => exportedPath != null;
+
   /// A copy with the given fields replaced.
   CaptureItem copyWith({
     String? title,
@@ -600,6 +634,9 @@ class CaptureItem {
     bool? edited,
     int? bytes,
     bool? recovered,
+    String? exportedPath,
+    DateTime? exported,
+    DateTime? editedAt,
   }) => CaptureItem(
     id: id,
     kind: kind,
@@ -619,6 +656,9 @@ class CaptureItem {
     recovered: recovered ?? this.recovered,
     tracks: tracks,
     markers: markers,
+    exportedPath: exportedPath ?? this.exportedPath,
+    exported: exported ?? this.exported,
+    editedAt: editedAt ?? this.editedAt,
   );
 
   /// The wire form.
@@ -641,6 +681,9 @@ class CaptureItem {
     'recovered': recovered,
     'tracks': ?tracks?.toJson(),
     'markers': ?markers,
+    'exported_path': ?exportedPath,
+    'exported_unix_ms': ?exported?.millisecondsSinceEpoch,
+    'edited_unix_ms': ?editedAt?.millisecondsSinceEpoch,
   };
 }
 
@@ -703,6 +746,11 @@ class Settings {
     this.shortcutRecordStop,
     this.shortcutRecordPause,
     this.shortcutRecordMarker,
+    this.editorCursorSize = 1,
+    this.editorCursorSmoothing = 0.5,
+    this.editorClickRings = true,
+    this.editorHideIdleCursor = false,
+    this.exportPreset = 'mp4-source',
   });
 
   /// Decodes the wire form.
@@ -733,6 +781,11 @@ class Settings {
     shortcutRecordStop: json['shortcut_record_stop'] as String?,
     shortcutRecordPause: json['shortcut_record_pause'] as String?,
     shortcutRecordMarker: json['shortcut_record_marker'] as String?,
+    editorCursorSize: _f64(json['editor_cursor_size'] ?? 1),
+    editorCursorSmoothing: _f64(json['editor_cursor_smoothing'] ?? 0.5),
+    editorClickRings: json['editor_click_rings'] as bool? ?? true,
+    editorHideIdleCursor: json['editor_hide_idle_cursor'] as bool? ?? false,
+    exportPreset: json['export_preset'] as String? ?? 'mp4-source',
   );
 
   /// The global capture shortcut, for example `cmd+shift+2`.
@@ -798,6 +851,21 @@ class Settings {
 
   /// A global shortcut that drops a marker; null is unbound.
   final String? shortcutRecordMarker;
+
+  /// The cursor size a newly opened recording starts with, 0.5 to 3.
+  final double editorCursorSize;
+
+  /// The cursor smoothing a newly opened recording starts with, 0 to 1.
+  final double editorCursorSmoothing;
+
+  /// Whether a newly opened recording shows click rings.
+  final bool editorClickRings;
+
+  /// Whether a newly opened recording hides the cursor when idle.
+  final bool editorHideIdleCursor;
+
+  /// The id of the default export preset.
+  final String exportPreset;
 }
 
 /// A partial [Settings]: the fields given replace, the rest stay.
@@ -825,6 +893,11 @@ class SettingsPatch {
     this.shortcutRecordStop,
     this.shortcutRecordPause,
     this.shortcutRecordMarker,
+    this.editorCursorSize,
+    this.editorCursorSmoothing,
+    this.editorClickRings,
+    this.editorHideIdleCursor,
+    this.exportPreset,
   });
 
   /// See [Settings.primaryShortcut].
@@ -892,6 +965,21 @@ class SettingsPatch {
   /// See [Settings.shortcutRecordMarker]. `Change(null)` unbinds it.
   final Change<String?>? shortcutRecordMarker;
 
+  /// See [Settings.editorCursorSize].
+  final double? editorCursorSize;
+
+  /// See [Settings.editorCursorSmoothing].
+  final double? editorCursorSmoothing;
+
+  /// See [Settings.editorClickRings].
+  final bool? editorClickRings;
+
+  /// See [Settings.editorHideIdleCursor].
+  final bool? editorHideIdleCursor;
+
+  /// See [Settings.exportPreset].
+  final String? exportPreset;
+
   /// The wire form: only the keys that change.
   Map<String, Object?> toJson() => {
     'primary_shortcut': ?primaryShortcut,
@@ -917,6 +1005,11 @@ class SettingsPatch {
     if (shortcutRecordStop case final c?) 'shortcut_record_stop': c.value,
     if (shortcutRecordPause case final c?) 'shortcut_record_pause': c.value,
     if (shortcutRecordMarker case final c?) 'shortcut_record_marker': c.value,
+    'editor_cursor_size': ?editorCursorSize,
+    'editor_cursor_smoothing': ?editorCursorSmoothing,
+    'editor_click_rings': ?editorClickRings,
+    'editor_hide_idle_cursor': ?editorHideIdleCursor,
+    'export_preset': ?exportPreset,
   };
 }
 
@@ -1119,6 +1212,9 @@ abstract final class UiAction {
 
   /// Open the editor for `args.id`. Dart.
   static const editorOpen = 'editor.open';
+
+  /// Open or focus the render queue window. Dart.
+  static const exportQueue = 'export.queue';
 }
 
 /// Why the library changed.
@@ -1136,7 +1232,10 @@ enum LibraryChangeReason {
   rebuilt,
 
   /// A recording cut off by a crash was finished at launch.
-  recovered;
+  recovered,
+
+  /// An export of the item finished ([CaptureItem.exportedPath] changed).
+  exported;
 
   /// The value for a wire name; [rebuilt] (reload everything) for one this
   /// version does not know.
@@ -1207,6 +1306,24 @@ sealed class CoreEvent {
           id: value['id'] as String?,
         ),
         'audio.devices' => AudioDevicesChanged(_devices(value)),
+        'video.changed' => VideoChanged(
+          session: value['session']! as int,
+          revision: value['revision']! as int,
+          canUndo: value['can_undo']! as bool,
+          canRedo: value['can_redo']! as bool,
+        ),
+        'video.playhead' => VideoPlayhead(
+          session: value['session']! as int,
+          atUs: (value['at_us']! as num).toInt(),
+          playing: value['playing']! as bool,
+        ),
+        'video.closed' => VideoClosed(
+          session: value['session']! as int,
+          id: value['id']! as String,
+        ),
+        'export.progress' => ExportProgress(
+          ExportJob.fromJson(_map(value['job'])),
+        ),
         _ => null,
       };
 }

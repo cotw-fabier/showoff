@@ -4,13 +4,23 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:showoff_core_api/showoff_core_api.dart';
 
 import 'src/edit_session.dart';
 import 'src/png.dart';
+import 'src/video_session.dart';
 
 export 'src/edit_session.dart' show EditCall, FakeEditSession;
+export 'src/video_session.dart'
+    show
+        FakeVideoSession,
+        VideoCall,
+        applyVideoCommand,
+        fakeFrameUs,
+        fakeVideoFps,
+        freshVideoDocument;
 
 part 'src/recording.dart';
 
@@ -37,6 +47,7 @@ class FakeCore implements CoreApi {
     Directory? dataDir,
     DateTime Function()? clock,
     this.recordTimers = false,
+    this.videoTimers = false,
   }) : _ownsDir = dataDir == null,
        _dir = dataDir ?? Directory.systemTemp.createTempSync('showoff-fake-'),
        _clock = clock ?? DateTime.now {
@@ -122,6 +133,12 @@ class FakeCore implements CoreApi {
   /// Whether a recording runs on real timers (see the constructor).
   final bool recordTimers;
 
+  /// Whether playback and exports run on real timers: the playhead moves
+  /// about 30 times a second while playing and export jobs progress about 4
+  /// times a second, as for UI work. Without, tests move them on with
+  /// [advanceVideo] and [advanceExports].
+  final bool videoTimers;
+
   /// When set, `record.start` fails with `disk_full`.
   bool diskFull = false;
 
@@ -175,6 +192,42 @@ class FakeCore implements CoreApi {
   final savedDocuments = <String, AnnotDocument>{};
 
   var _nextSession = 1;
+
+  /// Every video op received (110 to 124), oldest first.
+  final videoCalls = <VideoCall>[];
+
+  /// The open video edit sessions, by session number.
+  final videoSessions = <int, FakeVideoSession>{};
+
+  /// Each recording's saved project, by capture id, as `video.close` leaves
+  /// it.
+  final savedProjects = <String, VideoDocument>{};
+
+  /// The commands applied with `video.apply`, oldest first.
+  List<VideoCommand> get appliedVideoCommands => [
+    for (final c in videoCalls)
+      if (c.command != null) c.command!,
+  ];
+
+  /// How long a fake export takes to render.
+  Duration exportDuration = const Duration(seconds: 2);
+
+  /// If set, the next export job to start fails with this message.
+  String? failNextExport;
+
+  /// Whether recordings opened from now on report a drawable cursor. When
+  /// false, or when the recording has no input track, `cursor_available` is
+  /// false with a note.
+  bool cursorGeometry = true;
+
+  final _userPresets = <ExportPreset>[];
+  var _nextPreset = 1;
+  final _jobs = <ExportJob>[];
+  var _nextJob = 1;
+  final _jobElapsed = <int, Duration>{};
+  final _editedAt = <String, DateTime>{};
+  Timer? _playTimer;
+  Timer? _exportTimer;
 
   /// The commands applied with `edit.apply`, oldest first.
   List<EditCommand> get appliedCommands => [
@@ -438,6 +491,22 @@ class FakeCore implements CoreApi {
         _checkAccelerator(accelerator);
       }
     }
+    if (patch.editorCursorSize case final v? when !(v >= 0.5 && v <= 3)) {
+      throw const CoreException(
+        CoreErrorCode.invalidArgument,
+        'editor_cursor_size',
+      );
+    }
+    if (patch.editorCursorSmoothing case final v? when !(v >= 0 && v <= 1)) {
+      throw const CoreException(
+        CoreErrorCode.invalidArgument,
+        'editor_cursor_smoothing',
+      );
+    }
+    if (patch.exportPreset case final id?
+        when !_allPresets.any((p) => p.id == id)) {
+      throw CoreException(CoreErrorCode.invalidArgument, 'export_preset $id');
+    }
     if (patch.recordMicDevice?.value?.isEmpty ?? false) {
       throw const CoreException(
         CoreErrorCode.invalidArgument,
@@ -623,6 +692,13 @@ class FakeCore implements CoreApi {
       shortcutRecordMarker: patch.shortcutRecordMarker == null
           ? s.shortcutRecordMarker
           : patch.shortcutRecordMarker!.value,
+      editorCursorSize: patch.editorCursorSize ?? s.editorCursorSize,
+      editorCursorSmoothing:
+          patch.editorCursorSmoothing ?? s.editorCursorSmoothing,
+      editorClickRings: patch.editorClickRings ?? s.editorClickRings,
+      editorHideIdleCursor:
+          patch.editorHideIdleCursor ?? s.editorHideIdleCursor,
+      exportPreset: patch.exportPreset ?? s.exportPreset,
     );
   }
 
@@ -662,6 +738,11 @@ class FakeCore implements CoreApi {
     for (final s in [...sessions.values.where((s) => s.id == id)]) {
       sessions.remove(s.session);
       _emit(EditClosed(session: s.session, id: id));
+    }
+    savedProjects.remove(id);
+    for (final s in [...videoSessions.values.where((s) => s.id == id)]) {
+      videoSessions.remove(s.session);
+      _emit(VideoClosed(session: s.session, id: id));
     }
     final bundle = Directory(item.bundlePath);
     if (bundle.existsSync()) bundle.deleteSync(recursive: true);
@@ -714,10 +795,25 @@ class FakeCore implements CoreApi {
     if (quality != null && (quality < 1 || quality > 100)) {
       throw const CoreException(CoreErrorCode.invalidArgument, 'quality');
     }
+    final current = _currentExport(item);
     switch (request.destination) {
+      case ExportDestination.clipboard
+          when item.kind == CaptureKind.video && item.edited && current == null:
+        // Decision 12: render with the default preset, then copy.
+        _enqueue(
+          ExportEnqueue(id: item.id, destination: JobDestination.clipboard),
+        );
+        return const ExportResult();
       case ExportDestination.clipboard:
         clipboard.add(item.id);
         return const ExportResult();
+      case ExportDestination.file when current != null:
+        final path =
+            request.path ??
+            '${_settings.exportDir}/${File(current).uri.pathSegments.last}';
+        if (path != current) File(current).copySync(path);
+        exported.add(path);
+        return ExportResult(path: path);
       case ExportDestination.file:
         return ExportResult(path: _exportFile(item, request));
     }
@@ -1195,6 +1291,659 @@ class FakeCore implements CoreApi {
     return audioInputs;
   }
 
+  // Video editing.
+
+  FakeVideoSession _video(int session) =>
+      videoSessions[session] ??
+      (throw CoreException(
+        CoreErrorCode.notFound,
+        'no video session $session',
+      ));
+
+  VideoState _videoOp(
+    String op,
+    int session,
+    VideoState Function(FakeVideoSession s) run, {
+    VideoCommand? command,
+    int? gesture,
+  }) {
+    _enter();
+    videoCalls.add((
+      op: op,
+      session: session,
+      command: command,
+      gesture: gesture,
+    ));
+    final s = _video(session);
+    final before = s.revision;
+    final state = run(s);
+    if (s.revision != before) {
+      _emit(
+        VideoChanged(
+          session: session,
+          revision: s.revision,
+          canUndo: s.canUndo,
+          canRedo: s.canRedo,
+        ),
+      );
+    }
+    return state;
+  }
+
+  @override
+  Future<VideoState> videoOpen(String id) async {
+    _enter();
+    videoCalls.add((
+      op: 'video.open',
+      session: 0,
+      command: null,
+      gesture: null,
+    ));
+    final item = _find(id);
+    if (item.kind != CaptureKind.video) {
+      throw CoreException(CoreErrorCode.invalidArgument, '$id is a still');
+    }
+    final open = videoSessions.values.where((s) => s.id == id).firstOrNull;
+    if (open != null) return open.state();
+    final fresh = freshVideoDocument(item, _settings);
+    final input = item.tracks?.input ?? false;
+    final session = FakeVideoSession(
+      _nextSession++,
+      id,
+      savedProjects[id] ?? fresh,
+      fresh: fresh,
+      cursorAvailable: input && cursorGeometry,
+      cursorNote: !input
+          ? 'This recording has no input track.'
+          : cursorGeometry
+          ? null
+          : 'This recording has no capture geometry.',
+    );
+    videoSessions[session.session] = session;
+    return session.state();
+  }
+
+  @override
+  Future<VideoState> videoApply(
+    int session,
+    VideoCommand command, {
+    int? gesture,
+  }) async => _videoOp(
+    'video.apply',
+    session,
+    (s) => s.apply(command, gesture),
+    command: command,
+    gesture: gesture,
+  );
+
+  @override
+  Future<VideoState> videoEndGesture(int session) async =>
+      _videoOp('video.end_gesture', session, (s) => s.endGesture());
+
+  @override
+  Future<VideoState> videoUndo(int session) async =>
+      _videoOp('video.undo', session, (s) => s.undo());
+
+  @override
+  Future<VideoState> videoRedo(int session) async =>
+      _videoOp('video.redo', session, (s) => s.redo());
+
+  @override
+  Future<VideoState> videoRevert(int session) async =>
+      _videoOp('video.revert', session, (s) => s.revert());
+
+  @override
+  Future<void> videoAttachTexture(int session, int texture) async {
+    _videoOp('video.attach_texture', session, (s) {
+      s.texture = texture;
+      return s.state(full: false);
+    });
+  }
+
+  @override
+  Future<List<int>> videoHitTest(
+    int session,
+    PixelPoint point, {
+    double tolerance = 4,
+  }) async {
+    _enter();
+    if (!point.x.isFinite || !point.y.isFinite || !tolerance.isFinite) {
+      throw const CoreException(
+        CoreErrorCode.invalidArgument,
+        'video.hit_test: the point and the tolerance must be finite',
+      );
+    }
+    videoCalls.add((
+      op: 'video.hit_test',
+      session: session,
+      command: null,
+      gesture: null,
+    ));
+    return _video(session).hitTest(point, tolerance < 0 ? 0 : tolerance);
+  }
+
+  @override
+  Future<CaptureItem> videoClose(int session) async {
+    _enter();
+    videoCalls.add((
+      op: 'video.close',
+      session: session,
+      command: null,
+      gesture: null,
+    ));
+    final s = _video(session);
+    videoSessions.remove(session);
+    _syncPlayTimer();
+    final before = _find(s.id);
+    // Ids only count up, so compare without them.
+    final n = s.fresh.nextId;
+    final edited =
+        s.document.copyWith(
+          nextId: n,
+          annotations: s.document.annotations.copyWith(nextId: n),
+        ) !=
+        s.fresh;
+    savedProjects[s.id] = s.document;
+    if (s.revision == 0 && !before.edited) {
+      _emit(VideoClosed(session: session, id: s.id));
+      return before;
+    }
+    File(
+      '${before.bundlePath}/project.json',
+    ).writeAsStringSync(jsonEncode(s.document.toJson()));
+    if (s.revision > 0) _editedAt[s.id] = _clock();
+    final item = before.copyWith(edited: edited, editedAt: _editedAt[s.id]);
+    _items[_items.indexOf(before)] = item;
+    _emit(LibraryChanged(reason: LibraryChangeReason.updated, id: item.id));
+    _emit(VideoClosed(session: session, id: s.id));
+    return item;
+  }
+
+  void _announcePlayhead(FakeVideoSession s) => _emit(
+    VideoPlayhead(session: s.session, atUs: s.playheadUs, playing: s.playing),
+  );
+
+  @override
+  Future<VideoState> videoPlay(int session, {double? rate}) async {
+    final r = rate ?? 1;
+    if (!r.isFinite || r < -8 || r > 8 || r == 0) {
+      _enter();
+      throw const CoreException(CoreErrorCode.invalidArgument, 'rate');
+    }
+    final state = _videoOp('video.play', session, (s) {
+      // At the end, play starts again from the beginning.
+      if (r > 0 && s.playheadUs >= s.durationUs) s.seek(0);
+      s
+        ..playing = true
+        ..rate = r;
+      return s.state(full: false);
+    });
+    _syncPlayTimer();
+    return state;
+  }
+
+  @override
+  Future<VideoState> videoPause(int session) async {
+    final state = _videoOp('video.pause', session, (s) {
+      final was = s.playing;
+      s.playing = false;
+      if (was) _announcePlayhead(s);
+      return s.state(full: false);
+    });
+    _syncPlayTimer();
+    return state;
+  }
+
+  @override
+  Future<VideoState> videoSeek(
+    int session,
+    int atUs, {
+    bool scrub = false,
+  }) async => _videoOp('video.seek', session, (s) {
+    s.seek(atUs);
+    _announcePlayhead(s);
+    return s.state(full: false);
+  });
+
+  @override
+  Future<VideoState> videoStep(int session, int frames) async =>
+      _videoOp('video.step', session, (s) {
+        s
+          ..playing = false
+          ..seek(s.playheadUs + frames * fakeFrameUs);
+        _announcePlayhead(s);
+        return s.state(full: false);
+      });
+
+  @override
+  Future<List<double>> videoWaveform(
+    int session,
+    int track,
+    int buckets,
+  ) async {
+    _enter();
+    final s = _video(session);
+    final t = s.document.track(track);
+    if (t == null || !t.isAudio) {
+      throw CoreException(CoreErrorCode.notFound, 'no audio track $track');
+    }
+    if (buckets < 0 || buckets > 100000) {
+      throw const CoreException(CoreErrorCode.invalidArgument, 'buckets');
+    }
+    // Made up: a slow swell with a faster ripple, a little different per
+    // track, and silence while muted.
+    return [
+      for (var i = 0; i < buckets; i++)
+        t.muted
+            ? 0.0
+            : (0.35 +
+                      0.3 * math.sin(i / 7 + track) +
+                      0.2 * math.sin(i * 1.7 + track * 3))
+                  .clamp(0.0, 1.0),
+    ];
+  }
+
+  @override
+  Future<List<FilmstripFrame>> videoFilmstrip(
+    int session,
+    int count,
+    int heightPx,
+  ) async {
+    _enter();
+    final s = _video(session);
+    if (count < 0 || count > 1000 || heightPx < 1 || heightPx > 1024) {
+      throw const CoreException(
+        CoreErrorCode.invalidArgument,
+        'count or height_px',
+      );
+    }
+    final doc = s.document;
+    final width = math.max(
+      1,
+      (heightPx * doc.outputWidthPx / math.max(1, doc.outputHeightPx)).round(),
+    );
+    final dir = Directory('${_dir.path}/Cache/filmstrip')
+      ..createSync(recursive: true);
+    final duration = s.durationUs;
+    return [
+      for (var i = 0; i < count; i++)
+        () {
+          final path = '${dir.path}/${s.session}-$heightPx-$i.png';
+          File(path).writeAsBytesSync(
+            encodePng(
+              width: width,
+              height: heightPx,
+              rgb: _colours[i % _colours.length],
+            ),
+          );
+          return FilmstripFrame(
+            tUs: duration * i ~/ math.max(1, count),
+            path: path,
+          );
+        }(),
+    ];
+  }
+
+  /// Moves playback on by [elapsed] in every playing session, announcing
+  /// `video.playhead` (and stopping at either end).
+  void advanceVideo(Duration elapsed) {
+    if (_events.isClosed) return;
+    for (final s in videoSessions.values) {
+      if (!s.playing) continue;
+      s.advance(elapsed);
+      _announcePlayhead(s);
+    }
+    _syncPlayTimer();
+  }
+
+  static const _playInterval = Duration(milliseconds: 33);
+
+  void _syncPlayTimer() {
+    final any = videoSessions.values.any((s) => s.playing);
+    if (!videoTimers || !any) {
+      _playTimer?.cancel();
+      _playTimer = null;
+      return;
+    }
+    _playTimer ??= Timer.periodic(
+      _playInterval,
+      (_) => advanceVideo(_playInterval),
+    );
+  }
+
+  // Export queue.
+
+  /// The built-in presets (the contract's list, decision 11).
+  static const builtinPresets = [
+    ExportPreset(
+      id: 'mp4-source',
+      name: 'MP4 – source',
+      builtin: true,
+      format: ExportFormat.mp4,
+      codec: ExportCodec.hevc,
+    ),
+    ExportPreset(
+      id: 'mp4-1080p',
+      name: 'MP4 – 1080p',
+      builtin: true,
+      format: ExportFormat.mp4,
+      codec: ExportCodec.h264,
+      maxWidthPx: 1920,
+      maxHeightPx: 1080,
+    ),
+    ExportPreset(
+      id: 'mp4-720p',
+      name: 'MP4 – 720p',
+      builtin: true,
+      format: ExportFormat.mp4,
+      codec: ExportCodec.h264,
+      maxWidthPx: 1280,
+      maxHeightPx: 720,
+    ),
+    ExportPreset(
+      id: 'gif-720p',
+      name: 'GIF – 720p 15 fps',
+      builtin: true,
+      format: ExportFormat.gif,
+      maxWidthPx: 1280,
+      maxHeightPx: 720,
+      fps: 15,
+      audio: false,
+    ),
+    ExportPreset(
+      id: 'gif-480p',
+      name: 'GIF – 480p 10 fps',
+      builtin: true,
+      format: ExportFormat.gif,
+      maxWidthPx: 853,
+      maxHeightPx: 480,
+      fps: 10,
+      audio: false,
+    ),
+    ExportPreset(
+      id: 'webp-720p',
+      name: 'WebP – 720p 15 fps',
+      builtin: true,
+      format: ExportFormat.webp,
+      maxWidthPx: 1280,
+      maxHeightPx: 720,
+      fps: 15,
+      audio: false,
+    ),
+    ExportPreset(
+      id: 'audio-m4a',
+      name: 'Audio – M4A',
+      builtin: true,
+      format: ExportFormat.m4a,
+    ),
+  ];
+
+  List<ExportPreset> get _allPresets => [...builtinPresets, ..._userPresets];
+
+  /// The export jobs of this launch, oldest first.
+  List<ExportJob> get jobs => List.unmodifiable(_jobs);
+
+  /// The path of [item]'s latest export if it is newer than its last edit.
+  String? _currentExport(CaptureItem item) {
+    final path = item.exportedPath;
+    if (!item.exportIsCurrent || !File(path!).existsSync()) return null;
+    return path;
+  }
+
+  @override
+  Future<List<ExportPreset>> exportPresets() async {
+    _enter();
+    return _allPresets;
+  }
+
+  @override
+  Future<ExportPreset> exportPresetSave(ExportPreset preset) async {
+    _enter();
+    if (preset.name.trim().isEmpty) {
+      throw const CoreException(CoreErrorCode.invalidArgument, 'name');
+    }
+    final id = preset.id;
+    if (builtinPresets.any((p) => p.id == id)) {
+      throw CoreException(CoreErrorCode.invalidArgument, '$id is built in');
+    }
+    if (preset.quality case final q? when q < 0 || q > 100) {
+      throw const CoreException(CoreErrorCode.invalidArgument, 'quality');
+    }
+    if (preset.fps case final f? when !(f > 0 && f <= 240)) {
+      throw const CoreException(CoreErrorCode.invalidArgument, 'fps');
+    }
+    final at = id == null ? -1 : _userPresets.indexWhere((p) => p.id == id);
+    if (id != null && at < 0) {
+      throw CoreException(CoreErrorCode.notFound, 'preset $id');
+    }
+    final saved = preset.copyWith(
+      id: Change(id ?? 'user-${_nextPreset++}'),
+      builtin: false,
+    );
+    if (at < 0) {
+      _userPresets.add(saved);
+    } else {
+      _userPresets[at] = saved;
+    }
+    return saved;
+  }
+
+  @override
+  Future<void> exportPresetDelete(String id) async {
+    _enter();
+    if (builtinPresets.any((p) => p.id == id)) {
+      throw CoreException(CoreErrorCode.invalidArgument, '$id is built in');
+    }
+    final at = _userPresets.indexWhere((p) => p.id == id);
+    if (at < 0) throw CoreException(CoreErrorCode.notFound, 'preset $id');
+    _userPresets.removeAt(at);
+    if (_settings.exportPreset == id) {
+      _settings = _withSettings(
+        SettingsPatch(exportPreset: builtinPresets.first.id),
+      );
+      _emit(SettingsChanged(_settings));
+    }
+  }
+
+  @override
+  Future<ExportJob> exportEnqueue(ExportEnqueue request) async {
+    _enter();
+    return _enqueue(request);
+  }
+
+  ExportJob _enqueue(ExportEnqueue request) {
+    final item = _find(request.id);
+    if (item.kind != CaptureKind.video) {
+      throw CoreException(
+        CoreErrorCode.invalidArgument,
+        '${item.id} is a still: use export.run',
+      );
+    }
+    final ExportPreset preset;
+    if (request.preset case final p?) {
+      preset = p;
+    } else {
+      final id = request.presetId ?? _settings.exportPreset;
+      preset =
+          _allPresets.where((p) => p.id == id).firstOrNull ??
+          (throw CoreException(CoreErrorCode.notFound, 'preset $id'));
+    }
+    final safe = item.title.replaceAll(RegExp(r'[/:]'), '-');
+    final job = ExportJob(
+      id: _nextJob++,
+      itemId: item.id,
+      presetId: preset.id ?? '',
+      label: '${item.title} · ${preset.name}',
+      path:
+          request.path ??
+          '${_settings.exportDir}/$safe ${item.id}.${preset.format.extension}',
+      destination: request.destination ?? JobDestination.file,
+      state: ExportJobState.queued,
+      created: _clock(),
+    );
+    _jobs.add(job);
+    _emit(ExportProgress(job));
+    _startNextJob();
+    return _jobs.firstWhere((j) => j.id == job.id);
+  }
+
+  ExportJob _job(int id) =>
+      _jobs.where((j) => j.id == id).firstOrNull ??
+      (throw CoreException(CoreErrorCode.jobNotFound, 'job $id'));
+
+  void _put(ExportJob job) {
+    _jobs[_jobs.indexWhere((j) => j.id == job.id)] = job;
+    _emit(ExportProgress(job));
+  }
+
+  void _startNextJob() {
+    if (_jobs.any((j) => j.state == ExportJobState.running)) return;
+    final next = _jobs
+        .where((j) => j.state == ExportJobState.queued)
+        .firstOrNull;
+    if (next == null) {
+      _exportTimer?.cancel();
+      _exportTimer = null;
+      return;
+    }
+    final fail = failNextExport;
+    if (fail != null) {
+      failNextExport = null;
+      _put(
+        next.copyWith(
+          state: ExportJobState.failed,
+          error: Change(fail),
+          finished: Change(_clock()),
+        ),
+      );
+      _startNextJob();
+      return;
+    }
+    _jobElapsed[next.id] = Duration.zero;
+    _put(
+      next.copyWith(
+        state: ExportJobState.running,
+        etaS: Change(exportDuration.inMilliseconds / 1000),
+      ),
+    );
+    if (videoTimers) {
+      _exportTimer ??= Timer.periodic(
+        _exportInterval,
+        (_) => advanceExports(_exportInterval),
+      );
+    }
+  }
+
+  static const _exportInterval = Duration(milliseconds: 250);
+
+  /// Moves the running export on by [elapsed], announcing
+  /// `export.progress`; a finished job writes its file, runs its
+  /// destination and starts the next.
+  void advanceExports(Duration elapsed) {
+    if (_events.isClosed) return;
+    final job = _jobs
+        .where((j) => j.state == ExportJobState.running)
+        .firstOrNull;
+    if (job == null) return;
+    final spent = (_jobElapsed[job.id] ?? Duration.zero) + elapsed;
+    _jobElapsed[job.id] = spent;
+    final total = exportDuration.inMicroseconds;
+    final progress = total <= 0 ? 1.0 : spent.inMicroseconds / total;
+    if (progress < 1) {
+      _put(
+        job.copyWith(
+          progress: progress,
+          etaS: Change((total - spent.inMicroseconds) / 1e6),
+        ),
+      );
+      return;
+    }
+    _finishJob(job);
+    _startNextJob();
+  }
+
+  void _finishJob(ExportJob job) {
+    _jobElapsed.remove(job.id);
+    final path = job.path!;
+    // The fake cannot render: the "export" is an empty file.
+    File(path)
+      ..parent.createSync(recursive: true)
+      ..writeAsBytesSync(const []);
+    exported.add(path);
+    if (job.destination != JobDestination.file) clipboard.add(job.itemId);
+    final now = _clock();
+    _put(
+      job.copyWith(
+        state: ExportJobState.done,
+        progress: 1,
+        etaS: const Change(null),
+        finished: Change(now),
+      ),
+    );
+    final at = _items.indexWhere((i) => i.id == job.itemId);
+    if (at >= 0 && _items[at].edited) {
+      _items[at] = _items[at].copyWith(exportedPath: path, exported: now);
+      _emit(
+        LibraryChanged(reason: LibraryChangeReason.exported, id: job.itemId),
+      );
+    }
+  }
+
+  @override
+  Future<List<ExportJob>> exportJobs() async {
+    _enter();
+    return jobs;
+  }
+
+  @override
+  Future<ExportJob> exportCancel(int job) async {
+    _enter();
+    final j = _job(job);
+    if (j.state.isFinished) return j;
+    final cancelled = j.copyWith(
+      state: ExportJobState.cancelled,
+      etaS: const Change(null),
+      finished: Change(_clock()),
+    );
+    _jobElapsed.remove(job);
+    _put(cancelled);
+    _startNextJob();
+    return cancelled;
+  }
+
+  @override
+  Future<ExportJob> exportRetry(int job) async {
+    _enter();
+    final j = _job(job);
+    if (!j.state.isFinished) {
+      throw CoreException(
+        CoreErrorCode.invalidArgument,
+        'job $job is ${j.state.name}',
+      );
+    }
+    return _enqueue(
+      ExportEnqueue(
+        id: j.itemId,
+        presetId: j.presetId,
+        destination: j.destination,
+        path: j.path,
+      ),
+    );
+  }
+
+  @override
+  Future<void> exportRemove(int job) async {
+    _enter();
+    final j = _job(job);
+    if (j.state == ExportJobState.running) {
+      throw CoreException(
+        CoreErrorCode.invalidArgument,
+        'job $job is running: cancel it first',
+      );
+    }
+    _jobs.remove(j);
+  }
+
   @override
   Future<void> uiRequest(String action, {Map<String, Object?>? args}) async {
     _enter();
@@ -1211,6 +1960,10 @@ class FakeCore implements CoreApi {
     if (_events.isClosed) return;
     _recordTimer?.cancel();
     _recordTimer = null;
+    _playTimer?.cancel();
+    _playTimer = null;
+    _exportTimer?.cancel();
+    _exportTimer = null;
     await _events.close();
     if (_ownsDir && _dir.existsSync()) _dir.deleteSync(recursive: true);
   }

@@ -218,3 +218,148 @@ class _SegmentState extends State<_Segment> {
     );
   }
 }
+
+/// A pop-up button: the current choice in a box, the others in a menu.
+class PickerBox<T> extends StatelessWidget {
+  /// Creates the control.
+  const PickerBox({
+    super.key,
+    required this.items,
+    required this.selected,
+    required this.onSelected,
+    this.enabled = true,
+  });
+
+  /// The choices: value and label.
+  final List<(T, String)> items;
+
+  /// The current choice.
+  final T selected;
+
+  /// Called with a new choice.
+  final ValueChanged<T> onSelected;
+
+  /// Whether it can be changed.
+  final bool enabled;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Container(
+      height: controlHeight,
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      decoration: BoxDecoration(
+        border: Border.all(color: c.border),
+        borderRadius: BorderRadius.circular(controlRadius),
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<T>(
+          value: items.any((i) => i.$1 == selected) ? selected : null,
+          isExpanded: true,
+          isDense: true,
+          style: TextStyle(fontSize: 13, color: enabled ? c.text : c.secondary),
+          dropdownColor: c.surface,
+          focusColor: const Color(0x00000000),
+          onChanged: !enabled
+              ? null
+              : (v) {
+                  if (v != null && v != selected) onSelected(v as T);
+                },
+          items: [
+            for (final (value, label) in items)
+              DropdownMenuItem<T>(
+                value: value,
+                child: Text(label, overflow: TextOverflow.ellipsis),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// A slider that reports its value when the drag ends, with the value
+/// written beside it.
+class ValueSlider extends StatefulWidget {
+  /// Creates the control.
+  const ValueSlider({
+    super.key,
+    required this.value,
+    required this.min,
+    required this.max,
+    required this.onChanged,
+    required this.label,
+    this.divisions,
+    this.semantics,
+  });
+
+  /// The value now.
+  final double value;
+
+  /// The smallest value.
+  final double min;
+
+  /// The largest value.
+  final double max;
+
+  /// Steps between [min] and [max], if any.
+  final int? divisions;
+
+  /// Called once, when a drag ends or a key moves it.
+  final ValueChanged<double> onChanged;
+
+  /// The text beside the slider for a value.
+  final String Function(double value) label;
+
+  /// What a screen reader says for a value; [label] by default.
+  final String Function(double value)? semantics;
+
+  @override
+  State<ValueSlider> createState() => _ValueSliderState();
+}
+
+class _ValueSliderState extends State<ValueSlider> {
+  double? _dragging;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final value = (_dragging ?? widget.value).clamp(widget.min, widget.max);
+    return Row(
+      children: [
+        Expanded(
+          child: SliderTheme(
+            data: SliderThemeData(
+              trackHeight: 3,
+              activeTrackColor: c.accent,
+              inactiveTrackColor: c.border,
+              thumbColor: const Color(0xFFF4F4F6),
+              overlayShape: SliderComponentShape.noOverlay,
+              thumbShape: const RoundSliderThumbShape(
+                enabledThumbRadius: 8,
+                elevation: 2,
+              ),
+            ),
+            child: Slider(
+              value: value,
+              min: widget.min,
+              max: widget.max,
+              divisions: widget.divisions,
+              semanticFormatterCallback: widget.semantics ?? widget.label,
+              onChanged: (v) => setState(() => _dragging = v),
+              onChangeEnd: (v) {
+                setState(() => _dragging = null);
+                widget.onChanged(v);
+              },
+            ),
+          ),
+        ),
+        const SizedBox(width: 10),
+        SizedBox(
+          width: 40,
+          child: Text(widget.label(value), textAlign: TextAlign.right),
+        ),
+      ],
+    );
+  }
+}

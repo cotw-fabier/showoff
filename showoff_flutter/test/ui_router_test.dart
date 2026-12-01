@@ -152,17 +152,32 @@ void main() {
     expect(windows.opened.single.isDestroyed, isTrue);
   });
 
-  testWidgets('editor.open on a recording opens it in the player, and '
-      'acknowledges a recovered one', (tester) async {
+  testWidgets('editor.open on a recording opens the video editor, once, '
+      'and acknowledges a recovered one', (tester) async {
     final video = core.addItem(title: 'Clip', kind: CaptureKind.video);
     final recovered = core.addRecovered();
     await core.uiRequest(UiAction.editorOpen, args: {'id': video.id});
     await core.uiRequest(UiAction.editorOpen, args: {'id': recovered.id});
+    await core.uiRequest(UiAction.editorOpen, args: {'id': video.id});
     await routed(tester);
-    expect(windows.opened, isEmpty, reason: 'no editor for a video yet');
-    expect(core.opened, [video.id, recovered.id]);
+    expect(windows.opened.map((w) => w.title), [
+      'ShowOff Editor',
+      'ShowOff Editor',
+    ]);
+    expect(windows.opened.first.shown, 1);
+    expect(core.opened, isEmpty, reason: 'not the default player');
     expect((await core.libraryGet(recovered.id)).recovered, isFalse);
     expect(core.sessions, isEmpty);
+  });
+
+  testWidgets('export.queue opens the render queue window', (tester) async {
+    await core.uiRequest(UiAction.exportQueue);
+    await core.uiRequest(UiAction.exportQueue);
+    await routed(tester);
+    expect(windows.opened.single.title, 'ShowOff Exports');
+    expect(windows.opened.single.shown, 1);
+    await show(tester, windows.opened.single);
+    expect(find.textContaining('No exports yet'), findsOneWidget);
   });
 
   testWidgets('a closed window opens again', (tester) async {

@@ -11,6 +11,7 @@ import '../../app/platform_bridge.dart';
 import '../../app/shortcuts.dart';
 import '../../ui/controls.dart';
 import '../../ui/theme.dart';
+import '../export/export_panel.dart';
 import '../settings/settings_controller.dart';
 import 'library_controller.dart';
 
@@ -139,6 +140,62 @@ class _LibraryViewState extends ConsumerState<LibraryView> {
 
   void _setKind(CaptureKind? kind) => unawaited(_controller.setKind(kind));
 
+  Future<void> _export(CaptureItem item) async {
+    if (item.kind != CaptureKind.video) return;
+    final job = await showExportPanel(context, itemId: item.id);
+    if (job != null) _controller.exportQueued(job);
+  }
+
+  void _openInPlayer(CaptureItem item) {
+    if (item.kind == CaptureKind.video) {
+      unawaited(_controller.openInPlayer(item));
+    }
+  }
+
+  Future<void> _contextMenu(CaptureItem item, Offset at) async {
+    _controller.select(item.id);
+    final video = item.kind == CaptureKind.video;
+    final overlay =
+        Overlay.of(context).context.findRenderObject()! as RenderBox;
+    final local = overlay.globalToLocal(at);
+    PopupMenuItem<VoidCallback> entry(
+      String label,
+      String keys,
+      VoidCallback action,
+    ) => PopupMenuItem(
+      value: action,
+      height: 30,
+      child: Row(
+        children: [
+          Expanded(child: Text(label, style: const TextStyle(fontSize: 13))),
+          const SizedBox(width: 16),
+          Keycap(keys),
+        ],
+      ),
+    );
+    final action = await showMenu<VoidCallback>(
+      context: context,
+      position: RelativeRect.fromLTRB(
+        local.dx,
+        local.dy,
+        overlay.size.width - local.dx,
+        overlay.size.height - local.dy,
+      ),
+      items: [
+        entry('Edit', '⌘E', () => _controller.openInEditor(item)),
+        if (video) ...[
+          entry('Open in Default Player', '⌘O', () => _openInPlayer(item)),
+          entry('Export…', '⇧⌘E', () => unawaited(_export(item))),
+        ],
+        entry('Copy', '⌘C', () => _controller.copy(item)),
+        entry('Save As…', '⌘S', () => _controller.saveAs(item)),
+        entry('Reveal in Finder', '⌘R', () => _controller.reveal(item)),
+        entry('Delete', '⌘⌫', () => _controller.delete(item)),
+      ],
+    );
+    action?.call();
+  }
+
   // Keys.
 
   Map<ShortcutActivator, VoidCallback> get _shortcuts {
@@ -162,6 +219,11 @@ class _LibraryViewState extends ConsumerState<LibraryView> {
           _withSelected(_controller.reveal),
       on(LogicalKeyboardKey.keyE, meta: true): () =>
           _withSelected(_controller.openInEditor),
+      on(LogicalKeyboardKey.keyE, meta: true, shift: true): () =>
+          _withSelected((item) => unawaited(_export(item))),
+      on(LogicalKeyboardKey.keyE, meta: true, alt: true): _controller.openQueue,
+      on(LogicalKeyboardKey.keyO, meta: true): () =>
+          _withSelected(_openInPlayer),
       on(LogicalKeyboardKey.keyD, meta: true): () => _withSelected((item) {
         if (item.recovered) unawaited(_controller.dismissRecovered(item));
       }),
@@ -289,6 +351,7 @@ class _LibraryViewState extends ConsumerState<LibraryView> {
               previewing: _previewing,
               onPreview: _togglePreview,
               controller: _controller,
+              onExport: (item) => unawaited(_export(item)),
             ),
             _StatusBar(state: state, onUndo: _controller.undoDelete),
           ],
@@ -338,9 +401,10 @@ class _LibraryViewState extends ConsumerState<LibraryView> {
               onOpen: () => _controller.openInEditor(item),
               onDismissRecovered: () =>
                   unawaited(_controller.dismissRecovered(item)),
+              onContextMenu: (at) => unawaited(_contextMenu(item, at)),
               onDrag: () => unawaited(
                 ref.read(platformBridgeProvider).startFileDrag([
-                  item.mediaPath,
+                  LibraryController.dragPath(item),
                 ]),
               ),
             );
@@ -436,6 +500,7 @@ class _Tile extends StatelessWidget {
     required this.onSelect,
     required this.onOpen,
     required this.onDismissRecovered,
+    required this.onContextMenu,
     required this.onDrag,
   });
 
@@ -445,6 +510,7 @@ class _Tile extends StatelessWidget {
   final VoidCallback onSelect;
   final VoidCallback onOpen;
   final VoidCallback onDismissRecovered;
+  final ValueChanged<Offset> onContextMenu;
   final VoidCallback onDrag;
 
   @override
@@ -458,6 +524,7 @@ class _Tile extends StatelessWidget {
         behavior: HitTestBehavior.opaque,
         onTapDown: (_) => onSelect(),
         onDoubleTap: onOpen,
+        onSecondaryTapDown: (details) => onContextMenu(details.globalPosition),
         onPanStart: (_) => onDrag(),
         child: Container(
           decoration: BoxDecoration(
@@ -499,6 +566,17 @@ class _Tile extends StatelessWidget {
                       const Align(
                         alignment: Alignment.bottomRight,
                         child: _Badge('Edited'),
+                      ),
+                    if (item.edited &&
+                        item.kind == CaptureKind.video &&
+                        item.exportIsCurrent)
+                      const Align(
+                        alignment: Alignment.topRight,
+                        child: _Badge(
+                          'Exported',
+                          icon: Icons.ios_share,
+                          semanticsLabel: 'Exported since the last edit',
+                        ),
                       ),
                   ],
                 ),
@@ -758,6 +836,10 @@ class _Preview extends StatelessWidget {
                     formatCaptureTime(item.created),
                     if (item.recovered) 'Recovered',
                     if (item.edited) 'Edited',
+                    if (item.edited &&
+                        item.kind == CaptureKind.video &&
+                        item.exportIsCurrent)
+                      'Exported ${item.exportedPath!.split('/').last}',
                     if (item.durationMs != null)
                       formatDuration(item.durationMs!),
                     '${item.widthPx} × ${item.heightPx} px',
@@ -783,12 +865,14 @@ class _ActionBar extends StatelessWidget {
     required this.previewing,
     required this.onPreview,
     required this.controller,
+    required this.onExport,
   });
 
   final CaptureItem? selected;
   final bool previewing;
   final VoidCallback onPreview;
   final LibraryController controller;
+  final ValueChanged<CaptureItem> onExport;
 
   @override
   Widget build(BuildContext context) {
@@ -812,10 +896,22 @@ class _ActionBar extends StatelessWidget {
                     onPressed: item == null ? null : onPreview,
                   ),
                   ActionButton(
-                    label: item?.kind == CaptureKind.video ? 'Open' : 'Edit',
+                    label: 'Edit',
                     shortcut: 'Return',
                     onPressed: on(controller.openInEditor),
                   ),
+                  if (item?.kind == CaptureKind.video) ...[
+                    ActionButton(
+                      label: 'Open in Player',
+                      shortcut: '⌘O',
+                      onPressed: on(controller.openInPlayer),
+                    ),
+                    ActionButton(
+                      label: 'Export…',
+                      shortcut: '⇧⌘E',
+                      onPressed: on(onExport),
+                    ),
+                  ],
                   ActionButton(
                     label: 'Copy',
                     shortcut: '⌘C',
@@ -843,6 +939,11 @@ class _ActionBar extends StatelessWidget {
                       shortcut: '⌘D',
                       onPressed: on(controller.dismissRecovered),
                     ),
+                  ActionButton(
+                    label: 'Exports',
+                    shortcut: '⌥⌘E',
+                    onPressed: controller.openQueue,
+                  ),
                 ],
               ),
             ),
