@@ -11,6 +11,7 @@ import '../../app/import_center.dart';
 import '../../app/platform_bridge.dart';
 import '../../app/shortcuts.dart';
 import '../../ui/controls.dart';
+import '../../ui/icons.dart';
 import '../../ui/theme.dart';
 import '../export/export_panel.dart';
 import '../settings/settings_controller.dart';
@@ -549,7 +550,11 @@ class _Toolbar extends StatelessWidget {
                 style: const TextStyle(fontSize: ShowOffFontSize.body),
                 decoration: InputDecoration(
                   hintText: 'Search',
-                  prefixIcon: Icon(Icons.search, size: 16, color: c.secondary),
+                  prefixIcon: Icon(
+                    ShowOffIcons.search,
+                    size: 16,
+                    color: c.secondary,
+                  ),
                   prefixIconConstraints: const BoxConstraints(
                     minWidth: 28,
                     minHeight: controlHeight,
@@ -661,7 +666,7 @@ class _Tile extends StatelessWidget {
                           item.durationMs == null
                               ? 'Video'
                               : formatDuration(item.durationMs!),
-                          icon: Icons.videocam,
+                          icon: ShowOffIcons.video,
                           semanticsLabel: item.durationMs == null
                               ? 'Video'
                               : 'Video, ${formatDuration(item.durationMs!)}',
@@ -677,7 +682,7 @@ class _Tile extends StatelessWidget {
                             if (item.durationMs != null)
                               formatDuration(item.durationMs!),
                           ].join(' · '),
-                          icon: Icons.view_carousel_outlined,
+                          icon: ShowOffIcons.storyboard,
                           semanticsLabel:
                               'Storyboard, ${item.slides ?? 0} slides',
                         ),
@@ -694,7 +699,7 @@ class _Tile extends StatelessWidget {
                             else
                               'not recorded',
                           ].join(' · '),
-                          icon: Icons.live_tv_outlined,
+                          icon: ShowOffIcons.show,
                           semanticsLabel:
                               'Show, ${item.scenes ?? 0} scenes'
                               '${item.isRecordedShow ? ', recorded' : ''}',
@@ -703,10 +708,7 @@ class _Tile extends StatelessWidget {
                     if (item.source.isImport)
                       const Align(
                         alignment: Alignment.topLeft,
-                        child: _Badge(
-                          'Imported',
-                          icon: Icons.file_download_outlined,
-                        ),
+                        child: _Badge('Imported', icon: ShowOffIcons.imported),
                       ),
                     if (marked != null)
                       Align(
@@ -731,7 +733,7 @@ class _Tile extends StatelessWidget {
                         alignment: Alignment.topRight,
                         child: _Badge(
                           'Exported',
-                          icon: Icons.ios_share,
+                          icon: ShowOffIcons.exported,
                           semanticsLabel: 'Exported since the last edit',
                         ),
                       ),
@@ -787,7 +789,7 @@ class _Thumbnail extends StatelessWidget {
           filterQuality: FilterQuality.medium,
           excludeFromSemantics: true,
           errorBuilder: (context, _, _) => Center(
-            child: Icon(Icons.image_outlined, size: 20, color: c.secondary),
+            child: Icon(ShowOffIcons.image, size: 20, color: c.secondary),
           ),
         ),
       ),
@@ -877,7 +879,7 @@ class _RecoveredBadge extends StatelessWidget {
                 onPointerUp: (_) => onDismiss(),
                 child: Padding(
                   padding: const EdgeInsets.all(2),
-                  child: Icon(Icons.close, size: 11, color: c.onAccent),
+                  child: Icon(ShowOffIcons.close, size: 11, color: c.onAccent),
                 ),
               ),
             ),

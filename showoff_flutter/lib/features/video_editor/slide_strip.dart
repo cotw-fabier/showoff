@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:showoff_core_api/showoff_core_api.dart';
 
 import '../../ui/controls.dart';
+import '../../ui/icons.dart';
 import '../../ui/theme.dart';
 import 'timeline_layout.dart';
 import 'timeline_model.dart';
@@ -194,10 +195,14 @@ class _SlideTile extends StatelessWidget {
                           ),
                         ),
                         if (notes.isNotEmpty)
-                          Icon(Icons.notes, size: 12, color: colors.secondary),
+                          Icon(
+                            ShowOffIcons.notes,
+                            size: 12,
+                            color: colors.secondary,
+                          ),
                         if (clip.fill)
                           Icon(
-                            Icons.crop_free,
+                            ShowOffIcons.region,
                             size: 12,
                             color: colors.secondary,
                           ),
@@ -239,7 +244,7 @@ class _SlideTile extends StatelessWidget {
     }
     final icon = Center(
       child: Icon(
-        m == null || m.isImage ? Icons.image_outlined : Icons.movie_outlined,
+        m == null || m.isImage ? ShowOffIcons.image : ShowOffIcons.clip,
         size: 22,
         color: ShowOffPalette.floatSecondary,
       ),

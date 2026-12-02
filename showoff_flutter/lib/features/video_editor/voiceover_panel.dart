@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:showoff_core_api/showoff_core_api.dart';
 
 import '../../ui/controls.dart';
+import '../../ui/icons.dart';
 import '../../ui/theme.dart';
 import 'timeline_layout.dart';
 import 'video_editor_controller.dart';
@@ -48,7 +49,7 @@ class VoiceoverPanel extends StatelessWidget {
         child: Row(
           children: [
             Icon(
-              Icons.mic,
+              ShowOffIcons.mic,
               size: 16,
               color: recording ? colors.recording : colors.secondary,
             ),
@@ -119,7 +120,7 @@ class VoiceoverPanel extends StatelessWidget {
               ),
             ],
             const SizedBox(width: 12),
-            Icon(Icons.headphones, size: 14, color: colors.secondary),
+            Icon(ShowOffIcons.headphones, size: 14, color: colors.secondary),
             const SizedBox(width: 4),
             Text(
               'Use headphones, so the program is not recorded again.',

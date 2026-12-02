@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:showoff_core_api/showoff_core_api.dart';
 
 import '../../ui/controls.dart';
+import '../../ui/icons.dart';
 import '../../ui/theme.dart';
 
 /// ⇧⌘L: picks library items (stills and videos, not storyboards or shows) to add as
@@ -226,8 +227,8 @@ class _LibraryPickerState extends State<LibraryPicker> {
                         bottom: 3,
                         child: Icon(
                           item.kind == CaptureKind.video
-                              ? Icons.movie_outlined
-                              : Icons.image_outlined,
+                              ? ShowOffIcons.clip
+                              : ShowOffIcons.image,
                           size: 13,
                           color: ShowOffPalette.floatSecondary,
                         ),

@@ -128,7 +128,7 @@ struct RecoveredView: View {
         if let image = model.image {
           Image(nsImage: image).resizable().aspectRatio(contentMode: .fit)
         } else {
-          Image(systemName: "film").font(.system(size: Tok.Floats.icon)).foregroundColor(Tok.Colors.floatSecondary.color)
+          IconView(.clip, size: Tok.Floats.icon).foregroundColor(Tok.Colors.floatSecondary.color)
         }
       }
       .frame(width: 112, height: 70)

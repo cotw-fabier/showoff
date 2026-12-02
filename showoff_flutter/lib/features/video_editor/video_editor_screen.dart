@@ -11,6 +11,7 @@ import '../../app/import_center.dart';
 import '../../app/platform_bridge.dart';
 import '../../app/texture_bridge.dart';
 import '../../ui/controls.dart';
+import '../../ui/icons.dart';
 import '../../ui/theme.dart';
 import '../editor/editor_controller.dart';
 import '../editor/editor_screen.dart';
@@ -876,14 +877,14 @@ class _Toolbar extends StatelessWidget {
                     ),
                   const SizedBox(width: 6),
                   _ToolChip(
-                    icon: Icons.crop,
+                    icon: ShowOffIcons.crop,
                     label: 'Camera (crop and zoom)',
                     keys: '⇧C',
                     selected: c.cameraTool,
                     onTap: ready ? c.toggleCameraTool : null,
                   ),
                   _ToolChip(
-                    icon: Icons.mic,
+                    icon: ShowOffIcons.mic,
                     label: 'Voiceover',
                     keys: '⌥V',
                     selected: c.voicePanel || c.recordingVoice,
@@ -892,13 +893,13 @@ class _Toolbar extends StatelessWidget {
                   if (!c.isStoryboard) ...[
                     const SizedBox(width: 6),
                     EditorIconAction(
-                      icon: Icons.add_photo_alternate_outlined,
+                      icon: ShowOffIcons.addFromLibrary,
                       label: 'Add from the library at the end',
                       keys: '⇧⌘L',
                       onTap: ready ? onAdd : null,
                     ),
                     EditorIconAction(
-                      icon: Icons.file_open_outlined,
+                      icon: ShowOffIcons.importFiles,
                       label: 'Import files at the end',
                       keys: '⌘I',
                       onTap: ready ? c.pickImport : null,
@@ -910,13 +911,13 @@ class _Toolbar extends StatelessWidget {
           ),
           const SizedBox(width: 8),
           EditorIconAction(
-            icon: Icons.undo,
+            icon: ShowOffIcons.undo,
             label: 'Undo',
             keys: '⌘Z',
             onTap: ready && c.canUndo ? c.undo : null,
           ),
           EditorIconAction(
-            icon: Icons.redo,
+            icon: ShowOffIcons.redo,
             label: 'Redo',
             keys: '⇧⌘Z',
             onTap: ready && c.canRedo ? c.redo : null,
@@ -1093,43 +1094,43 @@ class _Transport extends StatelessWidget {
       child: Row(
         children: [
           EditorIconAction(
-            icon: Icons.skip_previous,
+            icon: ShowOffIcons.skipBack,
             label: 'To start',
             keys: 'Home',
             onTap: ready ? c.toStart : null,
           ),
           EditorIconAction(
-            icon: Icons.fast_rewind,
+            icon: ShowOffIcons.rewind,
             label: 'Play backwards, faster on each press',
             keys: 'J',
             onTap: ready ? () => c.shuttle(-1) : null,
           ),
           EditorIconAction(
-            icon: Icons.chevron_left,
+            icon: ShowOffIcons.stepBack,
             label: 'Back one frame (⇧: one second)',
             keys: '←',
             onTap: ready ? () => c.step(-1) : null,
           ),
           EditorIconAction(
-            icon: c.playing ? Icons.pause : Icons.play_arrow,
+            icon: c.playing ? ShowOffIcons.pause : ShowOffIcons.play,
             label: c.playing ? 'Pause' : 'Play',
             keys: c.playing ? 'Space or K' : 'Space',
             onTap: ready ? c.togglePlay : null,
           ),
           EditorIconAction(
-            icon: Icons.chevron_right,
+            icon: ShowOffIcons.stepForward,
             label: 'Forward one frame (⇧: one second)',
             keys: '→',
             onTap: ready ? () => c.step(1) : null,
           ),
           EditorIconAction(
-            icon: Icons.fast_forward,
+            icon: ShowOffIcons.fastForward,
             label: 'Play forwards, faster on each press',
             keys: 'L',
             onTap: ready ? () => c.shuttle(1) : null,
           ),
           EditorIconAction(
-            icon: Icons.skip_next,
+            icon: ShowOffIcons.skipForward,
             label: 'To end',
             keys: 'End',
             onTap: ready ? c.toEnd : null,
@@ -1191,19 +1192,19 @@ class _Transport extends StatelessWidget {
             ),
           ),
           EditorIconAction(
-            icon: Icons.zoom_out,
+            icon: ShowOffIcons.zoomOut,
             label: 'Zoom the timeline out',
             keys: '⌘-',
             onTap: ready ? () => c.zoomTimeline(1 / 1.5) : null,
           ),
           EditorIconAction(
-            icon: Icons.fit_screen,
+            icon: ShowOffIcons.fit,
             label: 'Whole timeline',
             keys: '⌘0',
             onTap: ready ? c.fitTimeline : null,
           ),
           EditorIconAction(
-            icon: Icons.zoom_in,
+            icon: ShowOffIcons.zoomIn,
             label: 'Zoom the timeline in',
             keys: '⌘+',
             onTap: ready ? () => c.zoomTimeline(1.5) : null,

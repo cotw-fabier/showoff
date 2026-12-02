@@ -449,18 +449,18 @@ enum LiveLogic {
   }
 
   /// The toolbar's tools, in order, with their key labels.
-  static let tools: [(tool: String, key: String, label: String, symbol: String)] = [
-    ("select", "V", "Select", "cursorarrow"),
-    ("arrow", "A", "Arrow", "arrow.up.right"),
-    ("line", "L", "Line", "line.diagonal"),
-    ("rectangle", "R", "Rectangle", "rectangle"),
-    ("ellipse", "O", "Ellipse", "circle"),
-    ("pen", "\u{21E7}P", "Pen", "scribble"),
-    ("text", "T", "Text", "textformat"),
-    ("callout", "\u{21E7}C", "Callout", "bubble.left"),
-    ("step", "N", "Step number", "1.circle"),
-    ("highlight", "H", "Highlight", "highlighter"),
-    ("spotlight", "S", "Spotlight", "circle.dashed.inset.filled"),
+  static let tools: [(tool: String, key: String, label: String, icon: ShowOffIcon)] = [
+    ("select", "V", "Select", .select),
+    ("arrow", "A", "Arrow", .arrow),
+    ("line", "L", "Line", .line),
+    ("rectangle", "R", "Rectangle", .rectangle),
+    ("ellipse", "O", "Ellipse", .ellipse),
+    ("pen", "\u{21E7}P", "Pen", .pen),
+    ("text", "T", "Text", .text),
+    ("callout", "\u{21E7}C", "Callout", .callout),
+    ("step", "N", "Step number", .step),
+    ("highlight", "H", "Highlight", .highlight),
+    ("spotlight", "S", "Spotlight", .spotlight),
   ]
 
   /// Colours `1`–`6`.

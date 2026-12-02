@@ -67,25 +67,25 @@ struct HUDView: View {
         if model.drawing { DrawingChip() }
         FloatSeparator()
         FloatToolButton(
-          symbol: model.phase == "paused" ? "play.fill" : "pause.fill",
+          icon: model.phase == "paused" ? .play : .pause,
           tip: FloatTipText(model.phase == "paused" ? "Resume" : "Pause", keys: ["P"]), action: model.actions.togglePause
         )
         .disabled(model.phase != "recording" && model.phase != "paused")
         FloatToolButton(
-          symbol: "stop.fill", tip: FloatTipText("Stop and save", keys: ["S"]), tint: Tok.Colors.recordingRed.color,
+          icon: .stop, tip: FloatTipText("Stop and save", keys: ["S"]), tint: Tok.Colors.recordingRed.color,
           action: model.actions.stop
         )
         .disabled(model.phase == "stopping")
         FloatSeparator()
         FloatToolButton(
-          symbol: "flag.fill", tip: FloatTipText("Add a marker", keys: ["M"]),
+          icon: .marker, tip: FloatTipText("Add a marker", keys: ["M"]),
           badge: model.markerCount > 0 ? "\(model.markerCount)" : nil, action: model.actions.marker
         )
         .disabled(model.phase != "recording" && model.phase != "paused")
-        FloatToolButton(symbol: "arrow.counterclockwise", tip: FloatTipText("Restart", keys: ["R"]), action: model.actions.restart)
+        FloatToolButton(icon: .restart, tip: FloatTipText("Restart", keys: ["R"]), action: model.actions.restart)
           .disabled(model.phase == "stopping")
         FloatToolButton(
-          symbol: model.discardArmed ? "trash.fill" : "trash",
+          icon: .trash,
           tip: model.discardArmed ? FloatTipText("Click again to discard") : FloatTipText("Discard (press twice)", keys: ["\u{232B}"]),
           tint: model.discardArmed ? Tok.Colors.dangerDark.color : nil,
           fill: model.discardArmed ? Tok.Colors.dangerDark.color.opacity(0.25) : nil, action: model.actions.discard
@@ -131,7 +131,7 @@ struct HUDView: View {
   private var mic: some View {
     HStack(spacing: 0) {
       FloatToolButton(
-        symbol: model.micEnabled ? "mic.fill" : "mic.slash",
+        icon: model.micEnabled ? .mic : .micOff,
         tip: FloatTipText(model.micEnabled ? "Turn the microphone off" : "Turn the microphone on", keys: ["A"]),
         tint: model.micEnabled ? nil : Tok.Colors.floatSecondary.color, action: model.actions.toggleMic)
       Menu {
@@ -141,7 +141,7 @@ struct HUDView: View {
           Button(check(model.micDevice == device.id) + device.name) { model.actions.chooseMic(device.id) }
         }
       } label: {
-        Image(systemName: "chevron.down").font(.system(size: Tok.Typography.micro.size, weight: .semibold))
+        IconView(.chevronDown, size: Tok.Typography.micro.size)
       }
       .menuStyle(.borderlessButton)
       .menuIndicator(.hidden)
@@ -155,11 +155,11 @@ struct HUDView: View {
   private var meters: some View {
     VStack(alignment: .leading, spacing: Tok.Spacing.xs) {
       HStack(spacing: Tok.Spacing.xs) {
-        Image(systemName: "mic").font(.system(size: Tok.Typography.micro.size)).frame(width: 12)
+        IconView(.mic, size: 12)
         LevelMeter(level: model.micLevel, enabled: model.micEnabled)
       }
       HStack(spacing: Tok.Spacing.xs) {
-        Image(systemName: "speaker.wave.2").font(.system(size: Tok.Typography.micro.size)).frame(width: 12)
+        IconView(.volume, size: 12)
         LevelMeter(level: model.systemLevel, enabled: model.systemAudio)
       }
     }
@@ -207,7 +207,7 @@ struct RecordingDot: View {
 struct DrawingChip: View {
   var body: some View {
     HStack(spacing: Tok.Spacing.xs) {
-      Image(systemName: "pencil.tip").font(.system(size: Tok.Typography.micro.size, weight: .semibold))
+      IconView(.drawing, size: Tok.Typography.micro.size)
       Text("Drawing").font(Tok.Typography.micro.font(weight: .semibold))
     }
     .foregroundColor(Tok.Colors.floatText.color)

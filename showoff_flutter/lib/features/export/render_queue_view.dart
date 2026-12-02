@@ -7,6 +7,7 @@ import 'package:showoff_core_api/showoff_core_api.dart';
 
 import '../../app/platform_bridge.dart';
 import '../../ui/controls.dart';
+import '../../ui/icons.dart';
 import '../../ui/theme.dart';
 import 'export_controller.dart';
 
@@ -278,16 +279,14 @@ class _JobRow extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 8),
-              if (onCancel != null) _RowIcon(Icons.close, 'Cancel', onCancel!),
-              if (onRetry != null) _RowIcon(Icons.refresh, 'Retry', onRetry!),
+              if (onCancel != null)
+                _RowIcon(ShowOffIcons.close, 'Cancel', onCancel!),
+              if (onRetry != null)
+                _RowIcon(ShowOffIcons.retry, 'Retry', onRetry!),
               if (onReveal != null)
-                _RowIcon(
-                  Icons.folder_open_outlined,
-                  'Reveal in Finder',
-                  onReveal!,
-                ),
+                _RowIcon(ShowOffIcons.reveal, 'Reveal in Finder', onReveal!),
               if (onRemove != null && onCancel == null)
-                _RowIcon(Icons.remove_circle_outline, 'Remove', onRemove!),
+                _RowIcon(ShowOffIcons.removeItem, 'Remove', onRemove!),
             ],
           ),
         ),

@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:showoff_core_api/showoff_core_api.dart';
 
 import '../../ui/controls.dart';
+import '../../ui/icons.dart';
 import '../../ui/theme.dart';
 import '../editor/editor_screen.dart' show EditorIconAction;
 import 'timeline_layout.dart';
@@ -520,7 +521,7 @@ class _PropRowState extends State<_PropRow> {
             ),
           ),
           EditorIconAction(
-            icon: here == null ? Icons.add : Icons.remove,
+            icon: here == null ? ShowOffIcons.add : ShowOffIcons.remove,
             label: here == null
                 ? 'Add a ${propLabel(prop).toLowerCase()} key at the playhead'
                 : 'Remove the ${propLabel(prop).toLowerCase()} key at the playhead',
@@ -714,7 +715,7 @@ class _CameraKeyRow extends StatelessWidget {
             child: IconButton(
               iconSize: 16,
               visualDensity: VisualDensity.compact,
-              icon: Icon(Icons.close, color: colors.secondary),
+              icon: Icon(ShowOffIcons.close, color: colors.secondary),
               onPressed: () => unawaited(c.removeCameraKey(k.tUs)),
             ),
           ),

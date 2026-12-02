@@ -11,6 +11,7 @@ import '../../app/core_provider.dart';
 import '../../app/platform_bridge.dart';
 import '../../app/texture_bridge.dart';
 import '../../ui/controls.dart';
+import '../../ui/icons.dart';
 import '../../ui/theme.dart';
 import 'editor_controller.dart';
 import 'editor_tools.dart';
@@ -771,13 +772,13 @@ class _Toolbar extends StatelessWidget {
           ),
           const SizedBox(width: 8),
           EditorIconAction(
-            icon: Icons.undo,
+            icon: ShowOffIcons.undo,
             label: 'Undo',
             keys: '⌘Z',
             onTap: ready && c.canUndo ? c.undo : null,
           ),
           EditorIconAction(
-            icon: Icons.redo,
+            icon: ShowOffIcons.redo,
             label: 'Redo',
             keys: '⇧⌘Z',
             onTap: ready && c.canRedo ? c.redo : null,
@@ -1214,7 +1215,7 @@ class _StatusBar extends StatelessWidget {
           const SizedBox(width: 14),
           if (c.ready) ...[
             EditorIconAction(
-              icon: Icons.remove,
+              icon: ShowOffIcons.remove,
               label: 'Zoom Out',
               keys: '⌘-',
               onTap: () => c.zoomStep(-1),
@@ -1228,7 +1229,7 @@ class _StatusBar extends StatelessWidget {
               ),
             ),
             EditorIconAction(
-              icon: Icons.add,
+              icon: ShowOffIcons.add,
               label: 'Zoom In',
               keys: '⌘+',
               onTap: () => c.zoomStep(1),

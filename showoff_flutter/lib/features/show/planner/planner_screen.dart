@@ -9,6 +9,7 @@ import 'package:showoff_core_api/showoff_core_api.dart';
 import '../../../app/core_provider.dart';
 import '../../../app/platform_bridge.dart';
 import '../../../ui/controls.dart';
+import '../../../ui/icons.dart';
 import '../../../ui/theme.dart';
 import '../../video_editor/library_picker.dart';
 import '../accessibility_row.dart';
@@ -986,7 +987,11 @@ class _SceneRow extends StatelessWidget {
             children: [
               ReorderableDragStartListener(
                 index: index,
-                child: Icon(Icons.drag_indicator, size: 16, color: c.secondary),
+                child: Icon(
+                  ShowOffIcons.dragHandle,
+                  size: 16,
+                  color: c.secondary,
+                ),
               ),
               const SizedBox(width: 6),
               SizedBox(
@@ -1049,7 +1054,7 @@ class _SceneRow extends StatelessWidget {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(Icons.error_outline, size: 15, color: c.danger),
+                      Icon(ShowOffIcons.error, size: 15, color: c.danger),
                       const SizedBox(width: 4),
                       ConstrainedBox(
                         constraints: const BoxConstraints(maxWidth: 180),

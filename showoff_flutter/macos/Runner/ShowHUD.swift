@@ -76,17 +76,17 @@ struct ShowHUDView: View {
         }
         FloatSeparator()
         FloatToolButton(
-          symbol: model.phase == "paused" ? "play.fill" : "pause.fill",
+          icon: model.phase == "paused" ? .play : .pause,
           tip: FloatTipText(model.phase == "paused" ? "Resume" : "Pause", keys: ["P"]), action: model.actions.togglePause
         )
         .disabled(model.phase != "live" && model.phase != "paused")
         FloatToolButton(
-          symbol: "stop.fill",
+          icon: .stop,
           tip: model.phase == "countdown" ? FloatTipText("Cancel the show") : FloatTipText("Stop and edit", keys: ["S"]),
           tint: Tok.Colors.recordingRed.color, action: model.actions.stop
         )
         .disabled(model.phase == "stopping")
-        FloatToolButton(symbol: "flag.fill", tip: FloatTipText("Add a marker", keys: ["M"]), action: model.actions.marker)
+        FloatToolButton(icon: .marker, tip: FloatTipText("Add a marker", keys: ["M"]), action: model.actions.marker)
           .disabled(model.phase != "live" && model.phase != "paused")
         FloatSeparator()
         meter
@@ -97,21 +97,28 @@ struct ShowHUDView: View {
       Group {
         scenesRow
         if !model.hotkeysFailed.isEmpty {
-          Label(
-            "Taken by another app: \(model.hotkeysFailed.joined(separator: ", ")). Use the stage keys or \(model.shortcutLabel) then a key.",
-            systemImage: "exclamationmark.triangle"
-          )
+          Label {
+            Text(
+              "Taken by another app: \(model.hotkeysFailed.joined(separator: ", ")). Use the stage keys or \(model.shortcutLabel) then a key."
+            )
+          } icon: {
+            IconView(.warning, size: Tok.Typography.caption.size)
+          }
           .font(Tok.Typography.caption.font(weight: .medium))
           .foregroundColor(Tok.Colors.dangerDark.color)
           .lineLimit(1)
           .truncationMode(.tail)
         }
         if !model.lost.isEmpty {
-          Label("Stopped recording: \(model.lost.joined(separator: ", ")). The other sources go on.", systemImage: "exclamationmark.triangle")
-            .font(Tok.Typography.caption.font(weight: .medium))
-            .foregroundColor(Tok.Colors.dangerDark.color)
-            .lineLimit(1)
-            .truncationMode(.tail)
+          Label {
+            Text("Stopped recording: \(model.lost.joined(separator: ", ")). The other sources go on.")
+          } icon: {
+            IconView(.warning, size: Tok.Typography.caption.size)
+          }
+          .font(Tok.Typography.caption.font(weight: .medium))
+          .foregroundColor(Tok.Colors.dangerDark.color)
+          .lineLimit(1)
+          .truncationMode(.tail)
         }
         hintLine
       }
@@ -146,7 +153,7 @@ struct ShowHUDView: View {
 
   private var meter: some View {
     HStack(spacing: Tok.Spacing.xs) {
-      Image(systemName: model.level == nil ? "mic.slash" : "mic").font(.system(size: Tok.Typography.micro.size)).frame(width: 12)
+      IconView(model.level == nil ? .micOff : .mic, size: 12)
       LevelMeter(level: model.level ?? 0, enabled: model.level != nil)
     }
     .foregroundColor(Tok.Colors.floatSecondary.color)
@@ -190,7 +197,7 @@ struct ShowHUDView: View {
           .background(
             RoundedRectangle(cornerRadius: Tok.Radius.xs, style: .continuous)
               .fill(lit ? Tok.Colors.floatText.color : Tok.Colors.floatHover.color))
-        Image(systemName: Self.symbol(scene.kind)).font(.system(size: Tok.Typography.micro.size))
+        IconView(Self.icon(scene.kind), size: Tok.Typography.micro.size)
         Text(scene.label).font(Tok.Typography.caption.font(weight: lit ? .semibold : .regular)).lineLimit(1)
       }
       .foregroundColor(Tok.Colors.floatText.color)
@@ -207,14 +214,14 @@ struct ShowHUDView: View {
         ?? FloatTipText("Switch to \(scene.label)"))
   }
 
-  static func symbol(_ kind: String) -> String {
+  static func icon(_ kind: String) -> ShowOffIcon {
     switch kind {
-    case "slide": return "photo"
-    case "clip": return "film"
-    case "display": return "display"
-    case "window": return "macwindow"
-    case "region": return "rectangle.dashed"
-    default: return "square"
+    case "slide": return .image
+    case "clip": return .clip
+    case "display": return .display
+    case "window": return .window
+    case "region": return .region
+    default: return .rectangle
     }
   }
 

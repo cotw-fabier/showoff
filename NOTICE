@@ -8,3 +8,10 @@ added.
 MPL-2.0 dependencies, linked unmodified (source at the linked location):
   symphonia 0.5.5 and 0.6.1 and their symphonia-* crates, through FilmCraft
   (filmcraft-codecs, craft-audio). https://github.com/pdeljanov/Symphonia
+
+ISC, bundled unmodified (the icon font, used by the Flutter windows and the
+Swift overlays; licence text in showoff_flutter/assets/icons/LICENSE):
+  Lucide (lucide-static 1.85.0), showoff_flutter/assets/icons/lucide.ttf.
+  Copyright (c) 2026 Lucide Icons and Contributors. Some icons are derived
+  from Feather, Copyright (c) 2013-present Cole Bemis (MIT).
+  https://github.com/lucide-icons/lucide

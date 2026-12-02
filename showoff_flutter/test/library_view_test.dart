@@ -13,6 +13,7 @@ import 'package:showoff_flutter/app/platform_bridge.dart';
 import 'package:showoff_flutter/features/export/export_panel.dart';
 import 'package:showoff_flutter/features/library/library_controller.dart';
 import 'package:showoff_flutter/features/library/library_view.dart';
+import 'package:showoff_flutter/ui/icons.dart';
 
 import 'support.dart';
 
@@ -84,7 +85,7 @@ void main() {
 
     await pressCommand(tester, LogicalKeyboardKey.digit2);
     expect(find.text('10 captures'), findsOneWidget);
-    expect(find.byIcon(Icons.videocam), findsNothing);
+    expect(find.byIcon(ShowOffIcons.video), findsNothing);
 
     await pressCommand(tester, LogicalKeyboardKey.digit1);
     expect(find.text('12 captures'), findsOneWidget);

@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../ui/icons.dart';
 import '../../ui/theme.dart';
 
 /// One choice in the angle viewer: a live angle (a tile of the grid
@@ -416,7 +417,9 @@ class _SceneChip extends StatelessWidget {
                 child: Row(
                   children: [
                     Icon(
-                      tile.kind == 'clip' ? Icons.movie_outlined : Icons.image,
+                      tile.kind == 'clip'
+                          ? ShowOffIcons.clip
+                          : ShowOffIcons.image,
                       size: 13,
                       color: colors.secondary,
                     ),

@@ -5,50 +5,52 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:showoff_core_api/showoff_core_api.dart';
 
+import '../../ui/icons.dart';
+
 /// The editor's tools, each with its one key (wave 20261130164613, "Editor
 /// behaviour").
 enum EditorTool {
   /// Select, move, resize.
-  select('Select', 'V', LogicalKeyboardKey.keyV, Icons.near_me_outlined),
+  select('Select', 'V', LogicalKeyboardKey.keyV, ShowOffIcons.select),
 
   /// Arrow.
-  arrow('Arrow', 'A', LogicalKeyboardKey.keyA, Icons.arrow_outward),
+  arrow('Arrow', 'A', LogicalKeyboardKey.keyA, ShowOffIcons.arrow),
 
   /// Line.
-  line('Line', 'L', LogicalKeyboardKey.keyL, Icons.horizontal_rule),
+  line('Line', 'L', LogicalKeyboardKey.keyL, ShowOffIcons.line),
 
   /// Rectangle.
-  rectangle('Rectangle', 'R', LogicalKeyboardKey.keyR, Icons.crop_square),
+  rectangle('Rectangle', 'R', LogicalKeyboardKey.keyR, ShowOffIcons.rectangle),
 
   /// Ellipse.
-  ellipse('Ellipse', 'O', LogicalKeyboardKey.keyO, Icons.circle_outlined),
+  ellipse('Ellipse', 'O', LogicalKeyboardKey.keyO, ShowOffIcons.ellipse),
 
   /// Freehand pen.
-  pen('Pen', 'P', LogicalKeyboardKey.keyP, Icons.gesture),
+  pen('Pen', 'P', LogicalKeyboardKey.keyP, ShowOffIcons.pen),
 
   /// Text.
-  text('Text', 'T', LogicalKeyboardKey.keyT, Icons.title),
+  text('Text', 'T', LogicalKeyboardKey.keyT, ShowOffIcons.text),
 
   /// Speech bubble.
-  callout('Callout', 'C', LogicalKeyboardKey.keyC, Icons.chat_bubble_outline),
+  callout('Callout', 'C', LogicalKeyboardKey.keyC, ShowOffIcons.callout),
 
   /// Numbered step badge.
-  step('Step Number', 'N', LogicalKeyboardKey.keyN, Icons.looks_one_outlined),
+  step('Step Number', 'N', LogicalKeyboardKey.keyN, ShowOffIcons.step),
 
   /// Highlighter.
-  highlight('Highlight', 'H', LogicalKeyboardKey.keyH, Icons.border_color),
+  highlight('Highlight', 'H', LogicalKeyboardKey.keyH, ShowOffIcons.highlight),
 
   /// Spotlight.
-  spotlight('Spotlight', 'S', LogicalKeyboardKey.keyS, Icons.highlight_alt),
+  spotlight('Spotlight', 'S', LogicalKeyboardKey.keyS, ShowOffIcons.spotlight),
 
   /// Blur.
-  blur('Blur', 'B', LogicalKeyboardKey.keyB, Icons.blur_on),
+  blur('Blur', 'B', LogicalKeyboardKey.keyB, ShowOffIcons.blur),
 
   /// Pixelate.
-  pixelate('Pixelate', 'X', LogicalKeyboardKey.keyX, Icons.grid_on),
+  pixelate('Pixelate', 'X', LogicalKeyboardKey.keyX, ShowOffIcons.pixelate),
 
   /// Crop.
-  crop('Crop', 'K', LogicalKeyboardKey.keyK, Icons.crop);
+  crop('Crop', 'K', LogicalKeyboardKey.keyK, ShowOffIcons.crop);
 
   const EditorTool(this.label, this.keyLabel, this.key, this.icon);
 

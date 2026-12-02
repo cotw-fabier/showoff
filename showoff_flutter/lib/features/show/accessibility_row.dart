@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/platform_bridge.dart';
 import '../../ui/controls.dart';
+import '../../ui/icons.dart';
 import '../../ui/theme.dart';
 
 /// The optional Accessibility permission that lets a window scene raise
@@ -80,7 +81,7 @@ class _AccessibilityRowState extends ConsumerState<AccessibilityRow> {
     return Row(
       key: const ValueKey('accessibility.row'),
       children: [
-        Icon(Icons.info_outline, size: 15, color: c.secondary),
+        Icon(ShowOffIcons.info, size: 15, color: c.secondary),
         const SizedBox(width: 6),
         Expanded(
           child: Text(

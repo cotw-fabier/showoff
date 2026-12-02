@@ -343,9 +343,8 @@ final class ThumbnailView: NSView {
     caption.backgroundColor = Tok.Colors.floatBg.ns
     addSubview(caption)
 
-    play.image = NSImage(systemSymbolName: "play.circle.fill", accessibilityDescription: "Recording")
     // A badge on the picture (content), not a control icon: larger than 16.
-    play.symbolConfiguration = .init(pointSize: Self.playBadgeSize, weight: .regular)
+    play.image = ShowOffIcon.playBadge.image(size: Self.playBadgeSize, accessibilityDescription: "Recording")
     play.contentTintColor = Tok.Colors.floatText.ns
     play.isHidden = true
     addSubview(play)
@@ -378,17 +377,16 @@ final class ThumbnailView: NSView {
     hint.alignment = .center
     actions.addSubview(hint)
 
-    let specs: [(String, String, ThumbnailController.Action, String)] = [
-      ("doc.on.doc", "Copy", .copy, "\u{2318}C"), ("square.and.arrow.down", "Save", .save, "\u{2318}S"),
-      ("folder", "Reveal in Finder", .reveal, "\u{2318}R"), ("trash", "Delete", .delete, "\u{2318}\u{232B}"),
+    let specs: [(ShowOffIcon, String, ThumbnailController.Action, String)] = [
+      (.copy, "Copy", .copy, "\u{2318}C"), (.save, "Save", .save, "\u{2318}S"),
+      (.reveal, "Reveal in Finder", .reveal, "\u{2318}R"), (.trash, "Delete", .delete, "\u{2318}\u{232B}"),
     ]
     for (index, spec) in specs.enumerated() {
-      let image = NSImage(systemSymbolName: spec.0, accessibilityDescription: spec.1) ?? NSImage()
+      let image = spec.0.image(size: Tok.Floats.icon, accessibilityDescription: spec.1)
       let button = ThumbnailButton(image: image, target: self, action: #selector(buttonPressed(_:)))
       button.tag = index
       button.isBordered = false
       button.contentTintColor = Tok.Colors.floatText.ns
-      button.symbolConfiguration = .init(pointSize: Tok.Floats.icon, weight: .regular)
       // Name, then shortcut (section 5, Tooltips).
       button.toolTip = "\(spec.1)  \(spec.3)"
       button.setAccessibilityLabel(spec.1)

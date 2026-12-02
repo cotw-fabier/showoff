@@ -128,15 +128,14 @@ struct LiveToolbarView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: Tok.Spacing.xs) {
       HStack(spacing: Tok.Spacing.xs) {
-        Image(systemName: "pencil.tip.crop.circle")
-          .font(.system(size: Tok.Floats.icon, weight: .regular))
+        IconView(.drawing, size: Tok.Floats.icon)
           .foregroundColor(Tok.Colors.floatSecondary.color)
           .frame(width: Tok.Floats.toolButton, height: Tok.Floats.toolButton)
           .floatTip("Drawing on the screen", keys: [model.shortcutLabel], note: "for click-through")
         FloatSeparator()
         ForEach(LiveLogic.tools, id: \.tool) { entry in
           FloatToolButton(
-            symbol: entry.symbol, tip: FloatTipText(entry.label, keys: [entry.key]), selected: model.tool == entry.tool,
+            icon: entry.icon, tip: FloatTipText(entry.label, keys: [entry.key]), selected: model.tool == entry.tool,
             action: { model.actions.tool(entry.tool) })
         }
         FloatSeparator()
@@ -144,54 +143,58 @@ struct LiveToolbarView: View {
           swatch(hex, key: index + 1)
         }
         FloatSeparator()
-        FloatToolButton(symbol: "minus", tip: FloatTipText("Thinner", keys: ["["]), action: { model.actions.width(-1) })
+        FloatToolButton(icon: .remove, tip: FloatTipText("Thinner", keys: ["["]), action: { model.actions.width(-1) })
         Text("\(Int(model.width))")
           .font(Tok.Typography.caption.digitsFont(weight: .semibold))
           .foregroundColor(Tok.Colors.floatText.color)
           .frame(width: 18)
-        FloatToolButton(symbol: "plus", tip: FloatTipText("Thicker", keys: ["]"]), action: { model.actions.width(1) })
+        FloatToolButton(icon: .add, tip: FloatTipText("Thicker", keys: ["]"]), action: { model.actions.width(1) })
         FloatSeparator()
         FloatToolButton(
-          symbol: "clock.arrow.circlepath", tip: FloatTipText(model.fade ? "Strokes fade" : "Strokes stay", keys: ["F"]),
+          icon: .fade, tip: FloatTipText(model.fade ? "Strokes fade" : "Strokes stay", keys: ["F"]),
           selected: model.fade, action: model.actions.fade)
         FloatToolButton(
-          symbol: "smallcircle.filled.circle",
+          icon: .laser,
           tip: FloatTipText("Laser pointer", keys: ["Q", "\(model.modsLabel)Q"], note: "anywhere"),
           selected: model.pointer == "laser", action: { model.actions.pointer("laser") })
         FloatToolButton(
-          symbol: "flashlight.on.fill",
+          icon: .spotlightPointer,
           tip: FloatTipText("Spotlight", keys: ["G", "\(model.modsLabel)G"], note: "anywhere"),
           selected: model.pointer == "spotlight", action: { model.actions.pointer("spotlight") })
         FloatToolButton(
-          symbol: "plus.magnifyingglass",
+          icon: .lens,
           tip: FloatTipText("Zoom lens", keys: ["Z", "\(model.modsLabel)Z"], note: "anywhere"),
           selected: model.pointer == "lens", action: { model.actions.pointer("lens") })
         FloatSeparator()
-        FloatToolButton(symbol: "arrow.uturn.backward", tip: FloatTipText("Undo", keys: ["\u{2318}Z"]), action: model.actions.undo)
+        FloatToolButton(icon: .undo, tip: FloatTipText("Undo", keys: ["\u{2318}Z"]), action: model.actions.undo)
           .disabled(!model.canUndo)
         FloatToolButton(
-          symbol: "arrow.uturn.forward", tip: FloatTipText("Redo", keys: ["\u{21E7}\u{2318}Z"]), action: model.actions.redo
+          icon: .redo, tip: FloatTipText("Redo", keys: ["\u{21E7}\u{2318}Z"]), action: model.actions.redo
         )
         .disabled(!model.canRedo)
         FloatToolButton(
-          symbol: "trash", tip: FloatTipText("Clear the drawings", keys: ["C", "\(model.modsLabel)C"], note: "anywhere"),
+          icon: .trash, tip: FloatTipText("Clear the drawings", keys: ["C", "\(model.modsLabel)C"], note: "anywhere"),
           action: model.actions.clear
         )
         .disabled(model.objects == 0)
         FloatSeparator()
         FloatToolButton(
-          symbol: "xmark", tip: FloatTipText("Done: click-through", keys: ["Esc", model.shortcutLabel]),
+          icon: .close, tip: FloatTipText("Done: click-through", keys: ["Esc", model.shortcutLabel]),
           action: model.actions.close)
       }
       if model.recording || !model.hotkeysFailed.isEmpty {
         HStack(spacing: Tok.Spacing.md) {
           if model.recording {
-            Label("Kept in the recording", systemImage: "record.circle")
+            Label { Text("Kept in the recording") } icon: { IconView(.record, size: Tok.Typography.micro.size) }
               .font(Tok.Typography.micro.font())
               .foregroundColor(Tok.Colors.recordingRed.color)
           }
           if !model.hotkeysFailed.isEmpty {
-            Label("Taken by another app: \(model.hotkeysFailed.joined(separator: ", "))", systemImage: "exclamationmark.triangle")
+            Label {
+              Text("Taken by another app: \(model.hotkeysFailed.joined(separator: ", "))")
+            } icon: {
+              IconView(.warning, size: Tok.Typography.micro.size)
+            }
               .font(Tok.Typography.micro.font())
               .foregroundColor(Tok.Colors.dangerDark.color)
               .lineLimit(1)

@@ -9,6 +9,7 @@ import 'package:showoff_core_api/showoff_core_api.dart';
 import '../../../app/core_provider.dart';
 import '../../../app/texture_bridge.dart';
 import '../../../ui/controls.dart';
+import '../../../ui/icons.dart';
 import '../../../ui/theme.dart';
 import '../../editor/editor_controller.dart';
 import '../../editor/editor_screen.dart';
@@ -851,11 +852,11 @@ class _SceneChip extends StatelessWidget {
 
 /// The icon of a scene kind.
 IconData sceneIcon(SceneKind kind) => switch (kind) {
-  SceneKind.slide => Icons.image_outlined,
-  SceneKind.clip => Icons.movie_outlined,
-  SceneKind.display => Icons.desktop_windows_outlined,
-  SceneKind.window => Icons.web_asset,
-  SceneKind.region => Icons.crop_free,
+  SceneKind.slide => ShowOffIcons.image,
+  SceneKind.clip => ShowOffIcons.clip,
+  SceneKind.display => ShowOffIcons.display,
+  SceneKind.window => ShowOffIcons.window,
+  SceneKind.region => ShowOffIcons.region,
 };
 
 class _RectClipper extends CustomClipper<Rect> {

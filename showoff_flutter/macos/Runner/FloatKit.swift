@@ -259,7 +259,7 @@ extension EnvironmentValues {
 /// on an accent under 3.5:1 against white). `tint` colours the icon (stop is
 /// Recording Red), `fill` replaces the rest fill (an armed discard).
 struct FloatToolButton: View {
-  let symbol: String
+  let icon: ShowOffIcon
   let tip: FloatTipText
   var selected = false
   var tint: Color?
@@ -272,7 +272,7 @@ struct FloatToolButton: View {
   var body: some View {
     Button(action: action) {
       FloatToolFace(
-        symbol: symbol, id: tip.id, selected: selected, tint: tint, fill: fill, badge: badge, width: width,
+        icon: icon, id: tip.id, selected: selected, tint: tint, fill: fill, badge: badge, width: width,
         hover: hover ?? FloatHover())
     }
     .buttonStyle(.plain)
@@ -282,7 +282,7 @@ struct FloatToolButton: View {
 }
 
 private struct FloatToolFace: View {
-  let symbol: String
+  let icon: ShowOffIcon
   let id: String
   let selected: Bool
   let tint: Color?
@@ -299,8 +299,7 @@ private struct FloatToolFace: View {
       selected
       ? appearance.accent.color : hovered ? Tok.Colors.floatHover.color : (fill ?? Color.clear)
     ZStack(alignment: .topTrailing) {
-      Image(systemName: symbol)
-        .font(.system(size: Tok.Floats.icon, weight: .regular))
+      IconView(icon, size: Tok.Floats.icon)
         .foregroundColor(selected ? appearance.onAccent.color : (tint ?? Tok.Colors.floatText.color))
         .frame(width: width, height: Tok.Floats.toolButton)
         .background(RoundedRectangle(cornerRadius: Tok.Floats.toolRadius, style: .continuous).fill(background))

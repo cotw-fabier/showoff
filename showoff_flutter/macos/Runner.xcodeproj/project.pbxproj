@@ -50,6 +50,9 @@
 		D7A00001000000000000B002 /* FloatKit.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7A00001000000000000A002 /* FloatKit.swift */; };
 		D7A00001000000000000B003 /* DesignTokens.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7A00001000000000000A001 /* DesignTokens.swift */; };
 		D7A00001000000000000B004 /* DesignTokensTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7A00001000000000000A004 /* DesignTokensTests.swift */; };
+		E1C00001000000000000B001 /* Icons.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1C00001000000000000A001 /* Icons.swift */; };
+		E1C00001000000000000B002 /* Icons.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1C00001000000000000A001 /* Icons.swift */; };
+		E1C00001000000000000B003 /* IconsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1C00001000000000000A002 /* IconsTests.swift */; };
 		AE7E96349A6E526A90349E50 /* RecordingHUD.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD00B046DFA34F0B32827AFE /* RecordingHUD.swift */; };
 		4E5175E45BB4BB4CE6AC8AF9 /* RecordingController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7CFDB6F5211F2F4453795BBE /* RecordingController.swift */; };
 		3CACED52F7BE57909B09BABE /* AppChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C083A88BC5F51C1FF0297F7 /* AppChannel.swift */; };
@@ -122,6 +125,8 @@
 		D7A00001000000000000A001 /* DesignTokens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesignTokens.swift; sourceTree = "<group>"; };
 		D7A00001000000000000A002 /* FloatKit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FloatKit.swift; sourceTree = "<group>"; };
 		D7A00001000000000000A004 /* DesignTokensTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesignTokensTests.swift; sourceTree = "<group>"; };
+		E1C00001000000000000A001 /* Icons.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Icons.swift; sourceTree = "<group>"; };
+		E1C00001000000000000A002 /* IconsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IconsTests.swift; sourceTree = "<group>"; };
 		AD00B046DFA34F0B32827AFE /* RecordingHUD.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingHUD.swift; sourceTree = "<group>"; };
 		7CFDB6F5211F2F4453795BBE /* RecordingController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingController.swift; sourceTree = "<group>"; };
 		8C083A88BC5F51C1FF0297F7 /* AppChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppChannel.swift; sourceTree = "<group>"; };
@@ -167,6 +172,7 @@
 				331C80D7294CF71000263BE5 /* RunnerTests.swift */,
 				A1E60001000000000000A005 /* LiveLogicTests.swift */,
 				D7A00001000000000000A004 /* DesignTokensTests.swift */,
+				E1C00001000000000000A002 /* IconsTests.swift */,
 			);
 			path = RunnerTests;
 			sourceTree = "<group>";
@@ -255,6 +261,7 @@
 				A1E60001000000000000A003 /* LiveToolbar.swift */,
 				D7A00001000000000000A001 /* DesignTokens.swift */,
 				D7A00001000000000000A002 /* FloatKit.swift */,
+				E1C00001000000000000A001 /* Icons.swift */,
 				AD00B046DFA34F0B32827AFE /* RecordingHUD.swift */,
 				7CFDB6F5211F2F4453795BBE /* RecordingController.swift */,
 				33E51913231747F40026EE4D /* DebugProfile.entitlements */,
@@ -440,6 +447,8 @@
 				A1E60001000000000000B005 /* LiveLogicTests.swift in Sources */,
 				D7A00001000000000000B003 /* DesignTokens.swift in Sources */,
 				D7A00001000000000000B004 /* DesignTokensTests.swift in Sources */,
+				E1C00001000000000000B002 /* Icons.swift in Sources */,
+				E1C00001000000000000B003 /* IconsTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -474,6 +483,7 @@
 				A1E60001000000000000B003 /* LiveToolbar.swift in Sources */,
 				D7A00001000000000000B001 /* DesignTokens.swift in Sources */,
 				D7A00001000000000000B002 /* FloatKit.swift in Sources */,
+				E1C00001000000000000B001 /* Icons.swift in Sources */,
 				AE7E96349A6E526A90349E50 /* RecordingHUD.swift in Sources */,
 				4E5175E45BB4BB4CE6AC8AF9 /* RecordingController.swift in Sources */,
 				335BBD1B22A9A15E00E9071D /* GeneratedPluginRegistrant.swift in Sources */,
@@ -625,6 +635,7 @@
 			buildSettings = {
 				CODE_SIGN_STYLE = Manual;
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				TREE_SHAKE_ICONS = false;
 			};
 			name = Profile;
 		};
@@ -781,6 +792,7 @@
 			buildSettings = {
 				CODE_SIGN_STYLE = Manual;
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				TREE_SHAKE_ICONS = false;
 			};
 			name = Debug;
 		};
@@ -789,6 +801,7 @@
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				TREE_SHAKE_ICONS = false;
 			};
 			name = Release;
 		};
