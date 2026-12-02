@@ -64,10 +64,13 @@ final class RecoveredNotice {
     model.image = item.thumbPath.flatMap { NSImage(contentsOfFile: $0) }
     model.empty = (item.durationMs ?? 0) == 0
     model.more = queue.count - 1
-    let size = CGSize(width: 340, height: 118)
+    let size = RecoveredView.size
     guard let area = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame else { return }
+    let margin = Tok.Floats.screenMargin
     panel.setFrame(
-      NSRect(x: area.maxX - size.width - 20, y: area.maxY - size.height - 12, width: size.width, height: size.height),
+      NSRect(
+        x: area.maxX - size.width - margin - Tok.Spacing.sm, y: area.maxY - size.height - margin, width: size.width,
+        height: size.height),
       display: true)
     panel.orderFrontRegardless()
   }
@@ -119,6 +122,10 @@ final class RecoveredModel: ObservableObject {
 }
 
 struct RecoveredView: View {
+  /// The notice and its picture: a fixed card of text and two buttons.
+  static let size = CGSize(width: 340, height: 118)
+  static let picture = CGSize(width: 112, height: 70)
+
   @ObservedObject var model: RecoveredModel
 
   var body: some View {
@@ -131,7 +138,7 @@ struct RecoveredView: View {
           IconView(.clip, size: Tok.Floats.icon).foregroundColor(Tok.Colors.floatSecondary.color)
         }
       }
-      .frame(width: 112, height: 70)
+      .frame(width: Self.picture.width, height: Self.picture.height)
       .clipShape(RoundedRectangle(cornerRadius: Tok.Radius.xs))
       VStack(alignment: .leading, spacing: Tok.Spacing.xs) {
         HStack {
@@ -162,7 +169,7 @@ struct RecoveredView: View {
       }
     }
     .padding(Tok.Spacing.md)
-    .frame(width: 340, height: 118, alignment: .topLeading)
+    .frame(width: Self.size.width, height: Self.size.height, alignment: .topLeading)
     .modifier(FloatPanelBacking())
   }
 }
@@ -174,7 +181,7 @@ final class NoticePanel: NSPanel {
 
   init() {
     super.init(
-      contentRect: NSRect(x: 0, y: 0, width: 340, height: 118), styleMask: [.borderless, .nonactivatingPanel],
+      contentRect: NSRect(origin: .zero, size: RecoveredView.size), styleMask: [.borderless, .nonactivatingPanel],
       backing: .buffered, defer: false)
     isOpaque = false
     backgroundColor = .clear

@@ -60,6 +60,8 @@ private func px(_ s: String?) -> Double? { s.flatMap { Double($0.replacingOccurr
       "surface-dark": "#2C2C30", "well-dark": "#151517", "border-dark": "#3B3B40", "text-dark": "#F2F2F4",
       "secondary-dark": "#9C9CA4", "danger-dark": "#FF6B5E", "ok-dark": "#4CC38A", "float-bg": "#171719F5",
       "float-border": "#FFFFFF2E", "float-text": "#F2F2F4", "float-secondary": "#F2F2F4B3",
+      "clip-video": "#4A6078", "clip-audio": "#4B6B5C", "clip-annotation": "#7A6A45", "clip-slide": "#5C5C66",
+      "angle-1": "#3F6E73", "angle-2": "#7A6A45", "angle-3": "#7A5560", "angle-4": "#55607A",
     ]
     #expect(Set(T.Colors.all.keys) == Set(expected.keys))
     for (name, hex) in expected {
@@ -166,6 +168,18 @@ private func px(_ s: String?) -> Double? { s.flatMap { Double($0.replacingOccurr
     #expect(DesignTokens.onAccent(yellow) == dark)
     // A deep blue stays white too.
     #expect(DesignTokens.onAccent(DesignTokens.RGBA(hex: "#0058D0")!) == white)
+  }
+
+  @Test func sceneChipLabelReachesAA() {
+    // The show HUD's lit scene chip: solid Recording Red with the label from
+    // `onFill` (wave 20261201211147). Pass 1's float-text on 85 % red was 4.1:1.
+    let red = DesignTokens.Colors.recordingRed
+    let label = DesignTokens.onFill(red)
+    #expect(label == DesignTokens.Colors.textLight)
+    #expect(DesignTokens.contrast(label, red) >= 4.5)
+    #expect(DesignTokens.contrast(DesignTokens.Colors.floatText, red) < 4.5)
+    // On the float backing itself, float text stays.
+    #expect(DesignTokens.onFill(DesignTokens.Colors.floatBgSolid) == DesignTokens.Colors.floatText)
   }
 
   @Test func selectionFill() {

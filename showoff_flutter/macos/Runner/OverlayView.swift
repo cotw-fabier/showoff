@@ -359,20 +359,24 @@ final class OverlayView: NSView {
     let accent = MainActor.assumeIsolated { FloatAppearance.shared.accent.ns }
     out.append(
       NSAttributedString(
-        string: pick ? "\u{25CE} CHOOSE SCENE" : video ? "\u{25CF} RECORD VIDEO" : "\u{25A2} SCREENSHOT",
+        string: pick ? "\u{25CE} Choose scene" : video ? "\u{25CF} Record video" : "\u{25A2} Screenshot",
         attributes: [
           .font: badgeFont,
           .foregroundColor: pick ? accent : video ? Tok.Colors.recordingRed.ns : Tok.Colors.floatText.ns,
         ]))
     func add(_ key: String, _ label: String, active: Bool = false, enabled: Bool = true) {
       let colour: NSColor =
-        !enabled ? Tok.Colors.floatSecondary.ns.withAlphaComponent(0.35) : active ? accent : Tok.Colors.floatText.ns
+        !enabled
+        ? Tok.Colors.floatSecondary.ns.withAlphaComponent(Tok.Floats.disabledOpacity) : active ? accent : Tok.Colors.floatText.ns
       if out.length > 0 { out.append(NSAttributedString(string: "    ", attributes: [.font: labelFont])) }
       out.append(NSAttributedString(string: key, attributes: [.font: keyFont, .foregroundColor: colour]))
       out.append(
         NSAttributedString(
           string: " " + label,
-          attributes: [.font: labelFont, .foregroundColor: colour.withAlphaComponent(enabled ? 0.9 : 0.35)]))
+          attributes: [
+            .font: labelFont,
+            .foregroundColor: colour.withAlphaComponent(enabled ? 1 : Tok.Floats.disabledOpacity),
+          ]))
     }
     add("R", "Region", active: mode == .region)
     add("W", "Window", active: mode == .window)
@@ -393,6 +397,24 @@ final class OverlayView: NSView {
     style.lineSpacing = 3
     out.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: out.length))
     return out
+  }
+
+  /// DEBUG HOOK (wave 20261201211147): the legend in its three modes drawn
+  /// into PNGs (see `FloatSnapshot`), with no overlay opened.
+  @MainActor
+  static func debugSnapshotLegend() {
+    let cases: [(String, OverlayMode, Bool, Bool, String)] = [
+      ("legend", .region, false, false, "Drag to select. Hold Space to move, Shift to lock an axis."),
+      ("legend-video", .window, true, false, "Click the window to record, or press Return."),
+      ("legend-pick", .display, false, true, "Click the display for this scene, or press Return."),
+    ]
+    for (name, mode, video, pick, hint) in cases {
+      let label = PillLabel(scale: 2)
+      label.usePanelShape()
+      label.set(legendText(mode: mode, video: video, pick: pick, hint: hint))
+      label.isHidden = false
+      FloatSnapshot.write(layer: label, name: name)
+    }
   }
 
   // MARK: Input. The panel is never key; the mouse still arrives.

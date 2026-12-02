@@ -60,6 +60,7 @@ final class ShowController {
     // Above the stage window, which sits at the status bar level too.
     panel.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
     tips = FloatTipController(window: panel, hosting: hosting, model: model)
+    model.resized = { [weak self] size in self?.resized(size) }
     model.actions = ShowHUDActions(
       togglePause: { [weak self] in self?.togglePause() },
       stop: { [weak self] in self?.stop() },
@@ -497,9 +498,26 @@ final class ShowController {
             NSRect(x: v.midX - size.width / 2, y: v.minY + 140, width: size.width, height: size.height), display: true)
         }
         FloatSnapshot.write(hosting, name: "show-hud")
+        // A warning line arrives later: the panel must grow with it.
+        let before = panel.frame.size
+        model.hotkeysFailed = ["\u{2303}\u{2325}1"]
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [self] in
+          MainActor.assumeIsolated {
+            FileHandle.standardError.write(
+              Data("showoff[swift] show-hud resize \(before) -> \(panel.frame.size)\n".utf8))
+            FloatSnapshot.write(hosting, name: "show-hud-warning")
+          }
+        }
       }
     }
     return panel.windowNumber
+  }
+
+  /// After the first placing, the panel takes the HUD's new size in place
+  /// (a warning line appeared or went; pass 1 sized it once).
+  private func resized(_ size: CGSize) {
+    guard panel.isVisible else { return }
+    FloatResize.fit(panel, to: size)
   }
 
   /// On a display that no live scene records, else in the stage display's

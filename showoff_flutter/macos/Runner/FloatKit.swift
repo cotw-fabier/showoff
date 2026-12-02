@@ -84,8 +84,18 @@ final class FloatAppearance: ObservableObject {
 
   private func read() {
     let workspace = NSWorkspace.shared
-    let light = Self.accent(in: .aqua) ?? Tok.Colors.accentFallbackLight
-    let dark = Self.accent(in: .darkAqua) ?? Tok.Colors.accentFallbackDark
+    var light = Self.accent(in: .aqua) ?? Tok.Colors.accentFallbackLight
+    var dark = Self.accent(in: .darkAqua) ?? Tok.Colors.accentFallbackDark
+    #if DEBUG
+      // DEBUG HOOK (wave 20261201211147): `SHOWOFF_DEBUG_ACCENT=#RRGGBB`
+      // stands in for the system accent, so the floats can be checked with a
+      // graphite or yellow accent without changing System Settings. Debug
+      // builds only.
+      if let hex = ProcessInfo.processInfo.environment["SHOWOFF_DEBUG_ACCENT"], let forced = Tok.RGBA(hex: hex) {
+        light = forced
+        dark = forced
+      }
+    #endif
     if accentLight != light { accentLight = light }
     if accentDark != dark { accentDark = dark }
     if reduceMotion != workspace.accessibilityDisplayShouldReduceMotion {
@@ -266,13 +276,16 @@ struct FloatToolButton: View {
   var fill: Color?
   var badge: String?
   var width: CGFloat = Tok.Floats.toolButton
+  /// A grouped control (the live toolbar's folds): a small chevron in the
+  /// corner, pointing up while the group is open.
+  var fold: FloatFold?
   let action: () -> Void
   @Environment(\.floatHover) private var hover
 
   var body: some View {
     Button(action: action) {
       FloatToolFace(
-        icon: icon, id: tip.id, selected: selected, tint: tint, fill: fill, badge: badge, width: width,
+        icon: icon, id: tip.id, selected: selected, tint: tint, fill: fill, badge: badge, width: width, fold: fold,
         hover: hover ?? FloatHover())
     }
     .buttonStyle(.plain)
@@ -289,22 +302,28 @@ private struct FloatToolFace: View {
   let fill: Color?
   let badge: String?
   let width: CGFloat
+  let fold: FloatFold?
   @ObservedObject var hover: FloatHover
   @ObservedObject private var appearance = FloatAppearance.shared
   @Environment(\.isEnabled) private var enabled
 
   var body: some View {
     let hovered = enabled && hover.id == id
+    let rest: Color = fold == .open ? Tok.Colors.floatFill.color : (fill ?? Color.clear)
     let background: Color =
       selected
-      ? appearance.accent.color : hovered ? Tok.Colors.floatHover.color : (fill ?? Color.clear)
+      ? appearance.accent.color : hovered ? Tok.Colors.floatHover.color : rest
+    let ink = selected ? appearance.onAccent.color : (tint ?? Tok.Colors.floatText.color)
     ZStack(alignment: .topTrailing) {
       IconView(icon, size: Tok.Floats.icon)
-        .foregroundColor(selected ? appearance.onAccent.color : (tint ?? Tok.Colors.floatText.color))
+        .foregroundColor(ink)
         .frame(width: width, height: Tok.Floats.toolButton)
         .background(RoundedRectangle(cornerRadius: Tok.Floats.toolRadius, style: .continuous).fill(background))
+        .overlay(alignment: .bottomTrailing) {
+          if let fold { FloatFoldMark(fold: fold).foregroundColor(ink) }
+        }
         // Disabled: the icon at half of Secondary (section 5, Buttons).
-        .opacity(enabled ? 1 : 0.35)
+        .opacity(enabled ? 1 : Tok.Floats.disabledOpacity)
       if let badge {
         Text(badge)
           .font(Tok.Typography.micro.digitsFont(weight: .semibold))
@@ -317,6 +336,23 @@ private struct FloatToolFace: View {
   }
 }
 
+/// Whether a grouped control's items are showing.
+enum FloatFold {
+  case closed, open
+}
+
+/// The small chevron in a grouped control's bottom-right corner: down while
+/// closed, up while open.
+struct FloatFoldMark: View {
+  let fold: FloatFold
+
+  var body: some View {
+    IconView(.chevronDown, size: Tok.Floats.foldMark)
+      .rotationEffect(.degrees(fold == .open ? 180 : 0))
+      .padding(Tok.Floats.chipPaddingV)
+  }
+}
+
 /// A 1 pt, 16 pt tall `float-border` line with 6 pt either side.
 struct FloatSeparator: View {
   @ObservedObject private var appearance = FloatAppearance.shared
@@ -324,7 +360,7 @@ struct FloatSeparator: View {
   var body: some View {
     Rectangle()
       .fill(appearance.floatBorder.color)
-      .frame(width: 1, height: Tok.Floats.separatorHeight)
+      .frame(width: Tok.Floats.borderWidth, height: Tok.Floats.separatorHeight)
       .padding(.horizontal, Tok.Floats.separatorGap)
   }
 }
@@ -344,7 +380,7 @@ struct Keycap: View {
       .padding(.vertical, Tok.Floats.keycapPaddingV)
       .overlay(
         RoundedRectangle(cornerRadius: Tok.Floats.keycapRadius, style: .continuous)
-          .strokeBorder(appearance.floatBorder.color, lineWidth: 1)
+          .strokeBorder(appearance.floatBorder.color, lineWidth: Tok.Floats.borderWidth)
       )
       .fixedSize()
   }
@@ -375,6 +411,48 @@ struct KeyHints: View {
   }
 }
 
+// MARK: - Size
+
+private struct FloatSizeKey: PreferenceKey {
+  static let defaultValue: CGSize = .zero
+  static func reduce(value: inout CGSize, nextValue: () -> CGSize) { value = nextValue() }
+}
+
+extension View {
+  /// Reports this view's own size whenever it changes, so its panel can
+  /// follow it (a row that appears later, a group that opens). Apply after
+  /// `fixedSize`, so the size is the content's and not the panel's.
+  func floatSize(_ report: @escaping @MainActor (CGSize) -> Void) -> some View {
+    background(GeometryReader { g in Color.clear.preference(key: FloatSizeKey.self, value: g.size) })
+      .onPreferenceChange(FloatSizeKey.self) { size in
+        MainActor.assumeIsolated { report(size) }
+      }
+  }
+}
+
+enum FloatResize {
+  /// Gives a float's panel a new content size where it is now: the edge
+  /// nearest the screen's edge stays put (the top in the upper half of the
+  /// screen, the bottom in the lower half), so a row that appears grows away
+  /// from it; the left edge stays, so the controls under the pointer do not
+  /// move. Kept inside the visible frame.
+  @MainActor
+  static func fit(_ panel: NSWindow, to size: CGSize) {
+    let size = CGSize(width: ceil(size.width), height: ceil(size.height))
+    guard size.width >= 10, size.height >= 10, panel.frame.size != size else { return }
+    let old = panel.frame
+    let screen = panel.screen ?? NSScreen.screens.first { $0.frame.intersects(old) } ?? NSScreen.main
+    var origin = CGPoint(x: old.minX, y: old.minY)
+    if let screen, old.midY > screen.frame.midY { origin.y = old.maxY - size.height }
+    if let v = screen?.visibleFrame {
+      let m = Tok.Floats.screenMargin
+      origin.x = min(max(origin.x, v.minX + m), max(v.maxX - size.width - m, v.minX + m))
+      origin.y = min(max(origin.y, v.minY), max(v.maxY - size.height, v.minY))
+    }
+    panel.setFrame(NSRect(origin: origin, size: size), display: true)
+  }
+}
+
 // MARK: - Debug snapshots
 
 /// DEBUG HOOK (wave 20261201183521): a float's own view drawn into a PNG,
@@ -400,6 +478,63 @@ enum FloatSnapshot {
     let rep = NSBitmapImageRep(cgImage: image)
     let path = (dir as NSString).appendingPathComponent("\(name).png")
     try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+    FileHandle.standardError.write(
+      Data("showoff[swift] snapshot \(name) \(CGFloat(image.width) / 2)x\(CGFloat(image.height) / 2) pt\n".utf8))
+  }
+
+  /// An image at 4x on a mid grey, a template drawn black as the menu bar
+  /// would in light mode.
+  static func write(image: NSImage?, name: String, template: Bool) {
+    guard let dir = ProcessInfo.processInfo.environment["SHOWOFF_DEBUG_FLOATS_DIR"], !dir.isEmpty, let image else { return }
+    let size = image.size
+    let scale: CGFloat = 4
+    guard
+      let rep = NSBitmapImageRep(
+        bitmapDataPlanes: nil, pixelsWide: Int(size.width * scale), pixelsHigh: Int(size.height * scale),
+        bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+        bytesPerRow: 0, bitsPerPixel: 0)
+    else { return }
+    rep.size = size
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+    let rect = NSRect(origin: .zero, size: size)
+    Tok.Colors.wellLight.ns.setFill()
+    rect.fill()
+    if template {
+      let ink = NSImage(size: size, flipped: false) { r in
+        image.draw(in: r)
+        Tok.Colors.textLight.ns.set()
+        r.fill(using: .sourceAtop)
+        return true
+      }
+      ink.draw(in: rect)
+    } else {
+      image.draw(in: rect)
+    }
+    NSGraphicsContext.restoreGraphicsState()
+    let path = (dir as NSString).appendingPathComponent("\(name).png")
+    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+    FileHandle.standardError.write(Data("showoff[swift] snapshot \(name) \(size)\n".utf8))
+  }
+
+  /// A Core Animation layer tree (the capture overlay's labels) at 2x.
+  static func write(layer: CALayer, name: String) {
+    guard let dir = ProcessInfo.processInfo.environment["SHOWOFF_DEBUG_FLOATS_DIR"], !dir.isEmpty else { return }
+    let size = layer.bounds.size
+    let scale: CGFloat = 2
+    guard size.width >= 1, size.height >= 1,
+      let ctx = CGContext(
+        data: nil, width: Int(size.width * scale), height: Int(size.height * scale), bitsPerComponent: 8,
+        bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    else { return }
+    ctx.scaleBy(x: scale, y: scale)
+    layer.render(in: ctx)
+    guard let image = ctx.makeImage() else { return }
+    let path = (dir as NSString).appendingPathComponent("\(name).png")
+    try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(
+      to: URL(fileURLWithPath: path))
+    FileHandle.standardError.write(Data("showoff[swift] snapshot \(name) \(size)\n".utf8))
   }
 }
 
@@ -614,10 +749,16 @@ final class FloatTipController {
   private var timer: Timer?
   private var shown = false
 
-  init<Content: View>(window: NSWindow, hosting: FloatTipHostingView<Content>, model: FloatTipModel) {
+  /// For an AppKit float (the corner thumbnail): the view calls `hovered`
+  /// itself, with points and tip frames in a top-left origin.
+  init(window: NSWindow, view: NSView, model: FloatTipModel) {
     self.window = window
-    self.view = hosting
+    self.view = view
     self.model = model
+  }
+
+  convenience init<Content: View>(window: NSWindow, hosting: FloatTipHostingView<Content>, model: FloatTipModel) {
+    self.init(window: window, view: hosting, model: model)
     hosting.hover = { [weak self] point in self?.hovered(point) }
   }
 

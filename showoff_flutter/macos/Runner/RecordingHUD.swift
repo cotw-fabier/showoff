@@ -88,7 +88,7 @@ struct HUDView: View {
           icon: .trash,
           tip: model.discardArmed ? FloatTipText("Click again to discard") : FloatTipText("Discard (press twice)", keys: ["\u{232B}"]),
           tint: model.discardArmed ? Tok.Colors.dangerDark.color : nil,
-          fill: model.discardArmed ? Tok.Colors.dangerDark.color.opacity(0.25) : nil, action: model.actions.discard
+          fill: model.discardArmed ? Tok.Colors.dangerDark.color.opacity(Tok.Floats.armedFillOpacity) : nil, action: model.actions.discard
         )
         .disabled(model.phase == "stopping")
         FloatSeparator()
@@ -119,7 +119,7 @@ struct HUDView: View {
           .font(Tok.Typography.hudTimecode.font())
           .foregroundColor(model.phase == "recording" ? Tok.Colors.recordingRed.color : Tok.Colors.floatText.color)
         if model.phase == "paused" {
-          Text("PAUSED").font(Tok.Typography.micro.font(weight: .semibold)).foregroundColor(Tok.Colors.floatSecondary.color)
+          Text("Paused").font(Tok.Typography.micro.font(weight: .semibold)).foregroundColor(Tok.Colors.floatSecondary.color)
         }
       }
     }
@@ -155,11 +155,11 @@ struct HUDView: View {
   private var meters: some View {
     VStack(alignment: .leading, spacing: Tok.Spacing.xs) {
       HStack(spacing: Tok.Spacing.xs) {
-        IconView(.mic, size: 12)
+        IconView(.mic, size: Tok.Floats.smallIcon)
         LevelMeter(level: model.micLevel, enabled: model.micEnabled)
       }
       HStack(spacing: Tok.Spacing.xs) {
-        IconView(.volume, size: 12)
+        IconView(.volume, size: Tok.Floats.smallIcon)
         LevelMeter(level: model.systemLevel, enabled: model.systemAudio)
       }
     }
@@ -198,7 +198,7 @@ struct RecordingDot: View {
   var body: some View {
     Circle()
       .fill(on ? Tok.Colors.recordingRed.color : Tok.Colors.floatSecondary.color)
-      .frame(width: 10, height: 10)
+      .frame(width: Tok.Floats.recordingDot, height: Tok.Floats.recordingDot)
   }
 }
 
@@ -211,8 +211,8 @@ struct DrawingChip: View {
       Text("Drawing").font(Tok.Typography.micro.font(weight: .semibold))
     }
     .foregroundColor(Tok.Colors.floatText.color)
-    .padding(.horizontal, Tok.Floats.keycapPaddingH + 2)
-    .padding(.vertical, 2)
+    .padding(.horizontal, Tok.Floats.separatorGap)
+    .padding(.vertical, Tok.Floats.chipPaddingV)
     .background(RoundedRectangle(cornerRadius: Tok.Radius.xs, style: .continuous).fill(Tok.Colors.floatHover.color))
     .fixedSize()
     .floatTip("Live annotation is on; strokes are kept as annotations")
@@ -234,7 +234,7 @@ struct LevelMeter: View {
         }
       }
     }
-    .frame(width: 64, height: 5)
+    .frame(width: Tok.Floats.meterWidth, height: Tok.Floats.meterHeight)
   }
 }
 

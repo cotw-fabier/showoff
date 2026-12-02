@@ -86,6 +86,14 @@ enum DesignTokens {
     static let secondaryDark = RGBA(hex: "#9C9CA4")!
     static let dangerDark = RGBA(hex: "#FF6B5E")!
     static let okDark = RGBA(hex: "#4CC38A")!
+    static let clipVideo = RGBA(hex: "#4A6078")!
+    static let clipAudio = RGBA(hex: "#4B6B5C")!
+    static let clipAnnotation = RGBA(hex: "#7A6A45")!
+    static let clipSlide = RGBA(hex: "#5C5C66")!
+    static let angle1 = RGBA(hex: "#3F6E73")!
+    static let angle2 = RGBA(hex: "#7A6A45")!
+    static let angle3 = RGBA(hex: "#7A5560")!
+    static let angle4 = RGBA(hex: "#55607A")!
     static let floatBg = RGBA(hex: "#171719F5")!
     static let floatBorder = RGBA(hex: "#FFFFFF2E")!
     static let floatText = RGBA(hex: "#F2F2F4")!
@@ -101,6 +109,8 @@ enum DesignTokens {
       "window-dark": windowDark, "bar-dark": barDark, "surface-dark": surfaceDark, "well-dark": wellDark,
       "border-dark": borderDark, "text-dark": textDark, "secondary-dark": secondaryDark,
       "danger-dark": dangerDark, "ok-dark": okDark,
+      "clip-video": clipVideo, "clip-audio": clipAudio, "clip-annotation": clipAnnotation, "clip-slide": clipSlide,
+      "angle-1": angle1, "angle-2": angle2, "angle-3": angle3, "angle-4": angle4,
       "float-bg": floatBg, "float-border": floatBorder, "float-text": floatText, "float-secondary": floatSecondary,
     ]
 
@@ -201,6 +211,29 @@ enum DesignTokens {
     static let keycapPaddingH: CGFloat = 4
     /// Between a tooltip and what it points at.
     static let tooltipGap: CGFloat = 6
+    /// A small chip's vertical padding (the show HUD's scene chips, the
+    /// Drawing chip): 2 pt, half the grid step.
+    static let chipPaddingV: CGFloat = 2
+    /// The widest a scene chip grows before its label truncates.
+    static let chipMaxWidth: CGFloat = 180
+    /// A key number inside a scene chip: a 16 pt square.
+    static let chipKey: CGFloat = 16
+    /// An icon beside a level meter or a status line: smaller than a tool's.
+    static let smallIcon: CGFloat = 12
+    /// The recording dot (section 5, "Recording state").
+    static let recordingDot: CGFloat = 10
+    /// A level meter.
+    static let meterWidth: CGFloat = 64
+    static let meterHeight: CGFloat = 5
+    /// The fold chevron in a grouped tool button's corner (the live toolbar).
+    static let foldMark: CGFloat = 8
+    /// A disabled tool: the icon at half of Secondary (section 5, Buttons):
+    /// `float-secondary` is 70 %, half of it 35 %.
+    static let disabledOpacity: Double = 0.35
+    /// An armed destructive control's fill: Danger at 25 %.
+    static let armedFillOpacity: Double = 0.25
+    /// Between a float and the edge of the visible screen.
+    static let screenMargin: CGFloat = 12
   }
 
   // MARK: Rules
@@ -221,6 +254,17 @@ enum DesignTokens {
   static func onAccent(_ accent: RGBA) -> RGBA {
     let white = RGBA(r: 1, g: 1, b: 1)
     return contrast(white, accent) < onAccentThreshold ? Colors.textLight : white
+  }
+
+  /// Body-size text on a filled chip (WCAG AA, 4.5:1): `float-text` if it
+  /// reaches 4.5:1 against `fill`, else `text-light`. The show HUD's lit
+  /// scene chip is solid `recording-red`, where `float-text` is 3.4:1 and
+  /// `text-light` 4.7:1. Stricter than `onAccent` (3.5:1), which is for
+  /// icons and control labels on the accent.
+  static let onFillThreshold = 4.5
+
+  static func onFill(_ fill: RGBA) -> RGBA {
+    contrast(Colors.floatText, fill) >= onFillThreshold ? Colors.floatText : Colors.textLight
   }
 
   /// The selection fill: the accent at 14 % on light, 22 % on dark.

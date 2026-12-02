@@ -20,12 +20,15 @@ import AppKit
 final class ThumbnailController: NSObject, NSDraggingSource {
   private static let lifetime: TimeInterval = 6
   private static let lifetimeAfterHover: TimeInterval = 3
-  private static let margin: CGFloat = 20
+  private static let margin: CGFloat = Tok.Spacing.lg + Tok.Spacing.xs
 
   private let client: CoreClient
   private let panel: ThumbnailPanel
   private let view: ThumbnailView
   private let keys: TemporaryHotkeys
+  /// The action buttons' tooltips: the shared float tooltip, as system
+  /// tooltips do not show while ShowOff is not the active app.
+  private var tips: FloatTipController!
   private var item: CaptureItem?
   /// What a drag hands over for an unedited capture: the saved copy if there
   /// is one, else the media file.
@@ -43,11 +46,33 @@ final class ThumbnailController: NSObject, NSDraggingSource {
   init(client: CoreClient) {
     self.client = client
     panel = ThumbnailPanel()
-    view = ThumbnailView(frame: NSRect(x: 0, y: 0, width: 240, height: 150))
+    view = ThumbnailView(frame: NSRect(origin: .zero, size: ThumbnailView.defaultSize))
     keys = TemporaryHotkeys(client: client, prefix: "thumb.key.", keys: Self.keyMap)
     super.init()
     panel.contentView = view
     view.controller = self
+    tips = FloatTipController(window: panel, view: view, model: view.tipModel)
+    view.onHover = { [weak self] point in self?.tips.hovered(point) }
+  }
+
+  /// DEBUG HOOK (wave 20261201211147): the thumbnail's own view with a
+  /// sample picture and its actions showing, drawn into a PNG (see
+  /// `FloatSnapshot`), and one of its tooltips. Nothing is captured or shown.
+  func debugSnapshot() {
+    let sample = NSImage(size: NSSize(width: 320, height: 200), flipped: false) { rect in
+      Tok.Colors.clipVideo.ns.setFill()
+      rect.fill()
+      return true
+    }
+    let size = ThumbnailView.fittingSize(for: sample)
+    view.setFrameSize(size)
+    view.showCapture(image: sample, caption: "0:42  \u{00B7}  1280 \u{00D7} 800", video: true)
+    view.setActionsVisible(true)
+    FloatSnapshot.write(view, name: "thumbnail")
+    if let first = view.tipModel.tips.first {
+      FloatSnapshot.write(FloatTipView(text: first.text), name: "tip-thumbnail")
+    }
+    view.clear()
   }
 
   var isVisible: Bool { panel.isVisible }
@@ -112,8 +137,9 @@ final class ThumbnailController: NSObject, NSDraggingSource {
     item = nil
     filePath = nil
     exportPath = nil
+    tips.hide()
     view.showMessage(text)
-    present(size: CGSize(width: 300, height: 64))
+    present(size: ThumbnailView.messageSize)
   }
 
   private func present(size: CGSize) {
@@ -133,6 +159,7 @@ final class ThumbnailController: NSObject, NSDraggingSource {
     timer = nil
     hovered = false
     keys.deactivate()
+    tips.hide()
     panel.orderOut(nil)
     view.clear()
     item = nil
@@ -155,6 +182,7 @@ final class ThumbnailController: NSObject, NSDraggingSource {
     // An export notice has no actions: they would act on the capture.
     let actions = item != nil && exportPath == nil
     view.setActionsVisible(inside && actions)
+    if !inside { tips.hide() }
     if inside {
       timer?.invalidate()
       timer = nil
@@ -287,7 +315,7 @@ final class ThumbnailPanel: NSPanel {
 
   init() {
     super.init(
-      contentRect: NSRect(x: 0, y: 0, width: 240, height: 150), styleMask: [.borderless, .nonactivatingPanel],
+      contentRect: NSRect(origin: .zero, size: ThumbnailView.defaultSize), styleMask: [.borderless, .nonactivatingPanel],
       backing: .buffered, defer: false)
     isOpaque = false
     backgroundColor = .clear
@@ -307,8 +335,19 @@ private final class ThumbnailButton: NSButton {
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
+/// The thumbnail's tooltips: the action buttons' frames, top-left origin.
+@MainActor
+final class ThumbnailTips: FloatTipModel {
+  var tips: [FloatTip] = []
+  let hover = FloatHover()
+}
+
 final class ThumbnailView: NSView {
   weak var controller: ThumbnailController?
+  /// The pointer over the view, top-left origin; nil when it left or clicked.
+  var onHover: (CGPoint?) -> Void = { _ in }
+  let tipModel = ThumbnailTips()
+  private var buttonTips: [FloatTipText] = []
   private let imageView = NSImageView()
   private let caption = NSTextField(labelWithString: "")
   private let message = NSTextField(wrappingLabelWithString: "")
@@ -319,10 +358,18 @@ final class ThumbnailView: NSView {
   private var downPoint: NSPoint?
   private var dragStarted = false
 
+  // The picture's box: up to 260 by 170, at least 200 by 96. Sizes of the
+  // user's picture, not of chrome.
+  static let defaultSize = CGSize(width: 240, height: 150)
+  static let maxSize = CGSize(width: 260, height: 170)
+  static let minSize = CGSize(width: 200, height: 96)
+  /// A message in place of a picture.
+  static let messageSize = CGSize(width: 300, height: 64)
+
   static func fittingSize(for image: NSImage?) -> CGSize {
-    guard let size = image?.size, size.width > 0, size.height > 0 else { return CGSize(width: 240, height: 150) }
-    let fit = min(260 / size.width, 170 / size.height, 1)
-    return CGSize(width: max(size.width * fit, 200), height: max(size.height * fit, 96))
+    guard let size = image?.size, size.width > 0, size.height > 0 else { return defaultSize }
+    let fit = min(maxSize.width / size.width, maxSize.height / size.height, 1)
+    return CGSize(width: max(size.width * fit, minSize.width), height: max(size.height * fit, minSize.height))
   }
 
   override init(frame: NSRect) {
@@ -366,7 +413,8 @@ final class ThumbnailView: NSView {
     addSubview(message)
 
     actions.wantsLayer = true
-    actions.layer?.backgroundColor = Tok.Colors.floatBg.with(alpha: 0.75).cgColor
+    // A scrim over the picture so the buttons hold over any image.
+    actions.layer?.backgroundColor = Tok.Colors.floatBg.with(alpha: Self.scrimAlpha).cgColor
     actions.autoresizingMask = [.width, .height]
     actions.frame = bounds
     actions.isHidden = true
@@ -387,20 +435,24 @@ final class ThumbnailView: NSView {
       button.tag = index
       button.isBordered = false
       button.contentTintColor = Tok.Colors.floatText.ns
-      // Name, then shortcut (section 5, Tooltips).
-      button.toolTip = "\(spec.1)  \(spec.3)"
+      // Name, then shortcut (section 5, Tooltips), on the float tooltip.
+      buttonTips.append(FloatTipText(spec.1, keys: [spec.3]))
       button.setAccessibilityLabel(spec.1)
       actions.addSubview(button)
     }
 
     addTrackingArea(
       NSTrackingArea(
-        rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil))
+        rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect], owner: self,
+        userInfo: nil))
   }
 
   required init?(coder: NSCoder) { fatalError("not used") }
 
   static let playBadgeSize: CGFloat = 34
+  private static let scrimAlpha: CGFloat = 0.75
+  /// Two lines of the note.
+  private static let noteMaxHeight: CGFloat = 40
 
   /// The float panel's backing; again on each show, so it follows Increase
   /// Contrast and Reduce Transparency.
@@ -411,22 +463,48 @@ final class ThumbnailView: NSView {
 
   override func layout() {
     super.layout()
+    let pad = Tok.Floats.padding
     caption.sizeToFit()
-    caption.frame.origin = NSPoint(x: 6, y: 6)
-    play.frame = NSRect(x: bounds.midX - 22, y: bounds.midY - 22, width: 44, height: 44)
-    let noteHeight = min(note.sizeThatFits(NSSize(width: bounds.width - 12, height: 200)).height, 40)
-    note.frame = NSRect(x: 0, y: bounds.height - noteHeight - 4, width: bounds.width, height: noteHeight + 4)
-    let room = bounds.insetBy(dx: 12, dy: 8)
+    caption.frame.origin = NSPoint(x: pad, y: pad)
+    let badge = Self.playBadgeSize
+    play.frame = NSRect(x: bounds.midX - badge / 2, y: bounds.midY - badge / 2, width: badge, height: badge)
+    let noteHeight = min(
+      note.sizeThatFits(NSSize(width: bounds.width - Tok.Spacing.md, height: 200)).height, Self.noteMaxHeight)
+    note.frame = NSRect(
+      x: 0, y: bounds.height - noteHeight - Tok.Spacing.xs, width: bounds.width, height: noteHeight + Tok.Spacing.xs)
+    let room = bounds.insetBy(dx: Tok.Spacing.md, dy: Tok.Spacing.sm)
     let needed = min(message.sizeThatFits(NSSize(width: room.width, height: 400)).height, room.height)
     message.frame = NSRect(x: room.minX, y: room.midY - needed / 2, width: room.width, height: needed)
     hint.sizeToFit()
-    hint.frame = NSRect(x: 0, y: bounds.height - hint.frame.height - 8, width: bounds.width, height: hint.frame.height)
+    hint.frame = NSRect(
+      x: 0, y: bounds.height - hint.frame.height - Tok.Spacing.sm, width: bounds.width, height: hint.frame.height)
+    // Float tool buttons: 28 by 28, 16 pt apart.
     let buttons = actions.subviews.compactMap { $0 as? NSButton }
-    let spacing: CGFloat = 44
-    let start = bounds.midX - spacing * CGFloat(buttons.count - 1) / 2
+    let side = Tok.Floats.toolButton
+    let step = side + Tok.Spacing.lg
+    let start = bounds.midX - step * CGFloat(buttons.count - 1) / 2
     for (index, button) in buttons.enumerated() {
-      button.frame = NSRect(x: start + spacing * CGFloat(index) - 16, y: bounds.midY - 22, width: 32, height: 32)
+      button.frame = NSRect(x: start + step * CGFloat(index) - side / 2, y: bounds.midY - side / 2, width: side, height: side)
     }
+    updateTips()
+  }
+
+  /// The buttons' tooltips while they show, in a top-left origin.
+  private func updateTips() {
+    let buttons = actions.subviews.compactMap { $0 as? NSButton }
+    let tips: [FloatTip] =
+      actions.isHidden
+      ? []
+      : zip(buttons, buttonTips).map { button, text in
+        let f = button.frame
+        return FloatTip(text: text, frame: CGRect(x: f.minX, y: bounds.height - f.maxY, width: f.width, height: f.height))
+      }
+    MainActor.assumeIsolated { tipModel.tips = tips }
+  }
+
+  private func local(_ event: NSEvent) -> CGPoint {
+    let p = convert(event.locationInWindow, from: nil)
+    return CGPoint(x: p.x, y: bounds.height - p.y)
   }
 
   func showCapture(image: NSImage?, caption text: String, video: Bool = false, note noteText: String? = nil) {
@@ -463,10 +541,14 @@ final class ThumbnailView: NSView {
   func clear() {
     imageView.image = nil
     actions.isHidden = true
+    updateTips()
   }
 
   func setActionsVisible(_ visible: Bool) {
     actions.isHidden = !visible
+    // The play badge would sit behind the middle buttons.
+    play.alphaValue = visible ? 0 : 1
+    updateTips()
   }
 
   func dragImage() -> NSImage {
@@ -479,10 +561,18 @@ final class ThumbnailView: NSView {
   }
 
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-  override func mouseEntered(with event: NSEvent) { controller?.setHovered(true) }
-  override func mouseExited(with event: NSEvent) { controller?.setHovered(false) }
+  override func mouseEntered(with event: NSEvent) {
+    controller?.setHovered(true)
+    onHover(local(event))
+  }
+  override func mouseExited(with event: NSEvent) {
+    onHover(nil)
+    controller?.setHovered(false)
+  }
+  override func mouseMoved(with event: NSEvent) { onHover(local(event)) }
 
   override func mouseDown(with event: NSEvent) {
+    onHover(nil)
     downPoint = event.locationInWindow
     dragStarted = false
   }

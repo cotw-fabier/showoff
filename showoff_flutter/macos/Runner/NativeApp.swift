@@ -72,6 +72,11 @@ final class NativeApp {
           let showHUD = self.show.debugPreview()
           FileHandle.standardError.write(Data("showoff[swift] floats hud=\(hud) show=\(showHUD)\n".utf8))
           self.live.debugSnapshotToolbar()
+          // Wave 20261201211147: the capture legend, the corner thumbnail
+          // and the menu bar mark, drawn the same way.
+          OverlayView.debugSnapshotLegend()
+          self.thumbnail.debugSnapshot()
+          StatusItemController.debugSnapshot()
         }
       }
     }

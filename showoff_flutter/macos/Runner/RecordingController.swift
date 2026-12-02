@@ -622,19 +622,19 @@ final class RecordingController {
     let area = Self.area(of: target, lastRegion: settings.lastRegion)
     guard let screen = area?.screen ?? fallback else { return }
     let visible = screen.visibleFrame
-    let gap: CGFloat = 14
+    let gap = Tok.Spacing.md
     var origin: CGPoint
     if let area, area.rect != screen.frame {
       let rect = area.rect
       origin = CGPoint(x: rect.midX - size.width / 2, y: rect.minY - gap - size.height)
-      if origin.y < visible.minY + 8 {
+      if origin.y < visible.minY + Tok.Spacing.sm {
         origin.y = rect.maxY + gap
-        if origin.y + size.height > visible.maxY - 8 { origin.y = max(rect.minY, visible.minY) + 16 }
+        if origin.y + size.height > visible.maxY - Tok.Spacing.sm { origin.y = max(rect.minY, visible.minY) + Tok.Spacing.lg }
       }
     } else {
-      origin = CGPoint(x: visible.midX - size.width / 2, y: visible.minY + 24)
+      origin = CGPoint(x: visible.midX - size.width / 2, y: visible.minY + Tok.Spacing.xl)
     }
-    origin.x = min(max(origin.x, visible.minX + 8), visible.maxX - size.width - 8)
+    origin.x = min(max(origin.x, visible.minX + Tok.Spacing.sm), visible.maxX - size.width - Tok.Spacing.sm)
     panel.setFrame(NSRect(origin: origin, size: size), display: true)
   }
 }

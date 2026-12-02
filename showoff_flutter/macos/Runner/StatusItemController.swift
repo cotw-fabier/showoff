@@ -78,9 +78,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
   private func showIdle() {
     shownLook = "idle"
     item.length = NSStatusItem.squareLength
-    let image = NSImage(systemSymbolName: "camera.viewfinder", accessibilityDescription: "ShowOff")
-    image?.isTemplate = true
-    item.button?.image = image
+    item.button?.image = Self.mark(tint: nil)
     item.button?.title = ""
     item.button?.imagePosition = .imageOnly
     item.button?.toolTip = "ShowOff"
@@ -187,10 +185,52 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     }
   }
 
+  /// The menu bar mark (DESIGN.md section 5, Logo): the butterfly template
+  /// `StatusMark` from the asset catalog, so it follows the menu bar; with
+  /// `tint`, a copy filled with that colour (Recording Red while recording or
+  /// live). Falls back to the system viewfinder symbol when the asset is
+  /// missing (it did not exist before wave 20261201211147).
+  static func mark(tint: NSColor?) -> NSImage? {
+    guard let template = NSImage(named: "StatusMark") else {
+      let image = NSImage(systemSymbolName: "camera.viewfinder", accessibilityDescription: "ShowOff")
+      image?.isTemplate = true
+      return tint == nil ? image : nil
+    }
+    template.isTemplate = true
+    template.accessibilityDescription = "ShowOff"
+    guard let tint else { return template }
+    let tinted = NSImage(size: template.size, flipped: false) { rect in
+      template.draw(in: rect)
+      tint.set()
+      rect.fill(using: .sourceAtop)
+      return true
+    }
+    tinted.isTemplate = false
+    tinted.accessibilityDescription = "ShowOff"
+    return tinted
+  }
+
+  /// DEBUG HOOK (wave 20261201211147): the menu bar mark, plain and in
+  /// Recording Red, drawn into PNGs (see `FloatSnapshot`).
+  static func debugSnapshot() {
+    FloatSnapshot.write(image: mark(tint: nil), name: "status-mark", template: true)
+    FloatSnapshot.write(image: mark(tint: Tok.Colors.recordingRed.ns), name: "status-mark-recording", template: false)
+    FileHandle.standardError.write(
+      Data("showoff[swift] status mark asset=\(NSImage(named: "StatusMark") != nil)\n".utf8))
+  }
+
   private func setLook(_ look: String, symbol: String, color: NSColor?, label: String, toolTip: String) {
     guard look != shownLook else { return }
     shownLook = look
     item.length = NSStatusItem.variableLength
+    // Recording or live: the mark in Recording Red, when there is a mark.
+    if let color, let mark = Self.mark(tint: color) {
+      mark.accessibilityDescription = label
+      item.button?.image = mark
+      item.button?.imagePosition = .imageLeading
+      item.button?.toolTip = toolTip
+      return
+    }
     var image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
     if let color {
       // Recording Red while recording or live (Red Means Live); paused is

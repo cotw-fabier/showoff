@@ -55,6 +55,8 @@ final class ShowHUDModel: ObservableObject, FloatTipModel {
   var actions = ShowHUDActions()
   var tips: [FloatTip] = []
   let hover = FloatHover()
+  /// The HUD's size changed (a warning line came or went).
+  var resized: (CGSize) -> Void = { _ in }
 }
 
 struct ShowHUDView: View {
@@ -126,6 +128,8 @@ struct ShowHUDView: View {
     }
     .floatPanel(ring: model.keyMode)
     .frame(width: Self.width)
+    .fixedSize(horizontal: false, vertical: true)
+    .floatSize { model.resized($0) }
     .floatTipSpace(model)
   }
 
@@ -141,7 +145,7 @@ struct ShowHUDView: View {
         Text(model.elapsedText)
           .font(Tok.Typography.hudTimecode.font())
           .foregroundColor(model.phase == "live" ? Tok.Colors.recordingRed.color : Tok.Colors.floatText.color)
-        Text(model.phase == "paused" ? "PAUSED" : "LIVE")
+        Text(model.phase == "paused" ? "Paused" : "Live")
           .font(Tok.Typography.micro.font(weight: .semibold))
           .foregroundColor(model.phase == "paused" ? Tok.Colors.floatSecondary.color : Tok.Colors.recordingRed.color)
       }
@@ -153,7 +157,7 @@ struct ShowHUDView: View {
 
   private var meter: some View {
     HStack(spacing: Tok.Spacing.xs) {
-      IconView(model.level == nil ? .micOff : .mic, size: 12)
+      IconView(model.level == nil ? .micOff : .mic, size: Tok.Floats.smallIcon)
       LevelMeter(level: model.level ?? 0, enabled: model.level != nil)
     }
     .foregroundColor(Tok.Colors.floatSecondary.color)
@@ -186,27 +190,31 @@ struct ShowHUDView: View {
   }
 
   private func chip(_ scene: ShowHUDScene) -> some View {
-    // The scene on screen is what the audience sees: Recording Red.
+    // The scene on screen is what the audience sees: Recording Red, solid,
+    // with its label from `onFill` (text-light, 4.7:1; float-text on red is
+    // under AA for 11 pt text). The lit key square is filled with that
+    // label colour, its digit in float-text.
     let lit = scene.id == model.current
+    let ink = lit ? Tok.onFill(Tok.Colors.recordingRed) : Tok.Colors.floatText
     return Button(action: { model.actions.switchTo(scene.id) }) {
       HStack(spacing: Tok.Spacing.xs) {
         Text(scene.key.map { "\($0)" } ?? "\u{00B7}")
           .font(Tok.Typography.caption.font(weight: .semibold).monospacedDigit())
-          .foregroundColor(lit ? Tok.Colors.textLight.color : Tok.Colors.floatText.color)
-          .frame(width: 16, height: 16)
+          .foregroundColor(Tok.Colors.floatText.color)
+          .frame(width: Tok.Floats.chipKey, height: Tok.Floats.chipKey)
           .background(
             RoundedRectangle(cornerRadius: Tok.Radius.xs, style: .continuous)
-              .fill(lit ? Tok.Colors.floatText.color : Tok.Colors.floatHover.color))
+              .fill(lit ? ink.color : Tok.Colors.floatHover.color))
         IconView(Self.icon(scene.kind), size: Tok.Typography.micro.size)
         Text(scene.label).font(Tok.Typography.caption.font(weight: lit ? .semibold : .regular)).lineLimit(1)
       }
-      .foregroundColor(Tok.Colors.floatText.color)
+      .foregroundColor(ink.color)
       .padding(.horizontal, Tok.Floats.separatorGap)
-      .padding(.vertical, 3)
+      .padding(.vertical, Tok.Floats.chipPaddingV)
       .background(
         RoundedRectangle(cornerRadius: Tok.Radius.sm, style: .continuous)
-          .fill(lit ? Tok.Colors.recordingRed.color.opacity(0.85) : Tok.Colors.floatFill.color))
-      .frame(maxWidth: 180)
+          .fill(lit ? Tok.Colors.recordingRed.color : Tok.Colors.floatFill.color))
+      .frame(maxWidth: Tok.Floats.chipMaxWidth)
     }
     .buttonStyle(.plain)
     .floatTip(
