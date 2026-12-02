@@ -24,6 +24,14 @@ colors:
   secondary-dark: "#9C9CA4"
   danger-dark: "#FF6B5E"
   ok-dark: "#4CC38A"
+  clip-video: "#4A6078"
+  clip-audio: "#4B6B5C"
+  clip-annotation: "#7A6A45"
+  clip-slide: "#5C5C66"
+  angle-1: "#3F6E73"
+  angle-2: "#7A6A45"
+  angle-3: "#7A5560"
+  angle-4: "#55607A"
   float-bg: "#171719F5"
   float-border: "#FFFFFF2E"
   float-text: "#F2F2F4"
@@ -354,9 +362,15 @@ because that is what the user's hands already know.
 ### Timeline
 
 - **Track area:** Well. The ruler is Micro in Secondary with tabular digits.
-- **Clips:** 4 pt radius, a muted fill per kind (video, audio, annotation)
-  that is distinguishable without colour by its content (filmstrip,
-  waveform, glyph). Selected is a 2-point accent outline.
+- **Clips:** 4 pt radius, a muted fill per kind (`clip-video`, `clip-audio`,
+  `clip-annotation`, `clip-slide`) that is distinguishable without colour by
+  its content (filmstrip, waveform, glyph). Labels on a clip are
+  `float-text`. Selected is a 2-point accent outline.
+- **Camera angles:** `angle-1` to `angle-4`, repeating, always with the
+  angle's number. No indigo, purple or red.
+- **Markers and automatic keys:** markers are Secondary with a shape (a
+  small flag or diamond), never red; an automatic key is an accent outline
+  with no fill.
 - **Playhead:** a 1-point accent line with a small accent handle on the
   ruler. It tracks the pointer with no easing.
 
@@ -402,10 +416,13 @@ one component drawn four ways.
 
 ### Icons
 
-- **Style:** one set across Flutter and Swift, SF Symbols proportions:
-  1.5-point stroke at 16 points, regular weight, monochrome in Secondary at
-  rest and Text when hovered or active. No filled, two-tone or Material
-  icons.
+- **Set:** Lucide (ISC licence), one font file bundled once
+  (`showoff_flutter/assets/icons/lucide.ttf`) and used by both Flutter and
+  Swift, so an icon is the same glyph everywhere.
+- **Style:** outline, 16 points in controls, monochrome in Secondary at
+  rest and Text when hovered or active (`float-text` on floats). No filled,
+  two-tone, Material or SF Symbols icons in the interface. Menus in the
+  menu bar keep whatever macOS draws.
 
 ### Logo
 
