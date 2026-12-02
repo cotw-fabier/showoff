@@ -172,6 +172,14 @@ opening takes 200 ms; both ease out, nothing springs or bounces. No motion
 ever delays an action: the state changes first and the animation follows.
 With Reduce Motion on, everything is instant.
 
+One exception, the **arrival pulse**: a float that appears over the user's
+screen and must be noticed (the capture bar) may arrive with one pulse. It
+rises 8 pt and fades in over 200 ms, then a ring in the accent colour grows
+6 pt out from its border and fades over 400 ms. Once, never looping, never
+on hover, and it never delays input: the controls work from the first
+frame. With Reduce Motion on the float simply appears and its border shows
+the accent for 600 ms.
+
 **Key Characteristics:**
 
 - Native: system font, system accent, system window chrome and menus.
