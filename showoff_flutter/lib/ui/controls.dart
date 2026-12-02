@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:showoff_core_api/showoff_core_api.dart';
 
+import 'icons.dart';
 import 'theme.dart';
 
 /// A shortcut, drawn as a key legend: Micro in Secondary inside a 1-point
@@ -315,11 +316,13 @@ class PickerBox<T> extends StatelessWidget {
       height: controlHeight,
       padding: const EdgeInsets.symmetric(horizontal: 8),
       decoration: BoxDecoration(
+        color: c.surface,
         border: Border.all(color: c.border),
         borderRadius: BorderRadius.circular(controlRadius),
       ),
       child: DropdownButtonHideUnderline(
         child: DropdownButton<T>(
+          icon: Icon(ShowOffIcons.chevronDown, size: 14, color: c.secondary),
           value: items.any((i) => i.$1 == selected) ? selected : null,
           isExpanded: true,
           isDense: true,
@@ -537,5 +540,84 @@ class HairlineThumb extends SliderComponentShape {
           ..color = edge
           ..style = PaintingStyle.stroke,
       );
+  }
+}
+
+/// A line of shortcut hints for a bar: each a keycap and a few words
+/// ("Space plays"), 12 points apart. Clipped, not wrapped, when the bar is
+/// too narrow.
+class KeyHints extends StatelessWidget {
+  /// Creates the line from key and words pairs.
+  const KeyHints(this.hints, {super.key});
+
+  /// The keys (as glyphs) and what they do; an empty key is words alone.
+  final List<(String, String)> hints;
+
+  /// The hints as one string, for VoiceOver: "Space plays, J K L shuttle".
+  String get message =>
+      [for (final (k, w) in hints) k.isEmpty ? w : '$k $w'].join(', ');
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final words = ShowOffType.caption.copyWith(color: c.secondary);
+    final row = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (final (i, (keys, what)) in hints.indexed) ...[
+          if (i > 0) const SizedBox(width: ShowOffSpace.md),
+          if (keys.isNotEmpty) ...[
+            Keycap(keys),
+            const SizedBox(width: ShowOffSpace.xs),
+          ],
+          Text(what, style: words),
+        ],
+      ],
+    );
+    return Semantics(
+      label: message,
+      child: ExcludeSemantics(
+        child: LayoutBuilder(
+          builder: (context, box) => !box.hasBoundedWidth
+              ? row
+              : ClipRect(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    physics: const NeverScrollableScrollPhysics(),
+                    child: row,
+                  ),
+                ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A section's name in a sidebar, inspector or settings pane: Title weight,
+/// sentence case, with its shortcut as a keycap when it has one.
+class SectionTitle extends StatelessWidget {
+  /// Creates the title.
+  const SectionTitle(this.text, {super.key, this.shortcut});
+
+  /// The section's name.
+  final String text;
+
+  /// Its shortcut, as glyphs.
+  final String? shortcut;
+
+  @override
+  Widget build(BuildContext context) {
+    final title = Text(
+      text,
+      style: ShowOffType.title.copyWith(color: context.colors.text),
+    );
+    if (shortcut == null) return title;
+    return Row(
+      children: [
+        Flexible(child: title),
+        const SizedBox(width: ShowOffSpace.sm),
+        Keycap(shortcut!),
+      ],
+    );
   }
 }

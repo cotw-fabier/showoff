@@ -6,7 +6,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:showoff_core_api/showoff_core_api.dart';
 
 import '../../app/platform_bridge.dart';
+import '../../ui/bar_message.dart';
 import '../../ui/controls.dart';
+import '../../ui/empty_state.dart';
 import '../../ui/icons.dart';
 import '../../ui/theme.dart';
 import 'export_controller.dart';
@@ -96,23 +98,18 @@ class _RenderQueueViewState extends ConsumerState<RenderQueueView> {
               child: !state.loaded
                   ? const SizedBox.shrink()
                   : state.jobs.isEmpty
-                  ? Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(24),
-                        child: Text(
-                          'No exports yet. Export a recording from the editor '
-                          '(⌘E) or the library (⇧⌘E).',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(color: c.secondary),
-                        ),
-                      ),
+                  ? const EmptyState(
+                      heading: 'No exports yet',
+                      body:
+                          'Exports from the editor and the library line '
+                          'up here.',
+                      action: 'exports from the editor',
+                      shortcut: '⌘E',
                     )
-                  : ListView.separated(
-                      padding: const EdgeInsets.symmetric(vertical: 6),
+                  : ListView.builder(
+                      padding: const EdgeInsets.all(ShowOffSpace.sm),
                       // Newest at the top.
                       itemCount: state.jobs.length,
-                      separatorBuilder: (_, _) =>
-                          Divider(height: 1, thickness: 1, color: c.border),
                       itemBuilder: (context, i) {
                         final job = state.jobs[state.jobs.length - 1 - i];
                         return _JobRow(
@@ -138,60 +135,66 @@ class _RenderQueueViewState extends ConsumerState<RenderQueueView> {
                     ),
             ),
             Divider(height: 1, thickness: 1, color: c.border),
+            // The action bar, with what just happened at its end.
             Container(
               color: c.bar,
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    ActionButton(
-                      label: 'Cancel',
-                      shortcut: '⌘.',
-                      onPressed: when(_canCancel, _c.cancel),
+              height: 40,
+              padding: const EdgeInsets.symmetric(horizontal: ShowOffSpace.sm),
+              // The actions come first (scrolling when the window is
+              // narrow); what just happened takes what is left, up to a
+              // quarter of the bar.
+              child: Row(
+                children: [
+                  Flexible(
+                    flex: 3,
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          ActionButton(
+                            label: 'Cancel',
+                            shortcut: '⌘.',
+                            onPressed: when(_canCancel, _c.cancel),
+                          ),
+                          ActionButton(
+                            label: 'Retry',
+                            shortcut: '⇧⌘R',
+                            onPressed: when(_canRetry, _c.retry),
+                          ),
+                          ActionButton(
+                            label: 'Reveal',
+                            shortcut: '⌘R',
+                            onPressed: when(_canReveal, _c.reveal),
+                          ),
+                          ActionButton(
+                            label: 'Remove',
+                            shortcut: '⌫',
+                            onPressed: when(_canRemove, _c.remove),
+                          ),
+                          ActionButton(
+                            label: 'Clear Finished',
+                            shortcut: '⇧⌘⌫',
+                            onPressed: state.hasFinished
+                                ? () => unawaited(_c.clearFinished())
+                                : null,
+                          ),
+                        ],
+                      ),
                     ),
-                    ActionButton(
-                      label: 'Retry',
-                      shortcut: '⇧⌘R',
-                      onPressed: when(_canRetry, _c.retry),
-                    ),
-                    ActionButton(
-                      label: 'Reveal',
-                      shortcut: '⌘R',
-                      onPressed: when(_canReveal, _c.reveal),
-                    ),
-                    ActionButton(
-                      label: 'Remove',
-                      shortcut: '⌫',
-                      onPressed: when(_canRemove, _c.remove),
-                    ),
-                    ActionButton(
-                      label: 'Clear Finished',
-                      shortcut: '⇧⌘⌫',
-                      onPressed: state.hasFinished
-                          ? () => unawaited(_c.clearFinished())
-                          : null,
+                  ),
+                  if (state.notice != null) ...[
+                    const SizedBox(width: ShowOffSpace.lg),
+                    Flexible(
+                      child: Align(
+                        alignment: Alignment.centerRight,
+                        child: BarMessage(
+                          state.notice!,
+                          error: state.noticeIsError,
+                        ),
+                      ),
                     ),
                   ],
-                ),
-              ),
-            ),
-            Container(
-              color: c.bar,
-              height: 26,
-              padding: const EdgeInsets.symmetric(horizontal: 14),
-              alignment: Alignment.centerLeft,
-              child: Semantics(
-                liveRegion: true,
-                child: Text(
-                  state.notice ?? '',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: ShowOffFontSize.caption,
-                    color: state.noticeIsError ? c.danger : c.secondary,
-                  ),
-                ),
+                ],
               ),
             ),
           ],
@@ -233,9 +236,19 @@ class _JobRow extends StatelessWidget {
         behavior: HitTestBehavior.opaque,
         onTapDown: (_) => onSelect(),
         onDoubleTap: onReveal,
+        // No dividers between rows; selected is the selection fill with a
+        // 6 pt radius (DESIGN.md "Lists and thumbnails").
         child: Container(
-          color: selected ? c.selection : null,
-          padding: const EdgeInsets.fromLTRB(14, 8, 8, 8),
+          decoration: BoxDecoration(
+            color: selected ? c.selection : null,
+            borderRadius: BorderRadius.circular(ShowOffRadius.sm),
+          ),
+          padding: const EdgeInsets.fromLTRB(
+            ShowOffSpace.sm,
+            ShowOffSpace.sm,
+            ShowOffSpace.xs,
+            ShowOffSpace.sm,
+          ),
           child: Row(
             children: [
               Expanded(
@@ -246,7 +259,7 @@ class _JobRow extends StatelessWidget {
                       job.label,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontWeight: FontWeight.w500),
+                      style: ShowOffType.body.copyWith(color: c.text),
                     ),
                     const SizedBox(height: 3),
                     if (job.state == ExportJobState.running)
@@ -270,8 +283,7 @@ class _JobRow extends StatelessWidget {
                       ].join(' · '),
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: ShowOffFontSize.caption,
+                      style: ShowOffType.caption.copyWith(
                         color: failed ? c.danger : c.secondary,
                       ),
                     ),

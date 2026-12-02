@@ -78,6 +78,30 @@ abstract final class ShowOffPalette {
   /// `ok-dark`.
   static const okDark = Color(0xFF4CC38A);
 
+  /// `clip-video`: a video clip's muted fill.
+  static const clipVideo = Color(0xFF4A6078);
+
+  /// `clip-audio`: an audio clip's muted fill.
+  static const clipAudio = Color(0xFF4B6B5C);
+
+  /// `clip-annotation`: an annotation segment's muted fill.
+  static const clipAnnotation = Color(0xFF7A6A45);
+
+  /// `clip-slide`: a slide clip's muted fill.
+  static const clipSlide = Color(0xFF5C5C66);
+
+  /// `angle-1`: the first camera angle (and every fourth after it).
+  static const angle1 = Color(0xFF3F6E73);
+
+  /// `angle-2`.
+  static const angle2 = Color(0xFF7A6A45);
+
+  /// `angle-3`.
+  static const angle3 = Color(0xFF7A5560);
+
+  /// `angle-4`.
+  static const angle4 = Color(0xFF55607A);
+
   /// `float-bg`: the one dark backing of everything over the screen.
   static const floatBg = Color(0xF5171719);
 
@@ -109,6 +133,10 @@ abstract final class ShowOffPalette {
 
   /// White, for text on the accent. Not a surface colour.
   static const white = Color(0xFFFFFFFF);
+
+  /// The dim over a window while a sheet is attached to it. Not in
+  /// DESIGN.md; light enough that the window still reads behind it.
+  static const sheetScrim = Color(0x1F000000);
 
   /// Nothing.
   static const transparent = Color(0x00000000);
@@ -142,46 +170,40 @@ abstract final class ShowOffCanvas {
   static const effectHatch = guide;
 }
 
-/// The video editor's timeline kinds and the camera angles. DESIGN.md asks
-/// for "a muted fill per kind" without values, so these keep the colours the
-/// timeline had; they identify content, never state.
+/// The video editor's timeline kinds and the camera angles (DESIGN.md
+/// "Timeline"): a muted fill per kind, labels in `float-text`. Markers and
+/// keys take theme colours (Secondary, Text, the accent), resolved by the
+/// painter, so they are not here.
 abstract final class ShowOffTimeline {
   /// A video clip.
-  static const video = Color(0xFF3F6FD8);
+  static const video = ShowOffPalette.clipVideo;
 
   /// An audio clip, and a voiceover take that is kept.
-  static const audio = Color(0xFF2E9A6A);
+  static const audio = ShowOffPalette.clipAudio;
 
   /// An annotation segment.
-  static const annotation = Color(0xFFD9822B);
+  static const annotation = ShowOffPalette.clipAnnotation;
 
-  /// A camera key the user set.
-  static const key = Color(0xFFF2C14E);
+  /// A slide clip (a storyboard's video track).
+  static const slide = ShowOffPalette.clipSlide;
 
-  /// A camera key made by auto zoom.
-  static const autoKey = Color(0xFF9A7BE6);
-
-  /// The in and out range.
-  static const range = Color(0xFF4FA3E0);
-
-  /// A marker on the ruler.
-  static const marker = Color(0xFFE5484D);
+  /// Text on a clip.
+  static const label = ShowOffPalette.floatText;
 
   /// A take being recorded: live state, so Recording Red.
   static const take = ShowOffPalette.recordingRed;
 
-  /// The camera angles, in order; an angle takes `angles[i % length]`.
+  /// The camera angles, in order; an angle takes `angles[i % length]` and
+  /// always shows its number beside the colour.
   static const angles = [
-    Color(0xFF3F6FD8),
-    Color(0xFF2E9A6A),
-    Color(0xFFB0478F),
-    Color(0xFFC07A1E),
-    Color(0xFF5E58C9),
-    Color(0xFF2F8FA3),
+    ShowOffPalette.angle1,
+    ShowOffPalette.angle2,
+    ShowOffPalette.angle3,
+    ShowOffPalette.angle4,
   ];
 
-  /// An angle whose source is not live.
-  static const angleOffline = Color(0xFF6B6F7A);
+  /// An angle whose source is not live (a slide or clip scene).
+  static const angleOffline = ShowOffPalette.clipSlide;
 }
 
 /// The WCAG 2.1 contrast ratio of [a] against [b], 1 to 21. Alpha is ignored.

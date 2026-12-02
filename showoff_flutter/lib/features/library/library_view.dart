@@ -11,6 +11,7 @@ import '../../app/import_center.dart';
 import '../../app/platform_bridge.dart';
 import '../../app/shortcuts.dart';
 import '../../ui/controls.dart';
+import '../../ui/empty_state.dart';
 import '../../ui/icons.dart';
 import '../../ui/theme.dart';
 import '../export/export_panel.dart';
@@ -448,9 +449,11 @@ class _LibraryViewState extends ConsumerState<LibraryView> {
     if (!state.loaded) return const SizedBox.shrink();
     if (state.items.isEmpty) {
       return state.isFiltered
-          ? const _EmptyState(
-              title: 'No captures match',
-              detail: 'Esc clears the search. ⌘1 shows every kind.',
+          ? const EmptyState(
+              heading: 'No captures match',
+              body: 'Nothing fits this search and filter.',
+              action: 'clears the search',
+              shortcut: 'Esc',
             )
           : _NoCaptures(onNewCapture: _controller.newCapture);
     }
@@ -641,20 +644,21 @@ class _Tile extends StatelessWidget {
         onDoubleTap: onOpen,
         onSecondaryTapDown: (details) => onContextMenu(details.globalPosition),
         onPanStart: (_) => onDrag(),
-        child: Container(
-          decoration: BoxDecoration(
-            color: selected ? c.selection : null,
-            borderRadius: BorderRadius.circular(ShowOffRadius.sm),
-            border: Border.all(
-              width: 2,
-              color: selected ? c.accent : ShowOffPalette.transparent,
-            ),
-          ),
-          padding: const EdgeInsets.all(4),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Expanded(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              // Selected: a 2-point accent outline with a 2-point gap
+              // (DESIGN.md "Lists and thumbnails").
+              child: Container(
+                padding: const EdgeInsets.all(2),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(ShowOffRadius.sm),
+                  border: Border.all(
+                    width: 2,
+                    color: selected ? c.accent : ShowOffPalette.transparent,
+                  ),
+                ),
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
@@ -740,28 +744,28 @@ class _Tile extends StatelessWidget {
                   ],
                 ),
               ),
-              const SizedBox(height: 4),
-              Text(
+            ),
+            const SizedBox(height: ShowOffSpace.xs),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: Text(
                 item.title,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: ShowOffFontSize.body,
-                  fontWeight: FontWeight.w500,
-                ),
+                style: ShowOffType.body.copyWith(color: c.text),
               ),
-              Text(
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: Text(
                 '${formatCaptureTime(item.created)} · '
                 '${item.widthPx} × ${item.heightPx}',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: ShowOffFontSize.caption,
-                  color: c.secondary,
-                ),
+                style: ShowOffType.caption.copyWith(color: c.secondary),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
@@ -890,34 +894,6 @@ class _RecoveredBadge extends StatelessWidget {
   }
 }
 
-class _EmptyState extends StatelessWidget {
-  const _EmptyState({required this.title, required this.detail, this.action});
-
-  final String title;
-  final String detail;
-  final Widget? action;
-
-  @override
-  Widget build(BuildContext context) {
-    final text = Theme.of(context).textTheme;
-    return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(title, style: text.titleMedium),
-          const SizedBox(height: 6),
-          Text(
-            detail,
-            textAlign: TextAlign.center,
-            style: TextStyle(color: context.colors.secondary),
-          ),
-          if (action != null) ...[const SizedBox(height: 14), action!],
-        ],
-      ),
-    );
-  }
-}
-
 class _NoCaptures extends ConsumerWidget {
   const _NoCaptures({required this.onNewCapture});
 
@@ -926,18 +902,15 @@ class _NoCaptures extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final shortcut = ref.watch(settingsProvider).value?.primaryShortcut;
-    return _EmptyState(
-      title: 'No captures yet',
-      detail: shortcut == null
-          ? 'Take one from the menu bar, or with New Capture. '
-                'Drop images or videos here, or press ⌘I, to import them.'
+    return EmptyState(
+      heading: 'No captures yet',
+      body: shortcut == null
+          ? 'Take one from the menu bar. Drop files here to import.'
           : 'Press ${formatAccelerator(shortcut)} in any app to take one. '
-                'Drop images or videos here, or press ⌘I, to import them.',
-      action: ActionButton(
-        label: 'New Capture',
-        shortcut: '⌘N',
-        onPressed: onNewCapture,
-      ),
+                'Drop files here to import.',
+      action: 'New Capture',
+      shortcut: '⌘N',
+      onAction: onNewCapture,
     );
   }
 }

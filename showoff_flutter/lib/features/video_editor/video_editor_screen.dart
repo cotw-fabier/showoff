@@ -10,8 +10,10 @@ import '../../app/core_provider.dart';
 import '../../app/import_center.dart';
 import '../../app/platform_bridge.dart';
 import '../../app/texture_bridge.dart';
+import '../../ui/bar_message.dart';
 import '../../ui/controls.dart';
 import '../../ui/icons.dart';
+import '../../ui/sheet.dart';
 import '../../ui/theme.dart';
 import '../editor/editor_controller.dart';
 import '../editor/editor_screen.dart';
@@ -481,9 +483,9 @@ class _VideoEditorScreenState extends ConsumerState<VideoEditorScreen>
       _c.say('Select a clip to change its speed.');
       return;
     }
-    final choice = await showDialog<double>(
-      context: context,
-      builder: (context) => _SpeedDialog(current: clip.speed),
+    final choice = await showSheet<double>(
+      context,
+      builder: (context) => _SpeedSheet(current: clip.speed),
     );
     if (mounted) _focus.requestFocus();
     if (choice != null) await _c.setSpeed(choice);
@@ -635,7 +637,16 @@ class _VideoEditorScreenState extends ConsumerState<VideoEditorScreen>
                 ),
               ),
             Divider(height: 1, thickness: 1, color: colors.border),
-            ExcludeFocus(child: _StatusBar(c: _c)),
+            ExcludeFocus(
+              child: _StatusBar(
+                c: _c,
+                problem: _textureProblem == null
+                    ? null
+                    : 'No video preview: $_textureProblem. Annotations are '
+                          'drawn approximately; exports render the real '
+                          'picture.',
+              ),
+            ),
           ],
         ),
       ),
@@ -754,17 +765,6 @@ class _VideoEditorScreenState extends ConsumerState<VideoEditorScreen>
                               : 'Drop to import and add to the end',
                           style: TextStyle(color: colors.accent),
                         ),
-                      ),
-                    ),
-                  if (_textureProblem != null)
-                    Positioned(
-                      left: 12,
-                      right: 12,
-                      top: 10,
-                      child: EditorBanner(
-                        'No video preview: $_textureProblem. Annotations '
-                        'are drawn approximately; exports render the real '
-                        'picture.',
                       ),
                     ),
                 ],
@@ -1227,9 +1227,12 @@ class _Transport extends StatelessWidget {
 
 /// Output size, what just happened, and Revert.
 class _StatusBar extends StatelessWidget {
-  const _StatusBar({required this.c});
+  const _StatusBar({required this.c, this.problem});
 
   final VideoEditorController c;
+
+  /// A lasting problem (no live preview), shown when there is no notice.
+  final String? problem;
 
   @override
   Widget build(BuildContext context) {
@@ -1255,34 +1258,45 @@ class _StatusBar extends StatelessWidget {
             ),
           const SizedBox(width: 14),
           Expanded(
-            child: c.notice == null
-                ? Text(
-                    !c.ready
-                        ? ''
-                        : c.isStoryboard
-                        ? 'Space plays · ⌥← ⌥→ move a slide · D length · '
-                              'F fill · ⇧⌘R narrate · ⌥R voiceover'
-                        : c.isShow
-                        ? 'Space plays · 1–9 cut (playing) or switch (paused) · '
-                              'drag a cut to roll · ⌥[ ⌥] roll by a frame · '
-                              '⇧⌘P edit plan'
-                        : 'Space plays · J K L shuttle · ⌘B split · '
-                              '⇧⌫ ripple delete · ⇧C camera · Z auto zoom · '
-                              '⌥R voiceover',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: small,
+            child: c.notice != null
+                ? Align(
+                    alignment: Alignment.centerLeft,
+                    child: BarMessage(c.notice!, error: c.noticeIsError),
                   )
-                : Semantics(
-                    liveRegion: true,
-                    child: Text(
-                      c.notice!,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: c.noticeIsError
-                          ? small.copyWith(color: colors.danger)
-                          : small,
-                    ),
+                : problem != null
+                ? Align(
+                    alignment: Alignment.centerLeft,
+                    child: BarMessage(problem!, warning: true),
+                  )
+                : !c.ready
+                ? const SizedBox.shrink()
+                : KeyHints(
+                    c.isStoryboard
+                        ? const [
+                            ('Space', 'plays'),
+                            ('⌥← ⌥→', 'move a slide'),
+                            ('D', 'length'),
+                            ('F', 'fill'),
+                            ('⇧⌘R', 'narrate'),
+                            ('⌥R', 'voiceover'),
+                          ]
+                        : c.isShow
+                        ? const [
+                            ('Space', 'plays'),
+                            ('1–9', 'cut (playing) or switch (paused)'),
+                            ('', 'drag a cut to roll'),
+                            ('⌥[ ⌥]', 'roll by a frame'),
+                            ('⇧⌘P', 'edit plan'),
+                          ]
+                        : const [
+                            ('Space', 'plays'),
+                            ('J K L', 'shuttle'),
+                            ('⌘B', 'split'),
+                            ('⇧⌫', 'ripple delete'),
+                            ('⇧C', 'camera'),
+                            ('Z', 'auto zoom'),
+                            ('⌥R', 'voiceover'),
+                          ],
                   ),
           ),
           ActionButton(
@@ -1305,60 +1319,47 @@ class _StatusBar extends StatelessWidget {
 }
 
 /// ⌘R: a speed for the selected clips, each choice on a digit key.
-class _SpeedDialog extends StatelessWidget {
-  const _SpeedDialog({required this.current});
+class _SpeedSheet extends StatelessWidget {
+  const _SpeedSheet({required this.current});
 
   final double current;
 
   @override
   Widget build(BuildContext context) {
     String n(double v) => v == v.roundToDouble() ? '${v.round()}' : '$v';
-    return CallbackShortcuts(
-      bindings: {
+    return ShowOffSheet(
+      title: 'Speed',
+      width: 440,
+      keys: {
         for (final (i, s) in speedChoices.indexed)
           SingleActivator(LogicalKeyboardKey(0x00000000031 + i)): () =>
               Navigator.of(context).pop(s),
       },
-      child: Focus(
-        autofocus: true,
-        child: AlertDialog(
-          title: const Text('Speed'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
+      actions: const [SheetCancel()],
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Press a digit, or click. The clip gets longer or shorter; '
+            'later clips follow.',
+            style: ShowOffType.body.copyWith(color: context.colors.secondary),
+          ),
+          const SizedBox(height: ShowOffSpace.md),
+          Wrap(
+            spacing: ShowOffSpace.xs,
+            runSpacing: ShowOffSpace.xs,
             children: [
-              Text(
-                'Press a digit, or click. The clip gets longer or shorter; '
-                'later clips follow.',
-                style: TextStyle(
-                  fontSize: ShowOffFontSize.caption,
-                  color: context.colors.secondary,
+              for (final (i, s) in speedChoices.indexed)
+                ActionButton(
+                  label: '${n(s)}×',
+                  shortcut: '${i + 1}',
+                  primary: s == current,
+                  onPressed: () => Navigator.of(context).pop(s),
                 ),
-              ),
-              const SizedBox(height: 10),
-              Wrap(
-                spacing: 4,
-                runSpacing: 4,
-                children: [
-                  for (final (i, s) in speedChoices.indexed)
-                    ActionButton(
-                      label: '${n(s)}×',
-                      shortcut: '${i + 1}',
-                      primary: s == current,
-                      onPressed: () => Navigator.of(context).pop(s),
-                    ),
-                ],
-              ),
             ],
           ),
-          actions: [
-            ActionButton(
-              label: 'Cancel',
-              shortcut: 'Esc',
-              onPressed: () => Navigator.of(context).pop(),
-            ),
-          ],
-        ),
+        ],
       ),
     );
   }

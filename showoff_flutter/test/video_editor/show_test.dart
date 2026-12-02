@@ -46,7 +46,8 @@ void main() {
     expect(rig.c.currentAngle?.scene, rig.sceneId('Title slide'));
     // Edit Plan in the toolbar, the show keys in the status line.
     expect(find.text('Edit Plan'), findsOneWidget);
-    expect(find.textContaining('1–9 cut'), findsWidgets);
+    expect(find.text('cut (playing) or switch (paused)'), findsOneWidget);
+    expect(find.text('1–9'), findsWidgets);
     expect(find.text('Cursor'), findsOneWidget);
   });
 

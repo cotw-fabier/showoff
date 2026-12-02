@@ -130,6 +130,7 @@ class _TimelineViewState extends State<TimelineView> {
                         take: c.takeSpan,
                         clipLabel: c.clipLabel,
                         angleColor: c.clipTint,
+                        angleNumber: c.clipAngleNumber,
                         activeCutUs: c.activeCutUs,
                       ),
                     ),

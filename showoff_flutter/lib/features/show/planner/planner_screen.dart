@@ -9,6 +9,7 @@ import 'package:showoff_core_api/showoff_core_api.dart';
 import '../../../app/core_provider.dart';
 import '../../../app/platform_bridge.dart';
 import '../../../ui/controls.dart';
+import '../../../ui/empty_state.dart';
 import '../../../ui/icons.dart';
 import '../../../ui/theme.dart';
 import '../../video_editor/library_picker.dart';
@@ -530,7 +531,13 @@ class _ShowPlannerScreenState extends ConsumerState<ShowPlannerScreen> {
                       children: [
                         Expanded(flex: 5, child: _sceneList(info)),
                         VerticalDivider(width: 1, color: c.border),
-                        SizedBox(width: 320, child: _details(info)),
+                        SizedBox(
+                          width: 300,
+                          child: ColoredBox(
+                            color: c.bar,
+                            child: _details(info),
+                          ),
+                        ),
                       ],
                     ),
                   ),
@@ -684,17 +691,15 @@ class _ShowPlannerScreenState extends ConsumerState<ShowPlannerScreen> {
   }
 
   Widget _sceneList(ShowInfo info) {
-    final c = context.colors;
     final scenes = info.plan.scenes;
     if (scenes.isEmpty) {
-      return Center(
-        child: Text(
-          'No scenes yet.\n'
-          'Add slides and clips from the library (⇧⌘L), or a display (⌘1), '
-          'a window (⌘2) or a region (⌘3) to show live.',
-          textAlign: TextAlign.center,
-          style: TextStyle(color: c.secondary, height: 1.5),
-        ),
+      return const EmptyState(
+        heading: 'No scenes yet',
+        body:
+            'Add slides and clips from the library, or a display, window '
+            'or region to show live.',
+        action: 'adds from the library',
+        shortcut: '⇧⌘L',
       );
     }
     return ReorderableListView.builder(
@@ -733,24 +738,21 @@ class _ShowPlannerScreenState extends ConsumerState<ShowPlannerScreen> {
         if (s.key != null && s.id != scene.id) s.key!: s.label,
     };
     return ListView(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.all(ShowOffSpace.lg),
       children: [
         Row(
           children: [
             Icon(sceneIcon(scene.kind), size: 16, color: c.secondary),
-            const SizedBox(width: 6),
+            const SizedBox(width: ShowOffSpace.sm),
             Expanded(
               child: Text(
                 _kindLabel(scene),
-                style: TextStyle(
-                  color: c.secondary,
-                  fontSize: ShowOffFontSize.caption,
-                ),
+                style: ShowOffType.title.copyWith(color: c.text),
               ),
             ),
           ],
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: ShowOffSpace.lg),
         _label2('Label'),
         TextField(
           key: const ValueKey('planner.label'),
@@ -760,7 +762,7 @@ class _ShowPlannerScreenState extends ConsumerState<ShowPlannerScreen> {
           decoration: const InputDecoration(isDense: true),
           onSubmitted: (_) => _focus.requestFocus(),
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: ShowOffSpace.md),
         _label2('Key'),
         PickerBox<int>(
           key: const ValueKey('planner.key'),
@@ -773,7 +775,7 @@ class _ShowPlannerScreenState extends ConsumerState<ShowPlannerScreen> {
           ],
           onSelected: (k) => unawaited(_setKey(k == 0 ? null : k)),
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: ShowOffSpace.md),
         Row(
           children: [
             Expanded(child: _label2('Fill the frame (crop) instead of fit')),
@@ -808,10 +810,10 @@ class _ShowPlannerScreenState extends ConsumerState<ShowPlannerScreen> {
             ),
           ),
         ],
-        const SizedBox(height: 14),
+        const SizedBox(height: ShowOffSpace.xl),
         Wrap(
-          spacing: 6,
-          runSpacing: 6,
+          spacing: ShowOffSpace.sm,
+          runSpacing: ShowOffSpace.xs,
           children: [
             if (scene.isLive)
               ActionButton(

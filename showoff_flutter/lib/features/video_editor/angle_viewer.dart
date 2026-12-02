@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../ui/controls.dart';
 import '../../ui/icons.dart';
 import '../../ui/theme.dart';
 
@@ -130,20 +131,19 @@ class AngleViewer extends StatelessWidget {
               children: [
                 Text(
                   'Angles',
-                  style: TextStyle(
-                    fontSize: ShowOffFontSize.body,
+                  style: ShowOffType.body.copyWith(
                     color: colors.text,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
-                const SizedBox(height: 4),
+                const SizedBox(height: ShowOffSpace.xs),
+                const Keycap('1–9'),
+                const SizedBox(height: ShowOffSpace.xs),
                 Text(
                   playing
-                      ? '1–9 or a click cuts here'
-                      : '1–9 or a click switches the clip at the playhead',
-                  style: TextStyle(
-                    fontSize: ShowOffFontSize.caption,
-                    color: colors.secondary,
-                  ),
+                      ? 'or a click cuts here'
+                      : 'or a click switches the clip at the playhead',
+                  style: ShowOffType.caption.copyWith(color: colors.secondary),
                 ),
               ],
             ),
@@ -323,10 +323,10 @@ class _AngleTileView extends StatelessWidget {
           },
           child: Container(
             decoration: BoxDecoration(
-              color: picture ? null : tint.withValues(alpha: 0.18),
+              color: picture ? null : tint.withValues(alpha: 0.35),
               border: Border.all(
-                color: lit ? colors.accent : tint.withValues(alpha: 0.7),
-                width: lit ? 3 : 1,
+                color: lit ? colors.accent : tint,
+                width: lit ? 2 : 1,
               ),
             ),
             child: ExcludeSemantics(
@@ -334,21 +334,53 @@ class _AngleTileView extends StatelessWidget {
                 children: [
                   if (tile.key != null)
                     Positioned(left: 4, top: 4, child: _keycap('${tile.key}')),
+                  // The label sits on the float backing, never straight on
+                  // the picture (No Bare Pixels).
                   Positioned(
                     left: 4,
+                    bottom: 4,
                     right: 4,
-                    bottom: 3,
-                    child: Text(
-                      tile.label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: ShowOffFontSize.caption,
-                        color: ShowOffPalette.floatText,
-                        fontWeight: lit ? FontWeight.w600 : FontWeight.w400,
-                        shadows: const [
-                          Shadow(color: ShowOffCanvas.scrim, blurRadius: 3),
-                        ],
+                    child: Align(
+                      alignment: Alignment.bottomLeft,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: ShowOffSpace.xs,
+                          vertical: 1,
+                        ),
+                        decoration: BoxDecoration(
+                          color: colors.floatBg,
+                          borderRadius: BorderRadius.circular(ShowOffRadius.xs),
+                          border: Border.all(color: colors.floatBorder),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 8,
+                              height: 8,
+                              decoration: BoxDecoration(
+                                color: tint,
+                                borderRadius: BorderRadius.circular(
+                                  ShowOffRadius.xs,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: ShowOffSpace.xs),
+                            Flexible(
+                              child: Text(
+                                tile.label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: ShowOffType.caption.copyWith(
+                                  color: colors.floatText,
+                                  fontWeight: lit
+                                      ? FontWeight.w600
+                                      : FontWeight.w400,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),

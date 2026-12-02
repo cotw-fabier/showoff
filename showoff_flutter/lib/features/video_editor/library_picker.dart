@@ -1,12 +1,12 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:showoff_core_api/showoff_core_api.dart';
 
 import '../../ui/controls.dart';
 import '../../ui/icons.dart';
+import '../../ui/sheet.dart';
 import '../../ui/theme.dart';
 
 /// ⇧⌘L: picks library items (stills and videos, not storyboards or shows) to add as
@@ -16,12 +16,12 @@ Future<List<String>?> showLibraryPicker(
   BuildContext context, {
   required CoreApi core,
   String? exclude,
-}) => showDialog<List<String>>(
-  context: context,
+}) => showSheet<List<String>>(
+  context,
   builder: (_) => LibraryPicker(core: core, exclude: exclude),
 );
 
-/// The picker's dialog.
+/// The picker's sheet.
 class LibraryPicker extends StatefulWidget {
   /// Creates the dialog over [core], leaving out the item [exclude].
   const LibraryPicker({super.key, required this.core, this.exclude});
@@ -94,78 +94,69 @@ class _LibraryPickerState extends State<LibraryPicker> {
       for (final i in _items ?? const <CaptureItem>[])
         if (q.isEmpty || i.title.toLowerCase().contains(q)) i,
     ];
-    return CallbackShortcuts(
-      bindings: {
-        const SingleActivator(LogicalKeyboardKey.enter): _done,
-        const SingleActivator(LogicalKeyboardKey.escape): () =>
-            Navigator.of(context).pop(),
-      },
-      child: AlertDialog(
-        title: const Text('Add from Library'),
-        content: SizedBox(
-          width: 560,
-          height: 380,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              TextField(
-                controller: _search,
-                autofocus: true,
-                onChanged: (_) => setState(() {}),
-                onSubmitted: (_) => _done(),
-                decoration: const InputDecoration(
-                  hintText: 'Search titles',
-                  isDense: true,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                'Click captures and imports in the order they should play. '
-                'Return adds them after the selected slide.',
-                style: TextStyle(
-                  fontSize: ShowOffFontSize.caption,
-                  color: colors.secondary,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Expanded(
-                child: _problem != null
-                    ? Text('The library could not be read: $_problem')
-                    : _items == null
-                    ? const SizedBox.shrink()
-                    : items.isEmpty
-                    ? Text(
-                        'Nothing to add.',
-                        style: TextStyle(color: colors.secondary),
-                      )
-                    : GridView.builder(
-                        gridDelegate:
-                            const SliverGridDelegateWithMaxCrossAxisExtent(
-                              maxCrossAxisExtent: 132,
-                              mainAxisSpacing: 6,
-                              crossAxisSpacing: 6,
-                              childAspectRatio: 1.15,
-                            ),
-                        itemCount: items.length,
-                        itemBuilder: (_, i) => _tile(items[i], colors),
-                      ),
-              ),
-            ],
-          ),
+    return ShowOffSheet(
+      title: 'Add from Library',
+      width: 620,
+      onReturn: _picked.isEmpty ? null : _done,
+      actions: [
+        const SheetCancel(),
+        ActionButton(
+          label: _picked.isEmpty ? 'Add' : 'Add ${_picked.length}',
+          shortcut: 'Return',
+          primary: true,
+          onPressed: _picked.isEmpty ? null : _done,
         ),
-        actions: [
-          ActionButton(
-            label: 'Cancel',
-            shortcut: 'Esc',
-            onPressed: () => Navigator.of(context).pop(),
-          ),
-          ActionButton(
-            label: _picked.isEmpty ? 'Add' : 'Add ${_picked.length}',
-            shortcut: 'Return',
-            primary: true,
-            onPressed: _picked.isEmpty ? null : _done,
-          ),
-        ],
+      ],
+      child: SizedBox(
+        height: 380,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            TextField(
+              controller: _search,
+              autofocus: true,
+              onChanged: (_) => setState(() {}),
+              onSubmitted: (_) => _done(),
+              decoration: const InputDecoration(hintText: 'Search titles'),
+            ),
+            const SizedBox(height: ShowOffSpace.sm),
+            Text(
+              'Click captures and imports in the order they should play. '
+              'Return adds them after the selected slide.',
+              style: ShowOffType.caption.copyWith(color: colors.secondary),
+            ),
+            const SizedBox(height: ShowOffSpace.md),
+            Expanded(
+              child: _problem != null
+                  ? Text(
+                      'The library could not be read: $_problem',
+                      style: ShowOffType.body.copyWith(color: colors.danger),
+                    )
+                  : _items == null
+                  ? const SizedBox.shrink()
+                  : items.isEmpty
+                  ? Center(
+                      child: Text(
+                        q.isEmpty ? 'Nothing to add yet.' : 'No titles match.',
+                        style: ShowOffType.body.copyWith(
+                          color: colors.secondary,
+                        ),
+                      ),
+                    )
+                  : GridView.builder(
+                      gridDelegate:
+                          const SliverGridDelegateWithMaxCrossAxisExtent(
+                            maxCrossAxisExtent: 136,
+                            mainAxisSpacing: ShowOffSpace.sm,
+                            crossAxisSpacing: ShowOffSpace.sm,
+                            childAspectRatio: 1.1,
+                          ),
+                      itemCount: items.length,
+                      itemBuilder: (_, i) => _tile(items[i], colors),
+                    ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -180,71 +171,90 @@ class _LibraryPickerState extends State<LibraryPicker> {
       label: '${item.title}${picked ? ', number ${n + 1}' : ''}',
       child: GestureDetector(
         onTap: () => _toggle(item.id),
-        child: Container(
-          decoration: BoxDecoration(
-            color: picked ? colors.selection : colors.surface,
-            borderRadius: BorderRadius.circular(ShowOffRadius.sm),
-            border: Border.all(
-              width: picked ? 2 : 1,
-              color: picked ? colors.accent : colors.border,
-            ),
-          ),
-          padding: const EdgeInsets.all(4),
-          child: ExcludeSemantics(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Expanded(
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      ColoredBox(
-                        color: colors.well,
-                        child: Image.file(
-                          File(item.thumbPath),
-                          fit: BoxFit.contain,
-                          errorBuilder: (_, _, _) => const SizedBox.shrink(),
+        child: ExcludeSemantics(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(
+                child: Container(
+                  padding: const EdgeInsets.all(2),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(ShowOffRadius.sm),
+                    border: Border.all(
+                      width: 2,
+                      color: picked
+                          ? colors.accent
+                          : ShowOffPalette.transparent,
+                    ),
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(ShowOffRadius.xs),
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        ColoredBox(
+                          color: colors.well,
+                          child: Image.file(
+                            File(item.thumbPath),
+                            fit: BoxFit.contain,
+                            errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                          ),
                         ),
-                      ),
-                      if (picked)
-                        Positioned(
-                          right: 3,
-                          top: 3,
-                          child: CircleAvatar(
-                            radius: 9,
-                            backgroundColor: colors.accent,
-                            child: Text(
-                              '${n + 1}',
-                              style: TextStyle(
-                                fontSize: ShowOffFontSize.micro,
-                                color: colors.onAccent,
+                        if (picked)
+                          Positioned(
+                            right: ShowOffSpace.xs,
+                            top: ShowOffSpace.xs,
+                            child: Container(
+                              constraints: const BoxConstraints(minWidth: 18),
+                              height: 18,
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                color: colors.accent,
+                                borderRadius: BorderRadius.circular(
+                                  ShowOffRadius.xs,
+                                ),
+                              ),
+                              child: Text(
+                                '${n + 1}',
+                                style: ShowOffType.micro.copyWith(
+                                  color: colors.onAccent,
+                                ),
                               ),
                             ),
                           ),
+                        Positioned(
+                          left: ShowOffSpace.xs,
+                          bottom: ShowOffSpace.xs,
+                          child: Container(
+                            padding: const EdgeInsets.all(2),
+                            decoration: BoxDecoration(
+                              color: colors.floatBg,
+                              borderRadius: BorderRadius.circular(
+                                ShowOffRadius.xs,
+                              ),
+                            ),
+                            child: Icon(
+                              item.kind == CaptureKind.video
+                                  ? ShowOffIcons.clip
+                                  : ShowOffIcons.image,
+                              size: 12,
+                              color: colors.floatSecondary,
+                            ),
+                          ),
                         ),
-                      Positioned(
-                        left: 3,
-                        bottom: 3,
-                        child: Icon(
-                          item.kind == CaptureKind.video
-                              ? ShowOffIcons.clip
-                              : ShowOffIcons.image,
-                          size: 13,
-                          color: ShowOffPalette.floatSecondary,
-                        ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
-                const SizedBox(height: 3),
-                Text(
-                  item.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: ShowOffFontSize.caption),
-                ),
-              ],
-            ),
+              ),
+              const SizedBox(height: ShowOffSpace.xs),
+              Text(
+                item.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: ShowOffType.body.copyWith(color: colors.text),
+              ),
+            ],
           ),
         ),
       ),

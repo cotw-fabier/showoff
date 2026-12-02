@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:showoff_core_api/showoff_core_api.dart';
@@ -8,6 +7,8 @@ import 'package:showoff_core_api/showoff_core_api.dart';
 import '../../app/core_provider.dart';
 import '../../app/platform_bridge.dart';
 import '../../ui/controls.dart';
+import '../../ui/icons.dart';
+import '../../ui/sheet.dart';
 import '../../ui/theme.dart';
 import '../settings/settings_controller.dart';
 import 'export_controller.dart';
@@ -20,10 +21,8 @@ import 'export_controller.dart';
 Future<ExportJob?> showExportPanel(
   BuildContext context, {
   required String itemId,
-}) => showDialog<ExportJob>(
-  context: context,
-  builder: (_) => ExportPanel(itemId: itemId),
-);
+}) =>
+    showSheet<ExportJob>(context, builder: (_) => ExportPanel(itemId: itemId));
 
 /// Queues [itemId] with what the export panel queued last (the default
 /// preset to a file before the first). For "export with the last settings"
@@ -264,106 +263,69 @@ class _ExportPanelState extends ConsumerState<ExportPanel> {
     }
   }
 
-  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
-    if (event is! KeyDownEvent || PlatformBridge.panelHasTheKeys) {
-      return KeyEventResult.ignored;
-    }
-    final key = event.logicalKey;
-    if (key == LogicalKeyboardKey.escape) {
-      if (_naming) {
-        setState(() => _naming = false);
-      } else {
-        Navigator.of(context).pop();
-      }
-      return KeyEventResult.handled;
-    }
-    if ((key == LogicalKeyboardKey.enter ||
-            key == LogicalKeyboardKey.numpadEnter) &&
-        !_naming) {
-      unawaited(_export());
-      return KeyEventResult.handled;
-    }
-    return KeyEventResult.ignored;
-  }
-
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
     final presets = ref.watch(presetsProvider).value ?? const <ExportPreset>[];
     final settings = ref.watch(settingsProvider).value;
     final draft = _draft;
-    return Dialog(
-      backgroundColor: c.surface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(ShowOffRadius.md),
-        side: BorderSide(color: c.border),
-      ),
-      child: Focus(
-        autofocus: true,
-        onKeyEvent: _onKey,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 520),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 18, 20, 14),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  _item == null ? 'Export' : 'Export “${_item!.title}”',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.titleMedium,
+    return ShowOffSheet(
+      title: _item == null ? 'Export' : 'Export “${_item!.title}”',
+      width: 540,
+      // Return exports, except while a preset is being named (its field
+      // takes Return); Esc stops naming first.
+      onReturn: _naming || draft == null ? null : () => unawaited(_export()),
+      onEscape: () => _naming
+          ? setState(() => _naming = false)
+          : Navigator.of(context).pop(),
+      actions: [
+        const SheetCancel(),
+        ActionButton(
+          key: ExportPanel.exportKey,
+          label: 'Export',
+          shortcut: 'Return',
+          primary: true,
+          onPressed: draft == null || _busy ? null : _export,
+        ),
+      ],
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (draft == null)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: ShowOffSpace.lg),
+                child: Text(
+                  _error ?? 'Loading…',
+                  style: ShowOffType.body.copyWith(color: c.secondary),
                 ),
-                const SizedBox(height: 14),
-                if (draft == null)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 20),
-                    child: Text(
-                      _error ?? 'Loading…',
-                      style: TextStyle(color: c.secondary),
-                    ),
-                  )
-                else
-                  ..._form(context, presets, settings, draft),
-                const SizedBox(height: 16),
-                Row(
-                  children: [
-                    if (_error != null && draft != null)
+              )
+            else
+              ..._form(context, presets, settings, draft),
+            if (_error != null && draft != null)
+              Padding(
+                padding: const EdgeInsets.only(top: ShowOffSpace.sm),
+                child: Semantics(
+                  liveRegion: true,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(ShowOffIcons.error, size: 14, color: c.danger),
+                      const SizedBox(width: ShowOffSpace.xs),
                       Expanded(
-                        child: Semantics(
-                          liveRegion: true,
-                          child: Text(
-                            _error!,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: ShowOffFontSize.caption,
-                              color: c.danger,
-                            ),
-                          ),
+                        child: Text(
+                          _error!,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: ShowOffType.caption.copyWith(color: c.danger),
                         ),
-                      )
-                    else
-                      const Spacer(),
-                    ActionButton(
-                      label: 'Cancel',
-                      shortcut: 'Esc',
-                      onPressed: () => Navigator.of(context).pop(),
-                    ),
-                    const SizedBox(width: 6),
-                    ActionButton(
-                      key: ExportPanel.exportKey,
-                      label: 'Export',
-                      shortcut: 'Return',
-                      primary: true,
-                      onPressed: draft == null || _busy ? null : _export,
-                    ),
-                  ],
+                      ),
+                    ],
+                  ),
                 ),
-              ],
-            ),
-          ),
+              ),
+          ],
         ),
       ),
     );
@@ -539,9 +501,9 @@ class _ExportPanelState extends ConsumerState<ExportPanel> {
           ],
         ),
       ),
-      const SizedBox(height: 4),
+      const SizedBox(height: ShowOffSpace.sm),
       Divider(height: 1, thickness: 1, color: c.border),
-      const SizedBox(height: 8),
+      const SizedBox(height: ShowOffSpace.sm),
       _Line(
         label: 'Send to',
         child: Align(
@@ -608,16 +570,23 @@ class _Line extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // A field label: Caption in Secondary, to the left of its field.
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
+      padding: const EdgeInsets.symmetric(vertical: ShowOffSpace.xs),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           SizedBox(
-            width: 90,
+            width: 88,
             child: Padding(
-              padding: const EdgeInsets.only(top: 5, right: 10),
-              child: Text(label, textAlign: TextAlign.right),
+              padding: const EdgeInsets.only(top: 6, right: ShowOffSpace.md),
+              child: Text(
+                label,
+                textAlign: TextAlign.right,
+                style: ShowOffType.caption.copyWith(
+                  color: context.colors.secondary,
+                ),
+              ),
             ),
           ),
           Expanded(

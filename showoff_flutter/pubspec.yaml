@@ -24,6 +24,9 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  # The mark drawn in empty states (lib/ui/brand_mark.dart).
+  assets:
+    - assets/brand/mark.svg
   # The one icon set (DESIGN.md section 5): Lucide, ISC, see NOTICE. Swift
   # registers this same bundled file (macos/Runner/Icons.swift).
   fonts:

@@ -29,23 +29,34 @@ class Inspector extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          // The pages as a segmented control: a Well track, the page on
+          // show on a Surface thumb; keys in the tooltips.
           Padding(
-            padding: const EdgeInsets.fromLTRB(8, 8, 8, 6),
-            child: Wrap(
-              spacing: 4,
-              runSpacing: 4,
-              children: [
-                for (final p in InspectorPage.values)
-                  if (c.isStoryboard
-                      ? p != InspectorPage.cursor
-                      : p != InspectorPage.slide)
-                    _Tab(
-                      label: p.label,
-                      keys: p.keys,
-                      selected: c.page == p,
-                      onTap: () => c.showPage(p),
-                    ),
-              ],
+            padding: const EdgeInsets.all(ShowOffSpace.sm),
+            child: Container(
+              height: controlHeight,
+              padding: const EdgeInsets.all(2),
+              decoration: BoxDecoration(
+                color: colors.well,
+                borderRadius: BorderRadius.circular(controlRadius),
+              ),
+              child: Row(
+                children: [
+                  for (final p in InspectorPage.values)
+                    if (c.isStoryboard
+                        ? p != InspectorPage.cursor
+                        : p != InspectorPage.slide)
+                      Expanded(
+                        flex: p.label.length + 4,
+                        child: _Tab(
+                          label: p.label,
+                          keys: p.keys,
+                          selected: c.page == p,
+                          onTap: () => c.showPage(p),
+                        ),
+                      ),
+                ],
+              ),
             ),
           ),
           Divider(height: 1, thickness: 1, color: colors.border),
@@ -83,42 +94,37 @@ class _Tab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    return Semantics(
-      button: true,
-      selected: selected,
-      label: '$label, key $keys',
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        child: GestureDetector(
-          onTap: onTap,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-            decoration: BoxDecoration(
-              color: selected ? c.surface : null,
-              border: Border.all(color: selected ? c.border : c.bar),
-              borderRadius: BorderRadius.circular(controlRadius),
-            ),
-            child: ExcludeSemantics(
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    label,
-                    style: TextStyle(
-                      fontSize: ShowOffFontSize.body,
-                      fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-                      color: selected ? c.text : c.secondary,
-                    ),
+    return ShowOffTooltip(
+      name: label,
+      shortcut: keys,
+      child: Semantics(
+        button: true,
+        selected: selected,
+        label: '$label, key $keys',
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onTap,
+            child: Container(
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: selected ? c.surface : null,
+                border: Border.all(
+                  color: selected ? c.border : ShowOffPalette.transparent,
+                ),
+                borderRadius: BorderRadius.circular(ShowOffRadius.xs),
+              ),
+              child: ExcludeSemantics(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.fade,
+                  softWrap: false,
+                  style: ShowOffType.control.copyWith(
+                    color: selected ? c.text : c.secondary,
                   ),
-                  const SizedBox(width: 4),
-                  Text(
-                    keys,
-                    style: TextStyle(
-                      fontSize: ShowOffFontSize.micro,
-                      color: c.secondary,
-                    ),
-                  ),
-                ],
+                ),
               ),
             ),
           ),
@@ -128,9 +134,9 @@ class _Tab extends StatelessWidget {
   }
 }
 
-Widget _heading(BuildContext context, String text) => Padding(
-  padding: const EdgeInsets.only(top: 6, bottom: 6),
-  child: Text(text, style: Theme.of(context).textTheme.titleSmall),
+Widget _heading(BuildContext context, String text, {String? keys}) => Padding(
+  padding: const EdgeInsets.only(top: ShowOffSpace.md, bottom: ShowOffSpace.sm),
+  child: SectionTitle(text, shortcut: keys),
 );
 
 Widget _hint(BuildContext context, String text) => Padding(
@@ -212,7 +218,7 @@ class _ClipPage extends StatelessWidget {
                 ? 'with ${linked - 1} other clips (⌥ edits this one alone)'
                 : 'with ${linked - 1} other clips',
           ),
-        _heading(context, 'Speed  ⌘R'),
+        _heading(context, 'Speed', keys: '⌘R'),
         Segmented<double>(
           segments: [
             for (final (i, s) in speedChoices.indexed)

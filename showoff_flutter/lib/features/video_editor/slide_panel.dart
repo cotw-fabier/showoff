@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:showoff_core_api/showoff_core_api.dart';
 
 import '../../ui/controls.dart';
+import '../../ui/empty_state.dart';
 import '../../ui/theme.dart';
 import 'timeline_layout.dart';
 import 'timeline_model.dart';
@@ -74,17 +75,25 @@ class SlidePage extends StatelessWidget {
     final i = slide == null ? -1 : slides.indexWhere((s) => s.id == slide.id);
     final media = slide == null ? null : d.mediaOf(slide.media);
     final timed = slide != null && (slide.hold || (media?.isImage ?? true));
+    if (slides.isEmpty) {
+      return const Padding(
+        padding: EdgeInsets.only(top: ShowOffSpace.xl),
+        child: EmptyState(
+          heading: 'No slides yet',
+          body:
+              'Add captures from the library, import files, or drop them '
+              'on this window.',
+          action: 'adds from the library',
+          shortcut: '⇧⌘L',
+          markSize: 48,
+        ),
+      );
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (slide == null)
-          Text(
-            slides.isEmpty
-                ? 'No slides yet. ⇧⌘L adds captures from the library, ⌘I '
-                      'imports files, or drop files on this window.'
-                : 'Click a slide in the strip to select it.',
-            style: hint,
-          )
+          Text('Click a slide in the strip to select it.', style: hint)
         else ...[
           _heading(
             context,
@@ -153,7 +162,7 @@ class SlidePage extends StatelessWidget {
             danger: true,
             onPressed: () => unawaited(c.removeSlide(slide)),
           ),
-          _heading(context, 'Speaker notes  ⌥N'),
+          _heading(context, 'Speaker notes', keys: '⌥N'),
           _NotesField(key: ValueKey('notes ${slide.id}'), c: c, clip: slide),
           Text(
             'Shown to you on the presenter, never in the video. '
@@ -161,9 +170,7 @@ class SlidePage extends StatelessWidget {
             style: hint,
           ),
         ],
-        const SizedBox(height: 10),
-        Divider(height: 1, thickness: 1, color: colors.border),
-        _heading(context, 'Background  ⌥B'),
+        _heading(context, 'Background', keys: '⌥B'),
         Text(
           'Behind slides of another shape than the frame '
           '(${d.outputWidthPx} × ${d.outputHeightPx}).',
@@ -176,9 +183,9 @@ class SlidePage extends StatelessWidget {
   }
 }
 
-Widget _heading(BuildContext context, String text) => Padding(
-  padding: const EdgeInsets.only(top: 8, bottom: 4),
-  child: Text(text, style: Theme.of(context).textTheme.titleSmall),
+Widget _heading(BuildContext context, String text, {String? keys}) => Padding(
+  padding: const EdgeInsets.only(top: ShowOffSpace.lg, bottom: ShowOffSpace.sm),
+  child: SectionTitle(text, shortcut: keys),
 );
 
 /// Leaves a field with Esc, giving the keys back to the editor.

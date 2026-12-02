@@ -10,6 +10,7 @@ import 'package:showoff_core_api/showoff_core_api.dart';
 import '../../app/core_provider.dart';
 import '../../app/platform_bridge.dart';
 import '../../app/texture_bridge.dart';
+import '../../ui/bar_message.dart';
 import '../../ui/controls.dart';
 import '../../ui/icons.dart';
 import '../../ui/theme.dart';
@@ -299,7 +300,15 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           Divider(height: 1, thickness: 1, color: colors.border),
           Expanded(child: _canvas(colors)),
           Divider(height: 1, thickness: 1, color: colors.border),
-          ExcludeFocus(child: _StatusBar(c: _c)),
+          ExcludeFocus(
+            child: _StatusBar(
+              c: _c,
+              problem: _textureProblem == null
+                  ? null
+                  : 'Approximate preview: $_textureProblem. '
+                        'Copy and Save still render the real picture.',
+            ),
+          ),
         ],
       ),
     );
@@ -395,16 +404,6 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                         unawaited(_c.commitText(text));
                         _focus.requestFocus();
                       },
-                    ),
-                  if (_textureProblem != null)
-                    Positioned(
-                      left: 12,
-                      right: 12,
-                      top: 10,
-                      child: EditorBanner(
-                        'Approximate preview: $_textureProblem. '
-                        'Copy and Save still render the real picture.',
-                      ),
                     ),
                 ],
               ),
@@ -702,36 +701,6 @@ class _EditorInlineTextState extends State<EditorInlineText> {
               hintText: 'Type, then Return',
               filled: false,
             ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// A one-line notice across the top of the picture.
-class EditorBanner extends StatelessWidget {
-  const EditorBanner(this.text, {super.key});
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.colors;
-    return Align(
-      alignment: Alignment.topCenter,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        decoration: BoxDecoration(
-          color: c.surface.withValues(alpha: 0.95),
-          border: Border.all(color: c.border),
-          borderRadius: BorderRadius.circular(controlRadius),
-        ),
-        child: Text(
-          text,
-          style: TextStyle(
-            fontSize: ShowOffFontSize.caption,
-            color: c.secondary,
           ),
         ),
       ),
@@ -1189,9 +1158,12 @@ class _CustomColourState extends State<_CustomColour> {
 
 /// Output size, zoom, what just happened, and Revert.
 class _StatusBar extends StatelessWidget {
-  const _StatusBar({required this.c});
+  const _StatusBar({required this.c, this.problem});
 
   final EditorController c;
+
+  /// A lasting problem (no live preview), shown when there is no notice.
+  final String? problem;
 
   @override
   Widget build(BuildContext context) {
@@ -1237,24 +1209,22 @@ class _StatusBar extends StatelessWidget {
             const SizedBox(width: 4),
             ShowOffTooltip.entries(
               entries: const [('Fit', '⌘0'), ('100 %', '⌘1')],
-              child: Text('⌘0 fit  ⌘1 100 %', style: small),
+              child: const KeyHints([('⌘0', 'fit'), ('⌘1', 'actual size')]),
             ),
           ],
-          const SizedBox(width: 14),
+          const SizedBox(width: ShowOffSpace.lg),
           Expanded(
-            child: c.notice == null
-                ? const SizedBox.shrink()
-                : Semantics(
-                    liveRegion: true,
-                    child: Text(
-                      c.notice!,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: c.noticeIsError
-                          ? small.copyWith(color: colors.danger)
-                          : small,
-                    ),
-                  ),
+            child: c.notice != null
+                ? Align(
+                    alignment: Alignment.centerLeft,
+                    child: BarMessage(c.notice!, error: c.noticeIsError),
+                  )
+                : problem != null
+                ? Align(
+                    alignment: Alignment.centerLeft,
+                    child: BarMessage(problem!, warning: true),
+                  )
+                : const SizedBox.shrink(),
           ),
           ActionButton(
             label: 'Revert to Original',

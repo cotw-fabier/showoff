@@ -2357,6 +2357,16 @@ class VideoEditorController extends ChangeNotifier {
     return null;
   }
 
+  /// The number of a program clip's angle, from 1, or null when it shows no
+  /// live angle. Drawn beside the angle's colour (DESIGN.md "Timeline").
+  int? clipAngleNumber(VideoClip clip) {
+    if (!isShow) return null;
+    final angle = angleOfMedia(clip.media);
+    if (angle == null) return null;
+    final i = document!.angles.indexWhere((a) => a.id == angle.id);
+    return i < 0 ? null : i + 1;
+  }
+
   /// The colour a program clip is marked with: its angle's.
   Color? clipTint(VideoClip clip) {
     if (!isShow) return null;

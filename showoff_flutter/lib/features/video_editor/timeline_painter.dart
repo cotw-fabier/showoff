@@ -51,6 +51,7 @@ class TimelinePainter extends CustomPainter {
     this.take,
     this.clipLabel,
     this.angleColor,
+    this.angleNumber,
     this.activeCutUs,
   });
 
@@ -60,6 +61,9 @@ class TimelinePainter extends CustomPainter {
   /// The colour of a program clip's angle (a show), or null for the
   /// default.
   final Color? Function(VideoClip clip)? angleColor;
+
+  /// The number of a program clip's angle (a show), or null.
+  final int? Function(VideoClip clip)? angleNumber;
 
   /// The cut being rolled or nearest a roll key, drawn lit.
   final int? activeCutUs;
@@ -100,9 +104,9 @@ class TimelinePainter extends CustomPainter {
 
   static const _videoColor = ShowOffTimeline.video;
   static const _audioColor = ShowOffTimeline.audio;
+  static const _slideColor = ShowOffTimeline.slide;
   static const _annotColor = ShowOffTimeline.annotation;
-  static const _autoKeyColor = ShowOffTimeline.autoKey;
-  static const _keyColor = ShowOffTimeline.key;
+  static const _clipText = ShowOffTimeline.label;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -151,7 +155,7 @@ class TimelinePainter extends CustomPainter {
     _headers(canvas, size);
   }
 
-  static const _rangeColor = ShowOffTimeline.range;
+  Color get _rangeColor => colors.accent;
   static const _takeColor = ShowOffTimeline.take;
 
   void _range(Canvas canvas, Size size) {
@@ -230,13 +234,15 @@ class TimelinePainter extends CustomPainter {
       final track = row.track;
       if (track == null) {
         if (row.isVoice && take == null) {
+          final at = Offset(
+            TimelineLayout.header + 8,
+            TimelineLayout.ruler + row.top + row.height / 2 - 7,
+          );
+          final w = _keycap(canvas, '⌥R', at + const Offset(0, 1));
           _label(
             canvas,
-            '⌥R records a voiceover here',
-            Offset(
-              TimelineLayout.header + 8,
-              TimelineLayout.ruler + row.top + row.height / 2 - 7,
-            ),
+            'records a voiceover here',
+            at + Offset(w + 6, 0),
             colors.secondary,
           );
         }
@@ -246,8 +252,10 @@ class TimelinePainter extends CustomPainter {
       for (final c in track.clips) {
         final r = l.clipRect(row, c);
         if (r.right < TimelineLayout.header || r.left > l.width) continue;
+        final slide = l.doc.isStoryboard && row.kind == RowKind.video;
         final base = row.kind == RowKind.video
-            ? (program ? angleColor?.call(c) : null) ?? _videoColor
+            ? (program ? angleColor?.call(c) : null) ??
+                  (slide ? _slideColor : _videoColor)
             : _audioColor;
         final selected = selection.clips.contains(c.id);
         final rr = RRect.fromRectAndRadius(
@@ -256,16 +264,18 @@ class TimelinePainter extends CustomPainter {
         );
         canvas.drawRRect(
           rr,
-          Paint()..color = base.withValues(alpha: track.muted ? 0.25 : 0.55),
+          Paint()..color = base.withValues(alpha: track.muted ? 0.4 : 1),
         );
         if (row.kind == RowKind.audio) _waveform(canvas, r, track);
-        canvas.drawRRect(
-          rr,
-          Paint()
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = selected ? 2 : 1
-            ..color = selected ? colors.accent : base,
-        );
+        if (selected) {
+          canvas.drawRRect(
+            rr.deflate(1),
+            Paint()
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 2
+              ..color = colors.accent,
+          );
+        }
         if (selected) {
           // Trim handles.
           final h = Paint()..color = colors.accent;
@@ -285,8 +295,13 @@ class TimelinePainter extends CustomPainter {
               h,
             );
         }
-        final slide = l.doc.isStoryboard && row.kind == RowKind.video;
-        final scene = program ? clipLabel?.call(c) : null;
+        final number = program ? angleNumber?.call(c) : null;
+        final label = program ? clipLabel?.call(c) : null;
+        final scene = label == null
+            ? null
+            : number == null
+            ? label
+            : '$number  $label';
         final badges = [
           ?scene,
           if (slide && scene == null) l.doc.mediaLabel(c.media),
@@ -301,9 +316,8 @@ class TimelinePainter extends CustomPainter {
             canvas,
             badges.join('  '),
             Offset(math.max(r.left, TimelineLayout.header) + 6, r.bottom - 15),
-            colors.text,
+            _clipText,
             maxWidth: r.width - 10,
-            background: colors.surface.withValues(alpha: 0.8),
           );
         }
       }
@@ -321,7 +335,7 @@ class TimelinePainter extends CustomPainter {
       final x = l.x(cut.atUs);
       if (x < TimelineLayout.header || x > l.width) continue;
       final lit = activeCutUs == cut.atUs;
-      final color = lit ? colors.accent : colors.text;
+      final color = lit ? colors.accent : _clipText;
       canvas
         ..drawLine(
           Offset(x, top),
@@ -351,7 +365,7 @@ class TimelinePainter extends CustomPainter {
     final total = track.endUs;
     if (total <= 0) return;
     final paint = Paint()
-      ..color = colors.text.withValues(alpha: track.muted ? 0.2 : 0.55)
+      ..color = _clipText.withValues(alpha: track.muted ? 0.3 : 0.7)
       ..strokeWidth = 1;
     final mid = r.center.dy;
     final half = r.height / 2 - 3;
@@ -376,24 +390,21 @@ class TimelinePainter extends CustomPainter {
         r,
         const Radius.circular(ShowOffRadius.xs),
       );
-      canvas
-        ..drawRRect(
-          rr,
-          Paint()
-            ..color = _annotColor.withValues(alpha: selected ? 0.75 : 0.45),
-        )
-        ..drawRRect(
-          rr,
+      canvas.drawRRect(rr, Paint()..color = _annotColor);
+      if (selected) {
+        canvas.drawRRect(
+          rr.deflate(1),
           Paint()
             ..style = PaintingStyle.stroke
-            ..strokeWidth = selected ? 2 : 1
-            ..color = selected ? colors.accent : _annotColor,
+            ..strokeWidth = 2
+            ..color = colors.accent,
         );
+      }
       _label(
         canvas,
         annotLabel(s.annot),
         Offset(math.max(r.left, TimelineLayout.header) + 5, r.top + 1),
-        colors.text,
+        _clipText,
         maxWidth: r.width - 8,
       );
       for (final k in annotKeyTimes(s.annot)) {
@@ -403,7 +414,7 @@ class TimelinePainter extends CustomPainter {
             canvas,
             Offset(l.x(kt), r.center.dy),
             4,
-            _keyColor,
+            _clipText,
             selected: selected && selection.annotKeyUs == k,
           );
         }
@@ -419,7 +430,7 @@ class TimelinePainter extends CustomPainter {
     final keys = l.cameraKeyTimes.toList();
     // The spans between keys where the view is not the whole frame.
     final line = Paint()
-      ..color = _autoKeyColor.withValues(alpha: 0.5)
+      ..color = colors.secondary.withValues(alpha: 0.5)
       ..strokeWidth = 2;
     for (var i = 0; i < keys.length - 1; i++) {
       canvas.drawLine(
@@ -433,8 +444,10 @@ class TimelinePainter extends CustomPainter {
         canvas,
         Offset(l.x(t), y),
         5.5,
-        k.auto ? _autoKeyColor : _keyColor,
-        hollow: k.ease == Ease.hold,
+        // A key the user set is Text; an automatic key is an accent outline
+        // with no fill (DESIGN.md "Timeline").
+        k.auto ? colors.accent : colors.text,
+        hollow: k.auto || k.ease == Ease.hold,
         selected: selection.cameraKeyUs == k.tUs,
       );
     }
@@ -493,13 +506,15 @@ class TimelinePainter extends CustomPainter {
         _label(
           canvas,
           formatTimecode(t, hundredths: step < 1),
-          Offset(x + 3, 2),
+          Offset(x + 3, 3),
           colors.secondary,
+          style: _ruler10,
         );
       }
     }
     for (final (m, t) in l.markerTimes) {
       final x = l.x(t);
+      // A small flag in Secondary, never red (DESIGN.md "Timeline").
       final path = Path()
         ..moveTo(x - 5, 9)
         ..lineTo(x + 5, 9)
@@ -508,12 +523,12 @@ class TimelinePainter extends CustomPainter {
         ..lineTo(x - 5, 17)
         ..close();
       canvas
-        ..drawPath(path, Paint()..color = ShowOffTimeline.marker)
+        ..drawPath(path, Paint()..color = colors.secondary)
         ..drawLine(
           Offset(x, TimelineLayout.ruler),
           Offset(x, size.height),
           Paint()
-            ..color = ShowOffTimeline.marker.withValues(alpha: 0.4)
+            ..color = colors.secondary.withValues(alpha: 0.4)
             ..strokeWidth = 1,
         );
       if (m.label != null) {
@@ -596,6 +611,43 @@ class TimelinePainter extends CustomPainter {
     }
   }
 
+  /// The ruler's labels: Micro with tabular digits.
+  static const _ruler10 = TextStyle(
+    fontFamily: systemFont,
+    fontSize: ShowOffFontSize.micro,
+    fontWeight: FontWeight.w500,
+    height: 1.2,
+    fontFeatures: [FontFeature.tabularFigures()],
+  );
+
+  /// Everything else: Caption.
+  static const _caption = TextStyle(
+    fontFamily: systemFont,
+    fontSize: ShowOffFontSize.caption,
+    height: 1.2,
+  );
+
+  /// A keycap (Micro in Secondary in a hairline box) at [at]; its width.
+  double _keycap(Canvas canvas, String text, Offset at) {
+    final tp = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: ShowOffType.micro.copyWith(color: colors.secondary),
+      ),
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+    )..layout();
+    final box = Rect.fromLTWH(at.dx, at.dy, tp.width + 8, tp.height + 2);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(box, const Radius.circular(ShowOffRadius.xs)),
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..color = colors.border,
+    );
+    tp.paint(canvas, at + const Offset(4, 1));
+    return box.width;
+  }
+
   void _label(
     Canvas canvas,
     String text,
@@ -603,16 +655,13 @@ class TimelinePainter extends CustomPainter {
     Color color, {
     double? maxWidth,
     Color? background,
+    TextStyle style = _caption,
   }) {
     if (maxWidth != null && maxWidth < 8) return;
     final tp = TextPainter(
       text: TextSpan(
         text: text,
-        style: TextStyle(
-          fontSize: ShowOffFontSize.caption,
-          color: color,
-          height: 1.2,
-        ),
+        style: style.copyWith(color: color),
       ),
       textDirection: TextDirection.ltr,
       maxLines: 1,

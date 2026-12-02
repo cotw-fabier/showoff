@@ -7,6 +7,7 @@ import 'package:showoff_core_api/showoff_core_api.dart';
 import '../../app/platform_bridge.dart';
 import '../../app/shortcuts.dart';
 import '../../ui/controls.dart';
+import '../../ui/icons.dart';
 import '../../ui/theme.dart';
 import '../export/export_controller.dart';
 import '../show/accessibility_row.dart';
@@ -783,7 +784,10 @@ class _Section extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.only(top: 14, bottom: 8),
+      padding: const EdgeInsets.only(
+        top: ShowOffSpace.xl,
+        bottom: ShowOffSpace.sm,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -793,7 +797,7 @@ class _Section extends StatelessWidget {
             title,
             style: ShowOffType.title.copyWith(color: context.colors.text),
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: ShowOffSpace.sm),
           Divider(height: 1, thickness: 1, color: context.colors.border),
         ],
       ),
@@ -811,15 +815,22 @@ class _Row extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
+      padding: const EdgeInsets.symmetric(vertical: ShowOffSpace.xs),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // A field label: Caption in Secondary, to the left of its field.
           SizedBox(
             width: 140,
             child: Padding(
-              padding: const EdgeInsets.only(top: 5, right: 12),
-              child: Text(label, textAlign: TextAlign.right),
+              padding: const EdgeInsets.only(top: 6, right: ShowOffSpace.md),
+              child: Text(
+                label,
+                textAlign: TextAlign.right,
+                style: ShowOffType.caption.copyWith(
+                  color: context.colors.secondary,
+                ),
+              ),
             ),
           ),
           Expanded(
@@ -1151,8 +1162,7 @@ class _MicPicker extends ConsumerWidget {
     final current = inputs.where((d) => d.isDefault).firstOrNull;
     final missing =
         selected != null && !inputs.any((device) => device.id == selected);
-    final style = TextStyle(
-      fontSize: ShowOffFontSize.body,
+    final style = ShowOffType.body.copyWith(
       color: enabled ? c.text : c.secondary,
     );
     return Column(
@@ -1162,12 +1172,18 @@ class _MicPicker extends ConsumerWidget {
           height: controlHeight,
           padding: const EdgeInsets.symmetric(horizontal: 8),
           decoration: BoxDecoration(
+            color: c.surface,
             border: Border.all(color: c.border),
             borderRadius: BorderRadius.circular(controlRadius),
           ),
           child: DropdownButtonHideUnderline(
             child: DropdownButton<String?>(
               key: const ValueKey('settings.micDevice'),
+              icon: Icon(
+                ShowOffIcons.chevronDown,
+                size: 14,
+                color: c.secondary,
+              ),
               value: selected,
               isExpanded: true,
               isDense: true,

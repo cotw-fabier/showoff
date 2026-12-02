@@ -89,14 +89,8 @@ class SlideStrip extends StatelessWidget {
                   shortcut: '⌘I',
                   onPressed: c.ready ? c.pickImport : null,
                 ),
-                const SizedBox(height: 4),
-                Text(
-                  'Drag to reorder, or ⌥← ⌥→',
-                  style: TextStyle(
-                    fontSize: ShowOffFontSize.caption,
-                    color: colors.secondary,
-                  ),
-                ),
+                const SizedBox(height: ShowOffSpace.xs),
+                const KeyHints([('', 'Drag to reorder, or'), ('⌥← ⌥→', '')]),
               ],
             ),
           ),
@@ -128,7 +122,7 @@ class _SlideTile extends StatelessWidget {
     final label = d.mediaLabel(clip.media);
     final notes = clip.notes?.trim() ?? '';
     return Padding(
-      padding: const EdgeInsets.only(right: 6),
+      padding: const EdgeInsets.only(right: ShowOffSpace.sm),
       child: Semantics(
         button: true,
         selected: selected,
@@ -143,53 +137,55 @@ class _SlideTile extends StatelessWidget {
               c.refocusEditor?.call();
               unawaited(c.selectSlide(clip));
             },
-            child: Container(
+            child: SizedBox(
               width: 136,
-              decoration: BoxDecoration(
-                color: selected ? colors.selection : colors.surface,
-                borderRadius: BorderRadius.circular(ShowOffRadius.sm),
-                border: Border.all(
-                  width: selected ? 2 : 1,
-                  color: selected
-                      ? colors.accent
-                      : current
-                      ? colors.secondary
-                      : colors.border,
-                ),
-              ),
-              padding: const EdgeInsets.all(4),
               child: ExcludeSemantics(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    // A thumbnail on its background; selected is a 2-point
+                    // accent outline with a 2-point gap, the slide on show
+                    // a hairline in Secondary.
                     Expanded(
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(ShowOffRadius.xs),
-                        child: ColoredBox(
-                          color: Color(d.background.argb),
-                          child: _thumb(d),
+                      child: Container(
+                        padding: const EdgeInsets.all(2),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(ShowOffRadius.sm),
+                          border: Border.all(
+                            width: 2,
+                            color: selected
+                                ? colors.accent
+                                : current
+                                ? colors.secondary
+                                : ShowOffPalette.transparent,
+                          ),
+                        ),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(ShowOffRadius.xs),
+                          child: ColoredBox(
+                            color: Color(d.background.argb),
+                            child: _thumb(d),
+                          ),
                         ),
                       ),
                     ),
-                    const SizedBox(height: 3),
+                    const SizedBox(height: ShowOffSpace.xs),
                     Row(
                       children: [
                         Text(
                           '${index + 1}',
-                          style: TextStyle(
-                            fontSize: ShowOffFontSize.caption,
+                          style: ShowOffType.caption.copyWith(
                             fontWeight: FontWeight.w600,
                             color: colors.text,
                           ),
                         ),
-                        const SizedBox(width: 4),
+                        const SizedBox(width: ShowOffSpace.xs),
                         Expanded(
                           child: Text(
                             label,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: ShowOffFontSize.caption,
+                            style: ShowOffType.caption.copyWith(
                               color: colors.secondary,
                             ),
                           ),
@@ -206,12 +202,12 @@ class _SlideTile extends StatelessWidget {
                             size: 12,
                             color: colors.secondary,
                           ),
-                        const SizedBox(width: 3),
+                        const SizedBox(width: ShowOffSpace.xs),
                         Text(
                           formatTimecode(clip.durationUs, hundredths: false),
-                          style: TextStyle(
-                            fontSize: ShowOffFontSize.caption,
-                            color: colors.text,
+                          style: ShowOffType.caption.copyWith(
+                            color: colors.secondary,
+                            fontFeatures: const [FontFeature.tabularFigures()],
                           ),
                         ),
                       ],
