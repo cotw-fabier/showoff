@@ -295,6 +295,8 @@ fn start_request(target: Target) -> RecordStartRequest {
         mic: None,
         system_audio: None,
         countdown_s: None,
+        cursor: None,
+        edit: None,
     }
 }
 
@@ -450,6 +452,7 @@ async fn a_recording_starts_pauses_marks_and_stops_into_the_library() {
             Event::RecordFinished {
                 item: item.clone(),
                 copied: true,
+                opened_editor: false,
                 saved_path: None,
                 reason: RecordEndReason::Stopped
             },
@@ -690,6 +693,7 @@ async fn an_automatic_stop_saves_and_reports_the_reason_twice() {
                 reason,
                 saved_path,
                 copied,
+                ..
             } => Some((item.clone(), *reason, saved_path.clone(), *copied)),
             _ => None,
         })
@@ -967,4 +971,194 @@ async fn a_recording_exports_as_its_file() {
         .await
         .unwrap();
     assert!(reply.path.unwrap().ends_with("saved.mp4"));
+}
+
+/// A microphone that counts what is opened and closed, and sends one
+/// level when it opens.
+#[derive(Default)]
+struct CountingMic {
+    opened: AtomicUsize,
+    closed: Arc<AtomicUsize>,
+    paused: Mutex<Vec<bool>>,
+}
+
+struct CountingTake(Arc<AtomicUsize>);
+
+impl crate::mic::MicTake for CountingTake {
+    fn resume_at(&self, _host_ns: u64) {}
+    fn pause_at(&self, _host_ns: u64) {}
+    fn recorded_us(&self) -> i64 {
+        0
+    }
+    fn ended(&self) -> bool {
+        false
+    }
+    fn stop(self: Box<Self>) -> Result<crate::mic::MicDone, CoreError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Err(CoreError::new(ErrorCode::Internal, "not for a meter"))
+    }
+    fn cancel(self: Box<Self>) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+impl crate::mic::MicService for CountingMic {
+    fn start(
+        &self,
+        _device: Option<&str>,
+        _path: &Path,
+        paused: bool,
+        levels: crate::mic::LevelSink,
+    ) -> Result<Box<dyn crate::mic::MicTake>, CoreError> {
+        self.opened.fetch_add(1, Ordering::SeqCst);
+        self.paused.lock().push(paused);
+        levels(-20.0);
+        Ok(Box::new(CountingTake(self.closed.clone())))
+    }
+}
+
+#[tokio::test]
+async fn the_meter_opens_the_mic_until_off_or_start() {
+    let mic = Arc::new(CountingMic::default());
+    let fakes = with_fakes_and_mic(mic.clone());
+    let mut events = fakes.core.subscribe();
+    let on = showoff_types::RecordMeterRequest { on: true };
+    let off = showoff_types::RecordMeterRequest { on: false };
+
+    fakes.core.record_meter(on).await.unwrap();
+    assert_eq!(
+        drain(&mut events),
+        [Event::RecordLevels {
+            mic_dbfs: Some(-20.0),
+            system_dbfs: None
+        }]
+    );
+    // Asked again: still the one device, opened paused.
+    fakes.core.record_meter(on).await.unwrap();
+    assert_eq!(mic.opened.load(Ordering::SeqCst), 1);
+    assert_eq!(*mic.paused.lock(), [true]);
+    fakes.core.record_meter(off).await.unwrap();
+    assert_eq!(mic.closed.load(Ordering::SeqCst), 1);
+    // Off when off is nothing.
+    fakes.core.record_meter(off).await.unwrap();
+    assert_eq!(mic.closed.load(Ordering::SeqCst), 1);
+
+    // record.start closes it.
+    fakes.core.record_meter(on).await.unwrap();
+    assert!(fakes.core.hub.meter_open().await);
+    fakes
+        .core
+        .record_start(start_request(display()))
+        .await
+        .unwrap();
+    assert!(!fakes.core.hub.meter_open().await);
+    assert_eq!(mic.closed.load(Ordering::SeqCst), 2);
+    // While recording, on opens nothing.
+    fakes.core.record_meter(on).await.unwrap();
+    assert!(!fakes.core.hub.meter_open().await);
+    assert_eq!(mic.opened.load(Ordering::SeqCst), 2);
+    fakes.core.record_discard().await.unwrap();
+
+    // Not allowed: refused, nothing opened.
+    *fakes.recorder.mic.lock() = Permission::Denied;
+    let err = fakes.core.record_meter(on).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::PermissionDenied);
+    assert!(!fakes.core.hub.meter_open().await);
+    assert_eq!(mic.opened.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn the_meter_turns_itself_off_after_the_last_ask() {
+    assert_eq!(crate::record::METER_TTL, Duration::from_secs(60));
+    let mic = Arc::new(CountingMic::default());
+    let fakes = with_fakes_and_mic(mic.clone());
+    // 60 s scaled to 600 ms.
+    fakes.core.hub.set_meter_ttl(Duration::from_millis(600));
+    let on = showoff_types::RecordMeterRequest { on: true };
+    fakes.core.record_meter(on).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    // Asked again at 400 ms: the first deadline passes, the meter stays.
+    fakes.core.record_meter(on).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(fakes.core.hub.meter_open().await);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!fakes.core.hub.meter_open().await);
+    assert_eq!(mic.closed.load(Ordering::SeqCst), 1);
+    assert_eq!(mic.opened.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_recording_opens_the_editor_and_hides_the_pointer_when_asked() {
+    let fakes = with_fakes();
+    let mut events = fakes.core.subscribe();
+    // Defaults: pointer drawn, no project written, no editor.
+    fakes
+        .core
+        .record_start(start_request(display()))
+        .await
+        .unwrap();
+    let plain = fakes.core.record_stop().await.unwrap();
+    assert!(fakes.library.projects.lock().is_empty());
+    assert!(!drain(&mut events).iter().any(|e| matches!(
+        e,
+        Event::UiRequested { .. }
+            | Event::RecordFinished {
+                opened_editor: true,
+                ..
+            }
+    )));
+    assert!(!plain.edited);
+
+    let mut request = start_request(display());
+    request.cursor = Some(false);
+    request.edit = Some(true);
+    fakes.core.record_start(request).await.unwrap();
+    let item = fakes.core.record_stop().await.unwrap();
+    let seen = no_levels(drain(&mut events));
+    let at = seen
+        .iter()
+        .position(|e| {
+            matches!(
+                e,
+                Event::RecordFinished {
+                    opened_editor: true,
+                    ..
+                }
+            )
+        })
+        .expect("record.finished with the editor");
+    assert_eq!(
+        seen[at + 1],
+        Event::UiRequested {
+            action: "editor.open".into(),
+            args: json!({"id": item.id}),
+        }
+    );
+    let projects = fakes.library.projects.lock().clone();
+    assert_eq!(projects.len(), 1);
+    let (id, document, edited) = &projects[0];
+    assert_eq!(id, &item.id);
+    assert!(!edited);
+    let document = showoff_timeline::VideoDocument::from_json(document).unwrap();
+    assert!(!document.cursor.show);
+    assert!(!item.edited);
+
+    // The settings, when the request leaves them out.
+    fakes
+        .core
+        .set_settings(&json!({"record_cursor": false, "open_editor_after_recording": true}))
+        .await
+        .unwrap();
+    drain(&mut events);
+    fakes
+        .core
+        .record_start(start_request(display()))
+        .await
+        .unwrap();
+    fakes.core.record_stop().await.unwrap();
+    assert_eq!(fakes.library.projects.lock().len(), 2);
+    assert!(drain(&mut events).iter().any(|e| matches!(
+        e,
+        Event::UiRequested { action, .. } if action == "editor.open"
+    )));
 }

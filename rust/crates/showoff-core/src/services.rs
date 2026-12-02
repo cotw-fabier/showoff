@@ -79,8 +79,9 @@ pub trait CaptureService: Send + Sync + 'static {
     fn content(&self) -> BoxFuture<'_, Result<ContentReply, CoreError>>;
     /// A still of a display as a surface.
     fn snapshot(&self, display: u32) -> BoxFuture<'_, Result<Snapshot, CoreError>>;
-    /// A still of a target as pixels.
-    fn still(&self, target: StillTarget) -> BoxFuture<'_, Result<Still, CoreError>>;
+    /// A still of a target as pixels, with the system pointer drawn in
+    /// when `cursor`.
+    fn still(&self, target: StillTarget, cursor: bool) -> BoxFuture<'_, Result<Still, CoreError>>;
 }
 
 /// A recording about to start, for its bundle.
@@ -490,7 +491,11 @@ impl CaptureService for Unsupported {
     fn snapshot(&self, _display: u32) -> BoxFuture<'_, Result<Snapshot, CoreError>> {
         unsupported("capture")
     }
-    fn still(&self, _target: StillTarget) -> BoxFuture<'_, Result<Still, CoreError>> {
+    fn still(
+        &self,
+        _target: StillTarget,
+        _cursor: bool,
+    ) -> BoxFuture<'_, Result<Still, CoreError>> {
         unsupported("capture")
     }
 }

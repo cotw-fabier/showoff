@@ -66,7 +66,11 @@ impl CaptureService for Screen {
     fn snapshot(&self, _display: u32) -> BoxFuture<'_, Result<Snapshot, CoreError>> {
         Box::pin(async { Err(CoreError::new(ErrorCode::Unsupported, "no")) })
     }
-    fn still(&self, _target: StillTarget) -> BoxFuture<'_, Result<Still, CoreError>> {
+    fn still(
+        &self,
+        _target: StillTarget,
+        _cursor: bool,
+    ) -> BoxFuture<'_, Result<Still, CoreError>> {
         Box::pin(async { Err(CoreError::new(ErrorCode::Unsupported, "no")) })
     }
 }

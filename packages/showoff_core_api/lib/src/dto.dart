@@ -832,6 +832,13 @@ class Settings {
     this.liveLensSize = 280,
     this.liveSpotlightSize = 220,
     this.liveKeepInRecording = true,
+    this.openEditorAfterStill = false,
+    this.openEditorAfterRecording = false,
+    this.stillDelayS = 0,
+    this.stillCursor = false,
+    this.recordCursor = true,
+    this.shortcutScreenshotOpen,
+    this.shortcutRecordOpen,
   });
 
   /// Decodes the wire form.
@@ -887,6 +894,14 @@ class Settings {
     liveLensSize: json['live_lens_size'] as int? ?? 280,
     liveSpotlightSize: json['live_spotlight_size'] as int? ?? 220,
     liveKeepInRecording: json['live_keep_in_recording'] as bool? ?? true,
+    openEditorAfterStill: json['open_editor_after_still'] as bool? ?? false,
+    openEditorAfterRecording:
+        json['open_editor_after_recording'] as bool? ?? false,
+    stillDelayS: json['still_delay_s'] as int? ?? 0,
+    stillCursor: json['still_cursor'] as bool? ?? false,
+    recordCursor: json['record_cursor'] as bool? ?? true,
+    shortcutScreenshotOpen: json['shortcut_screenshot_open'] as String?,
+    shortcutRecordOpen: json['shortcut_record_open'] as String?,
   );
 
   /// The global capture shortcut, for example `cmd+shift+2`.
@@ -934,7 +949,7 @@ class Settings {
   /// Record system audio.
   final bool recordSystemAudio;
 
-  /// Countdown before a recording starts: 0 (none), 3 or 5 seconds.
+  /// Countdown before a recording starts: 0 (none), 3, 5 or 10 seconds.
   final int recordCountdownS;
 
   /// Write clicks and scrolls to the input track (needs Input Monitoring).
@@ -1024,6 +1039,31 @@ class Settings {
   /// Whether strokes, laser trails and the spotlight drawn live while a
   /// recording or show runs are kept as annotations on it.
   final bool liveKeepInRecording;
+
+  /// Open a new screenshot in the editor instead of showing the thumbnail.
+  final bool openEditorAfterStill;
+
+  /// Open a new recording in the editor instead of showing the thumbnail.
+  final bool openEditorAfterRecording;
+
+  /// Delay before a screenshot is taken: 0 (none), 3, 5 or 10 seconds. The
+  /// overlay counts down; the core only stores it.
+  final int stillDelayS;
+
+  /// Show the system pointer in screenshots.
+  final bool stillCursor;
+
+  /// Draw the pointer in a new recording's edit. Its position is recorded
+  /// either way, so the editor can turn it back on.
+  final bool recordCursor;
+
+  /// A global shortcut that opens the capture overlay in Screenshot; null
+  /// is unbound.
+  final String? shortcutScreenshotOpen;
+
+  /// A global shortcut that opens the capture overlay in Video; null is
+  /// unbound.
+  final String? shortcutRecordOpen;
 }
 
 /// A partial [Settings]: the fields given replace, the rest stay.
@@ -1074,6 +1114,13 @@ class SettingsPatch {
     this.liveLensSize,
     this.liveSpotlightSize,
     this.liveKeepInRecording,
+    this.openEditorAfterStill,
+    this.openEditorAfterRecording,
+    this.stillDelayS,
+    this.stillCursor,
+    this.recordCursor,
+    this.shortcutScreenshotOpen,
+    this.shortcutRecordOpen,
   });
 
   /// See [Settings.primaryShortcut].
@@ -1210,6 +1257,27 @@ class SettingsPatch {
   /// See [Settings.liveKeepInRecording].
   final bool? liveKeepInRecording;
 
+  /// See [Settings.openEditorAfterStill].
+  final bool? openEditorAfterStill;
+
+  /// See [Settings.openEditorAfterRecording].
+  final bool? openEditorAfterRecording;
+
+  /// See [Settings.stillDelayS].
+  final int? stillDelayS;
+
+  /// See [Settings.stillCursor].
+  final bool? stillCursor;
+
+  /// See [Settings.recordCursor].
+  final bool? recordCursor;
+
+  /// See [Settings.shortcutScreenshotOpen]. `Change(null)` unbinds it.
+  final Change<String?>? shortcutScreenshotOpen;
+
+  /// See [Settings.shortcutRecordOpen]. `Change(null)` unbinds it.
+  final Change<String?>? shortcutRecordOpen;
+
   /// The wire form: only the keys that change.
   Map<String, Object?> toJson() => {
     'primary_shortcut': ?primaryShortcut,
@@ -1258,6 +1326,14 @@ class SettingsPatch {
     'live_lens_size': ?liveLensSize,
     'live_spotlight_size': ?liveSpotlightSize,
     'live_keep_in_recording': ?liveKeepInRecording,
+    'open_editor_after_still': ?openEditorAfterStill,
+    'open_editor_after_recording': ?openEditorAfterRecording,
+    'still_delay_s': ?stillDelayS,
+    'still_cursor': ?stillCursor,
+    'record_cursor': ?recordCursor,
+    if (shortcutScreenshotOpen case final c?)
+      'shortcut_screenshot_open': c.value,
+    if (shortcutRecordOpen case final c?) 'shortcut_record_open': c.value,
   };
 }
 
@@ -1530,6 +1606,7 @@ sealed class CoreEvent {
     'capture.finished' => CaptureFinished(
       item: CaptureItem.fromJson(_map(value['item'])),
       copied: value['copied']! as bool,
+      openedEditor: value['opened_editor'] as bool? ?? false,
       savedPath: value['saved_path'] as String?,
     ),
     'capture.failed' => CaptureFailed(
@@ -1569,6 +1646,7 @@ sealed class CoreEvent {
     'record.finished' => RecordFinished(
       item: CaptureItem.fromJson(_map(value['item'])),
       copied: value['copied']! as bool,
+      openedEditor: value['opened_editor'] as bool? ?? false,
       savedPath: value['saved_path'] as String?,
       reason: RecordEndReason.fromWire(value['reason']! as String),
     ),
@@ -1633,6 +1711,7 @@ final class CaptureFinished extends CoreEvent {
   const CaptureFinished({
     required this.item,
     required this.copied,
+    this.openedEditor = false,
     this.savedPath,
   });
 
@@ -1641,6 +1720,10 @@ final class CaptureFinished extends CoreEvent {
 
   /// Whether it was copied to the clipboard.
   final bool copied;
+
+  /// Whether the core asked for the editor ([UiRequested] `editor.open`,
+  /// right after this event); no thumbnail is shown then.
+  final bool openedEditor;
 
   /// The exported file, if one was saved.
   final String? savedPath;

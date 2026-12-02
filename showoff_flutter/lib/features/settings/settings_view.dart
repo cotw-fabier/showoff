@@ -119,12 +119,14 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
         child: Align(
           alignment: Alignment.centerLeft,
           child: Segmented<int>(
+            key: const ValueKey('settings.recordCountdownS'),
             selected: s.recordCountdownS,
             onSelected: (v) => _change(SettingsPatch(recordCountdownS: v)),
             segments: const [
               (0, 'Off', null),
               (3, '3 s', null),
               (5, '5 s', null),
+              (10, '10 s', null),
             ],
           ),
         ),
@@ -158,6 +160,18 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
           enabled: s.recordMic,
           onSelected: (id) =>
               _change(SettingsPatch(recordMicDevice: Change(id))),
+        ),
+      ),
+      _Row(
+        label: 'Pointer',
+        help:
+            'The pointer is never in the video file: its position is kept '
+            'beside it and drawn when you edit or export, so you can turn it '
+            'back on in the editor.',
+        child: _Toggle(
+          label: 'Show the pointer in new recordings',
+          value: s.recordCursor,
+          onChanged: (v) => _change(SettingsPatch(recordCursor: v)),
         ),
       ),
       _Row(
@@ -628,7 +642,41 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
             ),
           ),
           _Row(
+            label: 'Screenshot shortcut',
+            child: _CommitField(
+              fieldKey: const ValueKey('settings.shortcutScreenshotOpen'),
+              value: s.shortcutScreenshotOpen ?? '',
+              hint: 'Not set',
+              allowEmpty: true,
+              onCommit: (text) => _setShortcut(
+                text,
+                (v) => SettingsPatch(shortcutScreenshotOpen: v),
+              ),
+            ),
+          ),
+          _Row(
+            label: 'Video shortcut',
+            help:
+                'Optional shortcuts that open the capture bar straight in '
+                'Screenshot or in Video. The shortcut above opens it in the '
+                'kind you used last. Empty a field to unset it.',
+            child: _CommitField(
+              fieldKey: const ValueKey('settings.shortcutRecordOpen'),
+              value: s.shortcutRecordOpen ?? '',
+              hint: 'Not set',
+              allowEmpty: true,
+              onCommit: (text) => _setShortcut(
+                text,
+                (v) => SettingsPatch(shortcutRecordOpen: v),
+              ),
+            ),
+          ),
+          _Row(
             label: 'After a capture',
+            help:
+                'When a capture opens in the editor, no thumbnail is shown '
+                'for it. E on the capture bar turns this around for one '
+                'capture.',
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -647,7 +695,47 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                   value: s.showThumbnail,
                   onChanged: (v) => _change(SettingsPatch(showThumbnail: v)),
                 ),
+                _Toggle(
+                  label: 'Open screenshots in the editor',
+                  value: s.openEditorAfterStill,
+                  onChanged: (v) =>
+                      _change(SettingsPatch(openEditorAfterStill: v)),
+                ),
+                _Toggle(
+                  label: 'Open recordings in the editor',
+                  value: s.openEditorAfterRecording,
+                  onChanged: (v) =>
+                      _change(SettingsPatch(openEditorAfterRecording: v)),
+                ),
               ],
+            ),
+          ),
+          _Row(
+            label: 'Screenshot delay',
+            help:
+                'The capture bar closes so you can open a menu or hover, '
+                'then the screenshot is taken. Esc cancels.',
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Segmented<int>(
+                key: const ValueKey('settings.stillDelayS'),
+                selected: s.stillDelayS,
+                onSelected: (v) => _change(SettingsPatch(stillDelayS: v)),
+                segments: const [
+                  (0, 'Off', null),
+                  (3, '3 s', null),
+                  (5, '5 s', null),
+                  (10, '10 s', null),
+                ],
+              ),
+            ),
+          ),
+          _Row(
+            label: 'Pointer',
+            child: _Toggle(
+              label: 'Show the pointer in screenshots',
+              value: s.stillCursor,
+              onChanged: (v) => _change(SettingsPatch(stillCursor: v)),
             ),
           ),
           const _Section('Recording'),

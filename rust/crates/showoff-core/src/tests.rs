@@ -44,6 +44,8 @@ fn still_image() -> Image {
 #[derive(Default)]
 struct FakeCapture {
     stills: Mutex<Vec<StillTarget>>,
+    /// The `cursor` of each still asked for.
+    cursors: Mutex<Vec<bool>>,
     released: Arc<AtomicUsize>,
 }
 
@@ -74,12 +76,13 @@ impl CaptureService for FakeCapture {
             })
         })
     }
-    fn still(&self, target: StillTarget) -> BoxFuture<'_, Result<Still, CoreError>> {
+    fn still(&self, target: StillTarget, cursor: bool) -> BoxFuture<'_, Result<Still, CoreError>> {
         Box::pin(async move {
             if target == (StillTarget::Window { window: 404 }) {
                 return Err(CoreError::new(ErrorCode::NotFound, "window 404"));
             }
             self.stills.lock().push(target);
+            self.cursors.lock().push(cursor);
             Ok(Still {
                 image: still_image(),
                 scale: 2.0,
@@ -106,6 +109,8 @@ struct FakeLibrary {
     broken: AtomicBool,
     /// Videos still recording: found by `get`, not listed.
     recording: Mutex<Vec<String>>,
+    /// Every `save_project`: id, document, edited.
+    projects: Mutex<Vec<(String, String, bool)>>,
 }
 
 impl FakeLibrary {
@@ -119,6 +124,7 @@ impl FakeLibrary {
             pruned_with: Mutex::new(Vec::new()),
             broken: AtomicBool::new(false),
             recording: Mutex::new(Vec::new()),
+            projects: Mutex::new(Vec::new()),
         }
     }
 }
@@ -260,6 +266,27 @@ impl LibraryService for FakeLibrary {
         meta: crate::services::VideoMeta,
     ) -> BoxFuture<'_, Result<CaptureItem, CoreError>> {
         Box::pin(async move { self.complete_video(&id, meta, false) })
+    }
+    fn save_project(
+        &self,
+        id: String,
+        json: String,
+        edited: bool,
+        changed_unix_ms: u64,
+    ) -> BoxFuture<'_, Result<CaptureItem, CoreError>> {
+        Box::pin(async move {
+            let mut items = self.items.lock();
+            let item = items
+                .iter_mut()
+                .find(|i| i.id == id)
+                .ok_or_else(|| CoreError::new(ErrorCode::NotFound, id.clone()))?;
+            item.edited = edited;
+            item.edited_unix_ms = Some(changed_unix_ms);
+            let item = item.clone();
+            drop(items);
+            self.projects.lock().push((id, json, edited));
+            Ok(item)
+        })
     }
     fn mark_recovered(
         &self,
@@ -497,6 +524,10 @@ struct Fakes {
 }
 
 fn with_fakes() -> Fakes {
+    with_fakes_and_mic(Arc::new(crate::mic::NoMic))
+}
+
+fn with_fakes_and_mic(mic: Arc<dyn crate::mic::MicService>) -> Fakes {
     let dir = tempfile::tempdir().unwrap();
     let capture = Arc::new(FakeCapture::default());
     let library = Arc::new(FakeLibrary::new(dir.path().join("bundles")));
@@ -508,7 +539,7 @@ fn with_fakes() -> Fakes {
         export: export.clone(),
         recorder: recorder.clone(),
         video: Arc::new(crate::video_backend::UnsupportedVideo),
-        mic: Arc::new(crate::mic::NoMic),
+        mic,
         show: Arc::new(crate::show_backend::UnsupportedShow),
         live: Arc::new(crate::live_screen::NoScreen),
     };
@@ -540,6 +571,8 @@ fn take(target: Target) -> TakeRequest {
         target,
         copy: None,
         save: None,
+        cursor: None,
+        edit: None,
     }
 }
 
@@ -618,7 +651,9 @@ async fn recording_shortcuts_are_checked_like_the_primary_one() {
         json!({"shortcut_record_pause": ""}),
         json!({"shortcut_record_marker": "cmd+"}),
         json!({"record_fps": 25}),
-        json!({"record_countdown_s": 10}),
+        json!({"record_countdown_s": 7}),
+        json!({"shortcut_screenshot_open": "not a key"}),
+        json!({"shortcut_record_open": "cmd+"}),
     ] {
         let err = core.set_settings(&bad).await.unwrap_err();
         assert_eq!(err.code, ErrorCode::InvalidArgument, "{bad}");
@@ -626,6 +661,8 @@ async fn recording_shortcuts_are_checked_like_the_primary_one() {
     let settings = core
         .set_settings(&json!({
             "shortcut_record_stop": "cmd+shift+9",
+            "shortcut_record_open": "cmd+shift+6",
+            "record_countdown_s": 10,
             "record_mic": true,
             "record_mic_device": "USB-Mic",
             "record_codec": "h264",
@@ -780,6 +817,7 @@ async fn a_capture_is_copied_stored_and_announced() {
             Event::CaptureFinished {
                 item: item.clone(),
                 copied: true,
+                opened_editor: false,
                 saved_path: None,
             },
         ]
@@ -814,6 +852,8 @@ async fn the_request_overrides_the_settings_for_copy_and_save() {
             target: Target::Window { window: 7 },
             copy: Some(false),
             save: Some(true),
+            cursor: None,
+            edit: None,
         })
         .await
         .unwrap();
@@ -825,6 +865,7 @@ async fn the_request_overrides_the_settings_for_copy_and_save() {
         Some(Event::CaptureFinished {
             item,
             copied: false,
+            opened_editor: false,
             saved_path: Some(saved.to_string_lossy().into_owned()),
         })
     );
@@ -881,7 +922,7 @@ async fn a_failed_copy_does_not_fail_the_capture() {
     let item = fakes.core.take(take(region())).await.unwrap();
     assert!(matches!(
         drain(&mut events).pop(),
-        Some(Event::CaptureFinished { item: got, copied: false, saved_path: None }) if got == item
+        Some(Event::CaptureFinished { item: got, copied: false, opened_editor: false, saved_path: None }) if got == item
     ));
 }
 
@@ -1219,6 +1260,8 @@ async fn library_open_opens_the_media_and_ack_recovered_returns_the_item() {
             target: region(),
             copy: Some(false),
             save: Some(false),
+            cursor: None,
+            edit: None,
         })
         .await
         .unwrap();
@@ -1262,6 +1305,8 @@ async fn recording_ops_answer_without_a_recorder() {
             mic: None,
             system_audio: None,
             countdown_s: None,
+            cursor: None,
+            edit: None,
         })
         .await
         .unwrap_err(),
@@ -1441,6 +1486,8 @@ async fn the_real_library_stores_lists_exports_and_deletes() {
                 target: region(),
                 copy: None,
                 save: Some(true),
+                cursor: None,
+                edit: None,
             })
             .await
             .unwrap();
@@ -1583,4 +1630,59 @@ async fn moving_the_real_library_starts_an_empty_one_and_back_finds_the_old() {
         .unwrap_err();
     assert_eq!(err.code, ErrorCode::Io);
     assert_eq!(core.settings().library_dir, original);
+}
+
+#[tokio::test]
+async fn a_capture_opens_the_editor_when_asked_and_takes_the_pointer() {
+    let fakes = with_fakes();
+    let mut events = fakes.core.subscribe();
+    // Defaults: no editor, no pointer.
+    let first = fakes.core.take(take(region())).await.unwrap();
+    assert!(!drain(&mut events).iter().any(|e| matches!(
+        e,
+        Event::UiRequested { .. }
+            | Event::CaptureFinished {
+                opened_editor: true,
+                ..
+            }
+    )));
+
+    // The setting.
+    fakes
+        .core
+        .set_settings(&json!({"open_editor_after_still": true, "still_cursor": true}))
+        .await
+        .unwrap();
+    drain(&mut events);
+    let second = fakes.core.take(take(region())).await.unwrap();
+    let seen = drain(&mut events);
+    let n = seen.len();
+    assert!(n >= 2, "{seen:?}");
+    assert!(
+        matches!(&seen[n - 2], Event::CaptureFinished { item, opened_editor: true, .. } if item.id == second.id),
+        "{seen:?}"
+    );
+    assert_eq!(
+        seen[n - 1],
+        Event::UiRequested {
+            action: "editor.open".into(),
+            args: json!({"id": second.id}),
+        }
+    );
+
+    // The request wins over the setting, both ways.
+    let mut request = take(region());
+    request.edit = Some(false);
+    request.cursor = Some(false);
+    fakes.core.take(request).await.unwrap();
+    assert!(!drain(&mut events).iter().any(|e| matches!(
+        e,
+        Event::UiRequested { .. }
+            | Event::CaptureFinished {
+                opened_editor: true,
+                ..
+            }
+    )));
+    assert_eq!(*fakes.capture.cursors.lock(), [false, true, false]);
+    assert_ne!(first.id, second.id);
 }

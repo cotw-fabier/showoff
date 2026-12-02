@@ -126,6 +126,22 @@ pub struct RecordStartRequest {
     /// Countdown in seconds; absent means `Settings::record_countdown_s`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub countdown_s: Option<u32>,
+    /// Draw the pointer in the recording's edit; absent means
+    /// `Settings::record_cursor`. Its position is recorded either way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<bool>,
+    /// Open the recording in the editor when it finishes (`ui.requested
+    /// editor.open`); absent means `Settings::open_editor_after_recording`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit: Option<bool>,
+}
+
+/// Payload of `record.meter`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordMeterRequest {
+    /// Open the microphone and send its level (again within 60 s to keep
+    /// it on), or close it.
+    pub on: bool,
 }
 
 /// Payload of `record.marker`. An empty payload is the same as `{}`.

@@ -47,9 +47,9 @@ use showoff_types::{
     CoreError, CoreInfo, DisplayRegion, EditApplyRequest, EditHitTestReply, EditHitTestRequest,
     EditState, ErrorCode, Event, ExportDestination, ExportReply, ExportRequest, HotkeyBinding,
     LibraryChange, LibraryListReply, LibraryListRequest, PermissionKind, PermissionReply,
-    PingReply, RecordMarkerReply, RecordMarkerRequest, RecordPrepareRequest, RecordSetMicRequest,
-    RecordStartRequest, RecordStatusReply, RecordingState, Settings, SnapshotReply, SourceKind,
-    StillFormat, TakeRequest, Target, UiRequest,
+    PingReply, RecordMarkerReply, RecordMarkerRequest, RecordMeterRequest, RecordPrepareRequest,
+    RecordSetMicRequest, RecordStartRequest, RecordStatusReply, RecordingState, Settings,
+    SnapshotReply, SourceKind, StillFormat, TakeRequest, Target, UiRequest,
 };
 use tokio::sync::broadcast;
 
@@ -116,6 +116,15 @@ fn now_unix_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
         .unwrap_or(0)
+}
+
+/// `ui.requested editor.open` for a capture: what the core sends after a
+/// capture whose `edit` resolved true, and after a show stopped by shortcut.
+fn editor_open(id: &str) -> Event {
+    Event::UiRequested {
+        action: "editor.open".to_owned(),
+        args: serde_json::json!({ "id": id }),
+    }
 }
 
 /// How often retention runs after the library opens.
@@ -271,6 +280,7 @@ impl Core {
             services.export.clone(),
             services.recorder.clone(),
             saved.clone(),
+            services.mic.clone(),
         );
         let engine = edit::Engine::new(services.library.clone(), events.clone());
         let video = Arc::new(video_session::VideoHub::new(
@@ -603,7 +613,8 @@ impl Core {
     /// In this order: capture; encode the PNG once; save it as a file if
     /// wanted; put it on the clipboard if wanted (the image, plus a
     /// reference to the saved file when there is one); add it to the
-    /// library; `library.changed {added}`; `capture.finished`; reply. The
+    /// library; `library.changed {added}`; `capture.finished`; when `edit`
+    /// resolves true, `ui.requested editor.open`; reply. The
     /// clipboard comes before the library because it is what the user is
     /// waiting for.
     ///
@@ -651,7 +662,8 @@ impl Core {
         };
         let mut timings = TakeTimings::default();
 
-        let mut still = self.services.capture.still(target).await?;
+        let cursor = request.cursor.unwrap_or(settings.still_cursor);
+        let mut still = self.services.capture.still(target, cursor).await?;
         let created_unix_ms = now_unix_ms();
         timings.capture_ms = ms(started.elapsed());
 
@@ -721,11 +733,16 @@ impl Core {
         if let Target::Region { display, rect } = request.target {
             self.remember_region(DisplayRegion { display, rect });
         }
+        let open_editor = request.edit.unwrap_or(settings.open_editor_after_still);
         self.emit(Event::CaptureFinished {
             item: item.clone(),
             copied,
+            opened_editor: open_editor,
             saved_path: saved.map(|path| path.to_string_lossy().into_owned()),
         });
+        if open_editor {
+            self.emit(editor_open(&item.id));
+        }
         timings.total_ms = ms(started.elapsed());
         log::debug!("capture {}: {timings:?}", item.id);
         *self.last_take.lock() = Some(timings);
@@ -1350,6 +1367,11 @@ impl Core {
         request: RecordSetMicRequest,
     ) -> Result<RecordingState, CoreError> {
         self.hub.set_mic(request).await
+    }
+
+    /// Show the microphone's level before a recording (`record.meter`).
+    pub async fn record_meter(&self, request: RecordMeterRequest) -> Result<(), CoreError> {
+        self.hub.meter(request.on).await
     }
 
     /// The audio input devices (`audio.devices`).

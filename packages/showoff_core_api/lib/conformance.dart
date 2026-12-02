@@ -85,7 +85,7 @@ void coreApiConformance(
 
     /// A fresh still of the main display, or null (and the test marked
     /// skipped) where this process cannot capture.
-    Future<CaptureItem?> capture() async {
+    Future<CaptureItem?> capture({bool? edit}) async {
       try {
         final status = await core.permissionStatus();
         if (status.screenRecording != Permission.granted && !captureMustWork) {
@@ -98,6 +98,7 @@ void coreApiConformance(
           CaptureTarget.display(display.id),
           copy: false,
           save: false,
+          edit: edit,
         );
       } on CoreException catch (e) {
         const cannot = {
@@ -261,7 +262,7 @@ void coreApiConformance(
       test('get returns the recording keys in range', () async {
         final s = await core.getSettings();
         expect(s.recordFps, anyOf(30, 60));
-        expect(s.recordCountdownS, anyOf(0, 3, 5));
+        expect(s.recordCountdownS, anyOf(0, 3, 5, 10));
         expect(RecordCodec.values, contains(s.recordCodec));
         for (final shortcut in [
           s.shortcutRecordStop,
@@ -354,6 +355,68 @@ void coreApiConformance(
         expect(after.recordFps, before.recordFps);
         expect(after.recordCountdownS, before.recordCountdownS);
       });
+
+      test('the capture bar keys round-trip and are checked', () async {
+        final before = await core.getSettings();
+        addTearDown(
+          () => core.setSettings(
+            SettingsPatch(
+              openEditorAfterStill: before.openEditorAfterStill,
+              openEditorAfterRecording: before.openEditorAfterRecording,
+              stillDelayS: before.stillDelayS,
+              stillCursor: before.stillCursor,
+              recordCursor: before.recordCursor,
+              recordCountdownS: before.recordCountdownS,
+              shortcutScreenshotOpen: Change(before.shortcutScreenshotOpen),
+              shortcutRecordOpen: Change(before.shortcutRecordOpen),
+            ),
+          ),
+        );
+        expect(before.stillDelayS, anyOf(0, 3, 5, 10));
+        final set = await core.setSettings(
+          SettingsPatch(
+            openEditorAfterStill: !before.openEditorAfterStill,
+            openEditorAfterRecording: !before.openEditorAfterRecording,
+            stillDelayS: before.stillDelayS == 10 ? 3 : 10,
+            stillCursor: !before.stillCursor,
+            recordCursor: !before.recordCursor,
+            recordCountdownS: before.recordCountdownS == 10 ? 3 : 10,
+            shortcutScreenshotOpen: const Change('ctrl+alt+3'),
+            shortcutRecordOpen: const Change('ctrl+alt+5'),
+          ),
+        );
+        expect(set.openEditorAfterStill, !before.openEditorAfterStill);
+        expect(set.openEditorAfterRecording, !before.openEditorAfterRecording);
+        expect(set.stillDelayS, before.stillDelayS == 10 ? 3 : 10);
+        expect(set.stillCursor, !before.stillCursor);
+        expect(set.recordCursor, !before.recordCursor);
+        expect(set.recordCountdownS, before.recordCountdownS == 10 ? 3 : 10);
+        expect(set.shortcutScreenshotOpen, 'ctrl+alt+3');
+        expect(set.shortcutRecordOpen, 'ctrl+alt+5');
+        final cleared = await core.setSettings(
+          const SettingsPatch(
+            shortcutScreenshotOpen: Change(null),
+            shortcutRecordOpen: Change(null),
+          ),
+        );
+        expect(cleared.shortcutScreenshotOpen, isNull);
+        expect(cleared.shortcutRecordOpen, isNull);
+        expect(
+          cleared.stillCursor,
+          set.stillCursor,
+          reason: 'others unchanged',
+        );
+        for (final patch in const [
+          SettingsPatch(stillDelayS: 2),
+          SettingsPatch(recordCountdownS: 7),
+          SettingsPatch(shortcutRecordOpen: Change('not a key')),
+        ]) {
+          await expectLater(
+            core.setSettings(patch),
+            fails(CoreErrorCode.invalidArgument),
+          );
+        }
+      });
     });
 
     group('library', () {
@@ -442,6 +505,20 @@ void coreApiConformance(
         }
       });
 
+      test('take with edit asks for the editor after finished', () async {
+        final item = await capture(edit: true);
+        if (item == null) return;
+        addTearDown(() => core.libraryDelete(item.id).catchError((_) {}));
+        final finished = await log.next<CaptureFinished>(
+          (e) => e.item.id == item.id,
+        );
+        expect(finished.openedEditor, isTrue);
+        final open = await log.next<UiRequested>(
+          (e) => e.action == UiAction.editorOpen && e.args['id'] == item.id,
+        );
+        expect(log.indexOf(finished), lessThan(log.indexOf(open)));
+      });
+
       test('take adds to the library and announces it', () async {
         final item = await capture();
         if (item == null) return;
@@ -459,6 +536,7 @@ void coreApiConformance(
         );
         expect(finished.copied, isFalse);
         expect(finished.savedPath, isNull);
+        expect(finished.openedEditor, isFalse);
         final added = await log.next<LibraryChanged>(
           (e) => e.reason == LibraryChangeReason.added && e.id == item.id,
         );
@@ -2515,6 +2593,12 @@ void coreApiConformance(
         ]) {
           await expectLater(op(), fails(CoreErrorCode.notRecording));
         }
+      });
+
+      test('turning the meter off when it is off is fine', () async {
+        // `on: true` opens the microphone, so it is tested on the fake only.
+        await core.recordMeter(on: false);
+        await core.recordMeter(on: false);
       });
     });
 

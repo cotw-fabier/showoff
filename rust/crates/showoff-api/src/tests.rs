@@ -255,6 +255,14 @@ async fn every_op_decodes_its_payload_and_reaches_the_core() {
             not_recording,
             false,
         ),
+        // Without a recorder the permission is unknown: refused, nothing
+        // opened.
+        (
+            Op::RecordMeter,
+            json!({"on": true}),
+            Some(ErrorCode::PermissionDenied),
+            true,
+        ),
         (Op::AudioDevices, Value::Null, unsupported, false),
         // The video editor: `video.open` asks the library first; the other
         // video ops name a session, and there is none.

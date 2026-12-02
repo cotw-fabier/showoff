@@ -15,8 +15,9 @@ use showoff_types::{
 use showoff_types::{
     CoreError, EditApplyRequest, EditAttachTextureRequest, EditHitTestRequest, EditSessionRef,
     Empty, Envelope, ErrorCode, Event, ExportRequest, HotkeyBinding, HotkeyId, ItemId,
-    LibraryListRequest, Op, PermissionRequest, RecordMarkerRequest, RecordPrepareRequest,
-    RecordSetMicRequest, RecordStartRequest, SnapshotRequest, TakeRequest, UiRequest,
+    LibraryListRequest, Op, PermissionRequest, RecordMarkerRequest, RecordMeterRequest,
+    RecordPrepareRequest, RecordSetMicRequest, RecordStartRequest, SnapshotRequest, TakeRequest,
+    UiRequest,
 };
 use showoff_types::{
     ExportEnqueueRequest, ExportPreset, JobRef, PresetId, VideoApplyRequest,
@@ -213,6 +214,11 @@ impl CoreBackend for Core {
                 Op::RecordSetMic => {
                     let request: RecordSetMicRequest = decode_or_default(op, &payload)?;
                     encode(&self.record_set_mic(request).await?)
+                }
+                Op::RecordMeter => {
+                    let request: RecordMeterRequest = decode(op, &payload)?;
+                    self.record_meter(request).await?;
+                    empty()
                 }
                 Op::AudioDevices => encode(&self.audio_devices().await?),
                 Op::VideoOpen => {

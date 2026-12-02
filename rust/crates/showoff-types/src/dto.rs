@@ -235,10 +235,22 @@ pub struct Settings {
     pub save_after_capture: bool,
     /// Show the corner thumbnail after a capture.
     pub show_thumbnail: bool,
+    /// Open a new screenshot in the editor (`ui.requested editor.open`)
+    /// instead of showing the thumbnail. `TakeRequest::edit` overrides it.
+    pub open_editor_after_still: bool,
+    /// Open a new recording in the editor instead of showing the thumbnail.
+    /// `RecordStartRequest::edit` overrides it.
+    pub open_editor_after_recording: bool,
     /// The format of saved stills.
     pub still_format: StillFormat,
     /// JPEG (and lossy WebP) quality, 1 to 100.
     pub jpeg_quality: u8,
+    /// Delay before a screenshot is taken, in seconds: 0, 3, 5 or 10. The
+    /// front-end counts down; the core only stores it.
+    pub still_delay_s: u32,
+    /// Show the system pointer in screenshots. `TakeRequest::cursor`
+    /// overrides it.
+    pub still_cursor: bool,
     /// Where saved exports go.
     pub export_dir: String,
     /// Where capture bundles live.
@@ -256,12 +268,15 @@ pub struct Settings {
     pub record_mic_device: Option<String>,
     /// Record system audio.
     pub record_system_audio: bool,
-    /// Countdown before a recording starts, in seconds: 0, 3 or 5.
+    /// Countdown before a recording starts, in seconds: 0, 3, 5 or 10.
     pub record_countdown_s: u32,
     /// Put clicks and scrolls in the input track (needs Input Monitoring).
     pub record_clicks: bool,
     /// Put key presses in the input track, for keystroke display.
     pub record_keys: bool,
+    /// Draw the pointer in a new recording's edit. The pointer's position is
+    /// recorded either way; `RecordStartRequest::cursor` overrides it.
+    pub record_cursor: bool,
     /// Global shortcut that stops a recording; `null` is unbound.
     pub shortcut_record_stop: Option<String>,
     /// Global shortcut that pauses and resumes a recording; `null` is
@@ -269,6 +284,12 @@ pub struct Settings {
     pub shortcut_record_pause: Option<String>,
     /// Global shortcut that drops a marker; `null` is unbound.
     pub shortcut_record_marker: Option<String>,
+    /// Global shortcut that opens the capture overlay in Screenshot; `null`
+    /// is unbound.
+    pub shortcut_screenshot_open: Option<String>,
+    /// Global shortcut that opens the capture overlay in Video; `null` is
+    /// unbound.
+    pub shortcut_record_open: Option<String>,
     /// The video editor's cursor size for a new edit, 0.5 to 3.
     pub editor_cursor_size: f32,
     /// The video editor's cursor smoothing for a new edit, 0 to 1.
@@ -336,8 +357,12 @@ impl Settings {
             copy_after_capture: true,
             save_after_capture: false,
             show_thumbnail: true,
+            open_editor_after_still: false,
+            open_editor_after_recording: false,
             still_format: StillFormat::Png,
             jpeg_quality: 90,
+            still_delay_s: 0,
+            still_cursor: false,
             export_dir: export_dir.into(),
             library_dir: library_dir.into(),
             retention_days: None,
@@ -349,9 +374,12 @@ impl Settings {
             record_countdown_s: 0,
             record_clicks: true,
             record_keys: false,
+            record_cursor: true,
             shortcut_record_stop: None,
             shortcut_record_pause: None,
             shortcut_record_marker: None,
+            shortcut_screenshot_open: None,
+            shortcut_record_open: None,
             editor_cursor_size: 1.0,
             editor_cursor_smoothing: 0.5,
             editor_click_rings: true,
@@ -425,8 +453,12 @@ impl Settings {
         "copy_after_capture",
         "save_after_capture",
         "show_thumbnail",
+        "open_editor_after_still",
+        "open_editor_after_recording",
         "still_format",
         "jpeg_quality",
+        "still_delay_s",
+        "still_cursor",
         "export_dir",
         "library_dir",
         "retention_days",
@@ -438,9 +470,12 @@ impl Settings {
         "record_countdown_s",
         "record_clicks",
         "record_keys",
+        "record_cursor",
         "shortcut_record_stop",
         "shortcut_record_pause",
         "shortcut_record_marker",
+        "shortcut_screenshot_open",
+        "shortcut_record_open",
         "editor_cursor_size",
         "editor_cursor_smoothing",
         "editor_click_rings",
@@ -467,8 +502,9 @@ impl Settings {
         "last_region",
     ];
 
-    /// The optional global shortcuts, by settings key.
-    pub fn record_shortcuts(&self) -> [(&'static str, Option<&str>); 3] {
+    /// The optional global shortcuts, by settings key: the recording
+    /// controls and the two that open the overlay in one kind.
+    pub fn record_shortcuts(&self) -> [(&'static str, Option<&str>); 5] {
         [
             ("shortcut_record_stop", self.shortcut_record_stop.as_deref()),
             (
@@ -479,6 +515,11 @@ impl Settings {
                 "shortcut_record_marker",
                 self.shortcut_record_marker.as_deref(),
             ),
+            (
+                "shortcut_screenshot_open",
+                self.shortcut_screenshot_open.as_deref(),
+            ),
+            ("shortcut_record_open", self.shortcut_record_open.as_deref()),
         ]
     }
 
@@ -497,8 +538,11 @@ impl Settings {
         if !matches!(self.record_fps, 30 | 60) {
             return invalid("settings: record_fps must be 30 or 60");
         }
-        if !matches!(self.record_countdown_s, 0 | 3 | 5) {
-            return invalid("settings: record_countdown_s must be 0, 3 or 5");
+        if !matches!(self.record_countdown_s, 0 | 3 | 5 | 10) {
+            return invalid("settings: record_countdown_s must be 0, 3, 5 or 10");
+        }
+        if !matches!(self.still_delay_s, 0 | 3 | 5 | 10) {
+            return invalid("settings: still_delay_s must be 0, 3, 5 or 10");
         }
         if self
             .record_mic_device
@@ -672,6 +716,14 @@ pub struct TakeRequest {
     /// Save as a file; absent means `Settings::save_after_capture`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub save: Option<bool>,
+    /// Show the system pointer in the picture; absent means
+    /// `Settings::still_cursor`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<bool>,
+    /// Open it in the editor (`ui.requested editor.open`); absent means
+    /// `Settings::open_editor_after_still`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit: Option<bool>,
 }
 
 /// Payload of `library.list`.

@@ -34,7 +34,14 @@ class _FakeRecording {
   final int countdownS;
 
   /// What `record.start` was given, for `record.restart`.
-  final ({bool? mic, bool? systemAudio, int? countdownS}) options;
+  final ({
+    bool? mic,
+    bool? systemAudio,
+    int? countdownS,
+    bool? cursor,
+    bool? edit,
+  })
+  options;
 
   RecordingPhase phase;
   int elapsedMs = 0;

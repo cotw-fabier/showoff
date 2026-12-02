@@ -307,6 +307,7 @@ final class RecordFinished extends CoreEvent {
   const RecordFinished({
     required this.item,
     required this.copied,
+    this.openedEditor = false,
     this.savedPath,
     required this.reason,
   });
@@ -316,6 +317,10 @@ final class RecordFinished extends CoreEvent {
 
   /// Whether the file was put on the clipboard.
   final bool copied;
+
+  /// Whether the core asked for the editor ([UiRequested] `editor.open`,
+  /// right after this event); no thumbnail is shown then.
+  final bool openedEditor;
 
   /// The exported file, if one was saved.
   final String? savedPath;

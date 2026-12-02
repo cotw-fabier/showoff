@@ -127,12 +127,14 @@ fn settings() -> Settings {
 
 const SETTINGS: &str = concat!(
     r#"{"primary_shortcut":"cmd+shift+2","copy_after_capture":true,"#,
-    r#""save_after_capture":false,"show_thumbnail":true,"still_format":"png","#,
-    r#""jpeg_quality":90,"export_dir":"/d/Pictures","library_dir":"/d/Pictures/Library","#,
+    r#""save_after_capture":false,"show_thumbnail":true,"#,
+    r#""open_editor_after_still":false,"open_editor_after_recording":false,"still_format":"png","#,
+    r#""jpeg_quality":90,"still_delay_s":0,"still_cursor":false,"export_dir":"/d/Pictures","library_dir":"/d/Pictures/Library","#,
     r#""retention_days":null,"record_codec":"hevc","record_fps":60,"record_mic":false,"#,
     r#""record_mic_device":null,"record_system_audio":true,"record_countdown_s":0,"#,
-    r#""record_clicks":true,"record_keys":false,"shortcut_record_stop":null,"#,
-    r#""shortcut_record_pause":null,"shortcut_record_marker":null,"#,
+    r#""record_clicks":true,"record_keys":false,"record_cursor":true,"#,
+    r#""shortcut_record_stop":null,"shortcut_record_pause":null,"shortcut_record_marker":null,"#,
+    r#""shortcut_screenshot_open":null,"shortcut_record_open":null,"#,
     r#""editor_cursor_size":1.0,"editor_cursor_smoothing":0.5,"editor_click_rings":true,"#,
     r#""editor_hide_idle_cursor":false,"export_preset":"mp4-source","#,
     r#""slide_image_ms":5000,"voice_preroll_ms":2000,"voice_mute_track":true,"#,
@@ -189,6 +191,7 @@ fn the_op_table_is_the_contract() {
             (98, "record.status"),
             (99, "record.set_mic"),
             (100, "audio.devices"),
+            (101, "record.meter"),
             (110, "video.open"),
             (111, "video.apply"),
             (112, "video.end_gesture"),
@@ -527,6 +530,8 @@ fn request_and_reply_shapes() {
             target: Target::LastRegion,
             copy: None,
             save: None,
+            cursor: None,
+            edit: None,
         },
         r#"{"target":{"kind":"last_region"}}"#,
     );
@@ -535,8 +540,10 @@ fn request_and_reply_shapes() {
             target: Target::Window { window: 77 },
             copy: Some(false),
             save: Some(true),
+            cursor: Some(true),
+            edit: Some(false),
         },
-        r#"{"target":{"kind":"window","window":77},"copy":false,"save":true}"#,
+        r#"{"target":{"kind":"window","window":77},"copy":false,"save":true,"cursor":true,"edit":false}"#,
     );
     pin(
         &LibraryListRequest {
@@ -614,18 +621,22 @@ fn event_shapes() {
         Event::CaptureFinished {
             item: item(),
             copied: true,
+            opened_editor: false,
             saved_path: None,
         },
-        &format!(r#"{{"k":"evt","t":"capture.finished","v":{{"item":{ITEM},"copied":true}}}}"#),
+        &format!(
+            r#"{{"k":"evt","t":"capture.finished","v":{{"item":{ITEM},"copied":true,"opened_editor":false}}}}"#
+        ),
     );
     pin_event(
         Event::CaptureFinished {
             item: item(),
             copied: false,
+            opened_editor: true,
             saved_path: Some("/d/Pictures/a.png".into()),
         },
         &format!(
-            r#"{{"k":"evt","t":"capture.finished","v":{{"item":{ITEM},"copied":false,"saved_path":"/d/Pictures/a.png"}}}}"#
+            r#"{{"k":"evt","t":"capture.finished","v":{{"item":{ITEM},"copied":false,"opened_editor":true,"saved_path":"/d/Pictures/a.png"}}}}"#
         ),
     );
     pin_event(
@@ -977,6 +988,8 @@ fn recording_request_and_reply_shapes() {
             mic: None,
             system_audio: None,
             countdown_s: None,
+            cursor: None,
+            edit: None,
         },
         r#"{"target":{"kind":"display","display":1}}"#,
     );
@@ -986,8 +999,10 @@ fn recording_request_and_reply_shapes() {
             mic: Some(true),
             system_audio: Some(false),
             countdown_s: Some(3),
+            cursor: Some(false),
+            edit: Some(true),
         },
-        r#"{"target":{"kind":"last_region"},"mic":true,"system_audio":false,"countdown_s":3}"#,
+        r#"{"target":{"kind":"last_region"},"mic":true,"system_audio":false,"countdown_s":3,"cursor":false,"edit":true}"#,
     );
     pin(&RecordMarkerRequest { label: None }, "{}");
     pin(
@@ -1066,22 +1081,24 @@ fn recording_event_shapes() {
         Event::RecordFinished {
             item: video_item(),
             copied: true,
+            opened_editor: false,
             saved_path: None,
             reason: RecordEndReason::Stopped,
         },
         &format!(
-            r#"{{"k":"evt","t":"record.finished","v":{{"item":{VIDEO_ITEM},"copied":true,"reason":"stopped"}}}}"#
+            r#"{{"k":"evt","t":"record.finished","v":{{"item":{VIDEO_ITEM},"copied":true,"opened_editor":false,"reason":"stopped"}}}}"#
         ),
     );
     pin_event(
         Event::RecordFinished {
             item: video_item(),
             copied: false,
+            opened_editor: true,
             saved_path: Some("/d/Pictures/a.mp4".into()),
             reason: RecordEndReason::WindowClosed,
         },
         &format!(
-            r#"{{"k":"evt","t":"record.finished","v":{{"item":{VIDEO_ITEM},"copied":false,"saved_path":"/d/Pictures/a.mp4","reason":"window_closed"}}}}"#
+            r#"{{"k":"evt","t":"record.finished","v":{{"item":{VIDEO_ITEM},"copied":false,"opened_editor":true,"saved_path":"/d/Pictures/a.mp4","reason":"window_closed"}}}}"#
         ),
     );
     pin_event(
@@ -1180,6 +1197,7 @@ fn an_m1_settings_file_takes_the_recording_defaults() {
 }
 
 #[cfg(test)]
+mod capture_bar_tests;
 mod live_tests;
 mod narrate_tests;
 mod show_tests;

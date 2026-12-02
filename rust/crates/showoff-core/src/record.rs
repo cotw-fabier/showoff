@@ -22,12 +22,14 @@ use showoff_types::{
 use tokio::runtime::Handle;
 use tokio::sync::broadcast;
 
+use crate::mic::{MicService, MicTake};
 use crate::recorder::{
     InputPlan, MicChoice, PreparedTake, RecorderService, Take, TakeEnd, TakeEvents, TakeFinished,
     TakeGeometry, TakeOptions, WatchGuard,
 };
 use crate::services::{ExportService, LibraryService, NewVideo, StillTarget, VideoMeta};
 use crate::settings::SettingsStore;
+use showoff_timeline::VideoDocument;
 
 /// `record.start` is refused with less free space than this.
 pub const START_MIN_FREE: u64 = 2_000_000_000;
@@ -37,6 +39,8 @@ pub const STOP_MIN_FREE: u64 = 1_000_000_000;
 pub const PREPARED_TTL: Duration = Duration::from_secs(30);
 /// How often `record.state` is sent and the disk checked while recording.
 pub const TICK: Duration = Duration::from_secs(1);
+/// A `record.meter` not asked for again within this long turns itself off.
+pub const METER_TTL: Duration = Duration::from_secs(60);
 /// The longest countdown `record.start` accepts.
 const MAX_COUNTDOWN_S: u32 = 10;
 
@@ -163,6 +167,13 @@ struct Active {
     markers: Vec<u64>,
     /// Host time the take started (live drawings, without an input track).
     started_host_ns: u64,
+    /// Whether the recording's first edit draws the pointer
+    /// (`RecordStartRequest::cursor`, else `Settings::record_cursor`).
+    cursor: bool,
+    /// Whether the editor opens when it finishes
+    /// (`RecordStartRequest::edit`, else
+    /// `Settings::open_editor_after_recording`).
+    open_editor: bool,
 }
 
 /// What the recording crates report, routed back into the session.
@@ -217,6 +228,15 @@ pub(crate) struct Hub {
     watch: Mutex<Option<WatchGuard>>,
     /// Live annotation, which keeps its drawings while a take runs (M6).
     live: Mutex<Option<Arc<crate::live::LiveHub>>>,
+    /// Opens the microphone for `record.meter`.
+    mic: Arc<dyn MicService>,
+    /// The microphone open for `record.meter`, paused (nothing is kept).
+    meter: tokio::sync::Mutex<Option<Box<dyn MicTake>>>,
+    /// Counts `record.meter {on: true}` calls; a meter turns itself off
+    /// [`METER_TTL`] after the last one.
+    meter_asks: AtomicU64,
+    /// [`METER_TTL`], in ms; shorter in tests.
+    meter_ttl_ms: AtomicU64,
 }
 
 impl Hub {
@@ -227,6 +247,7 @@ impl Hub {
         export: Arc<dyn ExportService>,
         recorder: Arc<dyn RecorderService>,
         saved: Arc<Mutex<HashMap<String, PathBuf>>>,
+        mic: Arc<dyn MicService>,
     ) -> Arc<Self> {
         Arc::new(Self {
             events,
@@ -242,6 +263,10 @@ impl Hub {
             devices: Mutex::new(None),
             watch: Mutex::new(None),
             live: Mutex::new(None),
+            mic,
+            meter: tokio::sync::Mutex::new(None),
+            meter_asks: AtomicU64::new(0),
+            meter_ttl_ms: AtomicU64::new(u64::try_from(METER_TTL.as_millis()).unwrap_or(u64::MAX)),
         })
     }
 
@@ -438,14 +463,19 @@ impl Hub {
         self: &Arc<Self>,
         request: RecordStartRequest,
     ) -> Result<RecordingState, CoreError> {
+        // The meter's microphone closes before the recording opens its own.
+        self.meter_off().await;
         let mut session = self.session.lock().await;
         let result = self.start_locked(&mut session, request).await;
-        if let Err(err) = &result {
-            self.emit(Event::RecordFailed {
+        drop(session);
+        match &result {
+            // A meter turned on in the moment before the start closes too.
+            Ok(_) => self.meter_off().await,
+            Err(err) => self.emit(Event::RecordFailed {
                 code: err.code,
                 message: err.message.clone(),
                 id: None,
-            });
+            }),
         }
         result
     }
@@ -482,6 +512,8 @@ impl Hub {
         let settings = self.settings.get();
         let target = resolve_target(request.target, &settings)
             .map_err(|e| error(e.code, format!("record.start: {}", e.message)))?;
+        let cursor = request.cursor.unwrap_or(settings.record_cursor);
+        let open_editor = request.edit.unwrap_or(settings.open_editor_after_recording);
         let countdown_s = request.countdown_s.unwrap_or(settings.record_countdown_s);
         if countdown_s > MAX_COUNTDOWN_S {
             return Err(error(
@@ -595,6 +627,8 @@ impl Hub {
             keys,
             markers: Vec::new(),
             started_host_ns: showoff_audio::host_time_ns(),
+            cursor,
+            open_editor,
         };
         if let Some(live) = self.live.lock().as_ref() {
             live.keep_begin();
@@ -850,9 +884,11 @@ impl Hub {
                 return Err(err);
             }
         };
-        // Live drawings go into the project before anyone opens it.
+        // Live drawings, and a hidden pointer, go into the project before
+        // anyone opens it.
         let item = match self.keep_live(active, &item, kept, stop_host).await {
             Some(item) => item,
+            None if !active.cursor => self.hide_pointer(&item).await.unwrap_or(item),
             None => item,
         };
         self.emit(Event::LibraryChanged {
@@ -885,9 +921,13 @@ impl Hub {
         self.emit(Event::RecordFinished {
             item: item.clone(),
             copied,
+            opened_editor: active.open_editor,
             saved_path,
             reason,
         });
+        if active.open_editor {
+            self.emit(crate::editor_open(&item.id));
+        }
         if reason != RecordEndReason::Stopped {
             self.emit(Event::RecordFailed {
                 code: end_code(reason),
@@ -1094,6 +1134,34 @@ impl Hub {
     /// Write the take's live drawings into its `project.json` (a fresh
     /// document plus the objects, wave decision 9). `None` when there is
     /// nothing to keep or it could not be written (logged).
+    /// The document a new recording starts with: the fresh one, with the
+    /// pointer as the recording asked.
+    fn first_document(&self, active: &Active, item: &CaptureItem) -> VideoDocument {
+        let mut document = crate::video::fresh_document(item, &self.settings.get());
+        document.cursor.show = active.cursor;
+        document
+    }
+
+    /// Store a first document that does not draw the pointer (the
+    /// recording was made with the pointer off). The capture stays
+    /// unedited. `None` when it could not be stored; the pointer then shows.
+    async fn hide_pointer(&self, item: &CaptureItem) -> Option<CaptureItem> {
+        let mut document = crate::video::fresh_document(item, &self.settings.get());
+        document.cursor.show = false;
+        let now = crate::now_unix_ms();
+        match self
+            .library
+            .save_project(item.id.clone(), document.to_json(), false, now)
+            .await
+        {
+            Ok(item) => Some(item),
+            Err(e) => {
+                log::warn!("record: could not store the pointer setting: {e}");
+                None
+            }
+        }
+    }
+
     async fn keep_live(
         &self,
         active: &Active,
@@ -1139,7 +1207,7 @@ impl Hub {
         if placed.is_empty() {
             return None;
         }
-        let mut document = crate::video::fresh_document(item, &self.settings.get());
+        let mut document = self.first_document(active, item);
         let objects = placed.into_iter().map(|(o, _, _)| o).collect();
         if let Err(e) = document.apply(&showoff_timeline::VideoCommand::LiveTake { objects }) {
             log::warn!("record: live drawings: {e}");
@@ -1157,5 +1225,102 @@ impl Hub {
                 None
             }
         }
+    }
+}
+
+// ------------------------------------------------------------ meter
+
+impl Hub {
+    /// `record.meter`: open the chosen microphone, paused, and send its
+    /// level as `record.levels {mic_dbfs}`; or close it.
+    ///
+    /// On while it is on keeps it open for another [`METER_TTL`]. While a
+    /// recording runs, `{on: true}` opens nothing (the recording sends its
+    /// own levels). Without the microphone permission it is refused with
+    /// `permission_denied` and nothing is opened.
+    pub(crate) async fn meter(self: &Arc<Self>, on: bool) -> Result<(), CoreError> {
+        if !on {
+            self.meter_off().await;
+            return Ok(());
+        }
+        let ask = self.meter_asks.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut meter = self.meter.lock().await;
+        if meter.is_none() {
+            if self.session.lock().await.is_some() {
+                return Ok(());
+            }
+            if self.recorder.mic_permission().await? != Permission::Granted {
+                return Err(error(
+                    ErrorCode::PermissionDenied,
+                    "record.meter: microphone",
+                ));
+            }
+            let device = match self
+                .mic_choice(true, self.settings.get().record_mic_device)
+                .await
+            {
+                MicChoice::Device(uid) => Some(uid),
+                _ => None,
+            };
+            let events = self.events.clone();
+            let levels: crate::mic::LevelSink = Arc::new(move |dbfs: f32| {
+                let _ = events.send(Event::RecordLevels {
+                    mic_dbfs: Some(dbfs),
+                    system_dbfs: None,
+                });
+            });
+            let path = std::env::temp_dir().join(format!(
+                "showoff-meter-{}.{}",
+                std::process::id(),
+                self.mic.extension()
+            ));
+            let mic = self.mic.clone();
+            let take = blocking(move || mic.start(device.as_deref(), &path, true, levels))
+                .await
+                .map_err(|e| error(e.code, format!("record.meter: {}", e.message)))?;
+            *meter = Some(take);
+            log::info!("record: meter on");
+        }
+        drop(meter);
+        let hub = Arc::downgrade(self);
+        let ttl = Duration::from_millis(self.meter_ttl_ms.load(Ordering::SeqCst));
+        tokio::spawn(async move {
+            tokio::time::sleep(ttl).await;
+            if let Some(hub) = hub.upgrade()
+                && hub.meter_asks.load(Ordering::SeqCst) == ask
+            {
+                hub.meter_off().await;
+            }
+        });
+        Ok(())
+    }
+
+    /// Close the meter's microphone, if it is open.
+    pub(crate) async fn meter_off(&self) {
+        let Some(take) = self.meter.lock().await.take() else {
+            return;
+        };
+        if let Err(e) = blocking(move || {
+            take.cancel();
+            Ok(())
+        })
+        .await
+        {
+            log::warn!("record: meter: {e}");
+        }
+        log::info!("record: meter off");
+    }
+
+    /// Shorten the meter's time to live (tests).
+    #[cfg(test)]
+    pub(crate) fn set_meter_ttl(&self, ttl: Duration) {
+        let ms = u64::try_from(ttl.as_millis()).unwrap_or(u64::MAX);
+        self.meter_ttl_ms.store(ms, Ordering::SeqCst);
+    }
+
+    /// Whether the meter's microphone is open (tests).
+    #[cfg(test)]
+    pub(crate) async fn meter_open(&self) -> bool {
+        self.meter.lock().await.is_some()
     }
 }

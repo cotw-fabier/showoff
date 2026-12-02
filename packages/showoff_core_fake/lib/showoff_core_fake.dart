@@ -184,6 +184,21 @@ class FakeCore implements CoreApi {
   /// Every `ui.request` made, oldest first.
   final uiRequests = <UiRequested>[];
 
+  /// The pointer setting each `capture.take` resolved to, oldest first.
+  final stillCursors = <bool>[];
+
+  /// Whether each finished recording's edit draws the pointer, by id.
+  final recordingCursors = <String, bool>{};
+
+  /// How many times `record.meter` opened the microphone.
+  int meterOpens = 0;
+
+  Timer? _meterTimer;
+  bool _meterOn = false;
+
+  /// Whether `record.meter` has the microphone open.
+  bool get meterOn => _meterOn;
+
   /// If set, the next call (of any op but `ping`) fails with it, once.
   CoreException? failNext;
 
@@ -592,16 +607,21 @@ class FakeCore implements CoreApi {
     if (patch.recordFps case final fps? when fps != 30 && fps != 60) {
       throw const CoreException(CoreErrorCode.invalidArgument, 'record_fps');
     }
-    if (patch.recordCountdownS case final s? when ![0, 3, 5].contains(s)) {
+    if (patch.recordCountdownS case final s? when ![0, 3, 5, 10].contains(s)) {
       throw const CoreException(
         CoreErrorCode.invalidArgument,
         'record_countdown_s',
       );
     }
+    if (patch.stillDelayS case final s? when ![0, 3, 5, 10].contains(s)) {
+      throw const CoreException(CoreErrorCode.invalidArgument, 'still_delay_s');
+    }
     for (final shortcut in [
       patch.shortcutRecordStop,
       patch.shortcutRecordPause,
       patch.shortcutRecordMarker,
+      patch.shortcutScreenshotOpen,
+      patch.shortcutRecordOpen,
     ]) {
       if (shortcut?.value case final accelerator?) {
         _checkAccelerator(accelerator);
@@ -729,6 +749,8 @@ class FakeCore implements CoreApi {
     CaptureTarget target, {
     bool? copy,
     bool? save,
+    bool? cursor,
+    bool? edit,
   }) async {
     _enter();
     try {
@@ -778,6 +800,7 @@ class FakeCore implements CoreApi {
         source: source,
         created: _newest(),
       );
+      stillCursors.add(cursor ?? _settings.stillCursor);
       // The order the real core announces things in: added, the remembered
       // region, then finished.
       _emit(LibraryChanged(reason: LibraryChangeReason.added, id: item.id));
@@ -786,13 +809,26 @@ class FakeCore implements CoreApi {
       if (copied) clipboard.add(item.id);
       String? saved;
       if (save ?? _settings.saveAfterCapture) saved = _exportFile(item, null);
-      _emit(CaptureFinished(item: item, copied: copied, savedPath: saved));
+      final openEditor = edit ?? _settings.openEditorAfterStill;
+      _emit(
+        CaptureFinished(
+          item: item,
+          copied: copied,
+          openedEditor: openEditor,
+          savedPath: saved,
+        ),
+      );
+      if (openEditor) _emitEditorOpen(item.id);
       return item;
     } on CoreException catch (e) {
       _emit(CaptureFailed(code: e.code, message: e.message));
       rethrow;
     }
   }
+
+  /// What the core sends after a capture whose `edit` resolved true.
+  void _emitEditorOpen(String id) =>
+      _emit(UiRequested(action: UiAction.editorOpen, args: {'id': id}));
 
   void _rememberRegion(RegionTarget target) {
     final last = _settings.lastRegion;
@@ -842,6 +878,19 @@ class FakeCore implements CoreApi {
       shortcutRecordMarker: patch.shortcutRecordMarker == null
           ? s.shortcutRecordMarker
           : patch.shortcutRecordMarker!.value,
+      shortcutScreenshotOpen: patch.shortcutScreenshotOpen == null
+          ? s.shortcutScreenshotOpen
+          : patch.shortcutScreenshotOpen!.value,
+      shortcutRecordOpen: patch.shortcutRecordOpen == null
+          ? s.shortcutRecordOpen
+          : patch.shortcutRecordOpen!.value,
+      openEditorAfterStill:
+          patch.openEditorAfterStill ?? s.openEditorAfterStill,
+      openEditorAfterRecording:
+          patch.openEditorAfterRecording ?? s.openEditorAfterRecording,
+      stillDelayS: patch.stillDelayS ?? s.stillDelayS,
+      stillCursor: patch.stillCursor ?? s.stillCursor,
+      recordCursor: patch.recordCursor ?? s.recordCursor,
       editorCursorSize: patch.editorCursorSize ?? s.editorCursorSize,
       editorCursorSmoothing:
           patch.editorCursorSmoothing ?? s.editorCursorSmoothing,
@@ -1174,13 +1223,18 @@ class FakeCore implements CoreApi {
     bool? mic,
     bool? systemAudio,
     int? countdownS,
+    bool? cursor,
+    bool? edit,
   }) async {
     _enter();
+    _meterOff();
     try {
       return _start(target, (
         mic: mic,
         systemAudio: systemAudio,
         countdownS: countdownS,
+        cursor: cursor,
+        edit: edit,
       ));
     } on CoreException catch (e) {
       _emit(RecordFailed(code: e.code, message: e.message));
@@ -1190,7 +1244,8 @@ class FakeCore implements CoreApi {
 
   RecordingState _start(
     CaptureTarget target,
-    ({bool? mic, bool? systemAudio, int? countdownS}) options,
+    ({bool? mic, bool? systemAudio, int? countdownS, bool? cursor, bool? edit})
+    options,
   ) {
     if (_recording != null || _show != null) {
       throw const CoreException(CoreErrorCode.busy, 'already recording');
@@ -1359,14 +1414,18 @@ class FakeCore implements CoreApi {
     final copied = _settings.copyAfterCapture;
     if (copied) clipboard.add(item.id);
     final saved = _settings.saveAfterCapture ? _exportFile(item, null) : null;
+    recordingCursors[item.id] = r.options.cursor ?? _settings.recordCursor;
+    final openEditor = r.options.edit ?? _settings.openEditorAfterRecording;
     _emit(
       RecordFinished(
         item: item,
         copied: copied,
+        openedEditor: openEditor,
         savedPath: saved,
         reason: reason,
       ),
     );
+    if (openEditor) _emitEditorOpen(item.id);
     _emit(const RecordStateChanged(null));
     return item;
   }
@@ -1457,6 +1516,35 @@ class FakeCore implements CoreApi {
     if (device != null) r.micDevice = uid;
     if (r.micEnabled) r.hadMic = true;
     return _announce();
+  }
+
+  @override
+  Future<void> recordMeter({required bool on}) async {
+    _enter();
+    if (!on) {
+      _meterOff();
+      return;
+    }
+    if (!_meterOn) {
+      if (_recording != null) return;
+      if (microphone != Permission.granted) {
+        throw const CoreException(
+          CoreErrorCode.permissionDenied,
+          'record.meter: microphone',
+        );
+      }
+      _meterOn = true;
+      meterOpens++;
+      _emit(const RecordLevels(micDbfs: -30));
+    }
+    _meterTimer?.cancel();
+    _meterTimer = Timer(const Duration(seconds: 60), _meterOff);
+  }
+
+  void _meterOff() {
+    _meterTimer?.cancel();
+    _meterTimer = null;
+    _meterOn = false;
   }
 
   @override
@@ -2609,6 +2697,7 @@ class FakeCore implements CoreApi {
   @override
   Future<void> close() async {
     if (_events.isClosed) return;
+    _meterOff();
     _recordTimer?.cancel();
     _recordTimer = null;
     _playTimer?.cancel();

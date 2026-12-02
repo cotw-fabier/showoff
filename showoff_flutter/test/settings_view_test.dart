@@ -10,7 +10,7 @@ import 'support.dart';
 
 void main() {
   // Tall enough that every section is built.
-  const size = Size(600, 3500);
+  const size = Size(600, 4200);
   final shortcut = find.byKey(const ValueKey('settings.shortcut'));
 
   testWidgets('shows the settings', (tester) async {
@@ -22,14 +22,20 @@ void main() {
     expect(find.widgetWithText(TextField, core.settings.exportDir), findsOne);
     expect(find.widgetWithText(TextField, core.settings.libraryDir), findsOne);
     final boxes = tester.widgetList<Checkbox>(find.byType(Checkbox));
-    // Copy, save, thumbnail; system audio, mic; clicks, keys; click rings,
-    // hide idle cursor; mute the voice track; live fading, keep drawings.
+    // Copy, save, thumbnail, open screenshots, open recordings; pointer in
+    // screenshots; system audio, mic; pointer in recordings; clicks, keys;
+    // click rings, hide idle cursor; mute the voice track; live fading,
+    // keep drawings.
     expect(boxes.map((b) => b.value), [
       true,
       false,
       true,
+      false,
+      false,
+      false,
       true,
       false,
+      true,
       true,
       false,
       true,
@@ -152,6 +158,49 @@ void main() {
     expect(find.textContaining('Settings are unavailable'), findsOneWidget);
   });
 
+  testWidgets('the capture bar settings reach the core', (tester) async {
+    final core = FakeCore();
+    await pumpWindow(tester, core, const SettingsView(), size: size);
+
+    await tester.tap(find.text('Open screenshots in the editor'));
+    await tester.tap(find.text('Open recordings in the editor'));
+    await tester.tap(find.text('Show the pointer in screenshots'));
+    final delay = find.byKey(const ValueKey('settings.stillDelayS'));
+    await tester.tap(find.descendant(of: delay, matching: find.text('10 s')));
+    await tester.pumpAndSettle();
+    var s = core.settings;
+    expect(s.openEditorAfterStill, isTrue);
+    expect(s.openEditorAfterRecording, isTrue);
+    expect(s.stillCursor, isTrue);
+    expect(s.stillDelayS, 10);
+    expect(find.textContaining('no thumbnail is shown'), findsOneWidget);
+
+    for (final key in [
+      'settings.shortcutScreenshotOpen',
+      'settings.shortcutRecordOpen',
+    ]) {
+      final field = tester.widget<TextField>(find.byKey(ValueKey(key)));
+      expect(field.controller!.text, isEmpty, reason: '$key is unbound');
+      expect(field.decoration!.hintText, 'Not set');
+    }
+    final video = find.byKey(const ValueKey('settings.shortcutRecordOpen'));
+    await tester.enterText(video, 'cmd+shift+5');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    final still = find.byKey(const ValueKey('settings.shortcutScreenshotOpen'));
+    await tester.enterText(still, 'cmd+shift+3');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    s = core.settings;
+    expect(s.shortcutRecordOpen, 'cmd+shift+5');
+    expect(s.shortcutScreenshotOpen, 'cmd+shift+3');
+
+    await tester.enterText(video, '');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(core.settings.shortcutRecordOpen, isNull);
+  });
+
   group('recording', () {
     testWidgets('shows every recording setting at its default', (tester) async {
       final core = FakeCore();
@@ -163,16 +212,22 @@ void main() {
         'H.264',
         '60 fps',
         '30 fps',
-        'Off',
-        '3 s',
-        '5 s',
         'Record system audio',
+        'Show the pointer in new recordings',
         'Record the microphone',
         'Record clicks and scrolling',
         'Record keystrokes',
         'System default (MacBook Pro Microphone)',
       ]) {
         expect(find.text(label), findsOneWidget, reason: label);
+      }
+      final countdown = find.byKey(const ValueKey('settings.recordCountdownS'));
+      for (final label in ['Off', '3 s', '5 s', '10 s']) {
+        expect(
+          find.descendant(of: countdown, matching: find.text(label)),
+          findsOneWidget,
+          reason: label,
+        );
       }
       expect(
         find.textContaining('Keystrokes are recorded only when this is on'),
@@ -196,9 +251,12 @@ void main() {
       final core = FakeCore();
       await pumpWindow(tester, core, const SettingsView(), size: size);
 
+      final countdown = find.byKey(const ValueKey('settings.recordCountdownS'));
       await tester.tap(find.text('H.264'));
       await tester.tap(find.text('30 fps'));
-      await tester.tap(find.text('5 s'));
+      await tester.tap(
+        find.descendant(of: countdown, matching: find.text('5 s')),
+      );
       await tester.tap(find.text('Record system audio'));
       await tester.tap(find.text('Record clicks and scrolling'));
       await tester.tap(find.text('Record keystrokes'));
@@ -212,9 +270,20 @@ void main() {
       expect(s.recordClicks, isFalse);
       expect(s.recordKeys, isTrue);
 
-      await tester.tap(find.text('Off'));
+      await tester.tap(
+        find.descendant(of: countdown, matching: find.text('10 s')),
+      );
+      await tester.pumpAndSettle();
+      expect(core.settings.recordCountdownS, 10);
+      await tester.tap(
+        find.descendant(of: countdown, matching: find.text('Off')),
+      );
       await tester.pumpAndSettle();
       expect(core.settings.recordCountdownS, 0);
+
+      await tester.tap(find.text('Show the pointer in new recordings'));
+      await tester.pumpAndSettle();
+      expect(core.settings.recordCursor, isFalse);
     });
 
     testWidgets('turning the mic on asks for Microphone access the first '

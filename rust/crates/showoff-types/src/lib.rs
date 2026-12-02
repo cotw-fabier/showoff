@@ -165,6 +165,13 @@ ops! {
     /// The audio input devices. No payload. Replies with
     /// [`AudioDevicesReply`].
     AudioDevices = 100, "audio.devices";
+    /// Show the microphone's level before a recording. Payload:
+    /// [`RecordMeterRequest`]. Replies `{}`. While on, the chosen microphone
+    /// is open and its level comes as `record.levels`; it turns off at
+    /// `record.start`, on `{on: false}`, and 60 s after the last
+    /// `{on: true}`. Refused with `permission_denied` (nothing opened) when
+    /// the microphone is not allowed.
+    RecordMeter = 101, "record.meter";
     /// Open a recording in the video editor. Payload: [`ItemId`]. Replies
     /// with a full [`VideoState`]; an open capture returns its session.
     VideoOpen = 110, "video.open";
@@ -499,6 +506,11 @@ pub enum Event {
         item: CaptureItem,
         /// Whether it was copied to the clipboard.
         copied: bool,
+        /// Whether the core asked for the editor (`ui.requested
+        /// editor.open`, sent right after this event); a front-end then
+        /// shows no thumbnail.
+        #[serde(default)]
+        opened_editor: bool,
         /// The file it was saved as, if it was.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         saved_path: Option<String>,
@@ -554,7 +566,8 @@ pub enum Event {
         /// The recording now, or `null` when it has ended.
         state: Option<RecordingState>,
     },
-    /// Audio levels, about 15 a second while recording or paused.
+    /// Audio levels, about 15 a second while recording or paused, and
+    /// (the microphone alone) while `record.meter` is on.
     #[serde(rename = "record.levels")]
     RecordLevels {
         /// The microphone's level in dBFS, when it is recorded.
@@ -571,6 +584,11 @@ pub enum Event {
         item: CaptureItem,
         /// Whether the file was put on the clipboard.
         copied: bool,
+        /// Whether the core asked for the editor (`ui.requested
+        /// editor.open`, sent right after this event); a front-end then
+        /// shows no thumbnail.
+        #[serde(default)]
+        opened_editor: bool,
         /// The file it was saved as, if it was.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         saved_path: Option<String>,

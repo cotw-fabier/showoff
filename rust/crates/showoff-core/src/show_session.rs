@@ -1099,10 +1099,7 @@ impl ShowHub {
             }
             "stop" => {
                 let result = self.stop(show, "show.stop").await?;
-                self.emit(Event::UiRequested {
-                    action: "editor.open".to_owned(),
-                    args: serde_json::json!({"id": result.item.id}),
-                });
+                self.emit(crate::editor_open(&result.item.id));
                 Ok(())
             }
             other => match other

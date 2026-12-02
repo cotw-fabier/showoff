@@ -52,7 +52,24 @@ capture, Linux, Windows, iOS, Android.
   separate **input track** (section 5.3) and drawn at render time.
 - Recording controls: start, stop, pause, resume, restart, discard, drop a
   marker. All by hotkey and from the HUD.
-- Countdown is optional and off by default.
+- Countdown is optional and off by default (3, 5 or 10 s:
+  `record_countdown_s`). A screenshot can wait too (`still_delay_s`: 0, 3, 5
+  or 10 s; the overlay counts down, the core only stores it).
+- The pointer: a recording's edit draws it unless the recording was made
+  with it off (`record_cursor`, default on, or `record.start {cursor}`);
+  the position is kept either way, so the editor can turn it back on. A
+  screenshot contains the system pointer only when asked (`still_cursor`,
+  default off, or `capture.take {cursor}`).
+- Into the editor: `open_editor_after_still` and
+  `open_editor_after_recording` (both off), or `edit` on `capture.take` /
+  `record.start` for one capture. The core then sends `ui.requested
+  editor.open {id}` right after `capture.finished` / `record.finished`,
+  which carry `opened_editor: true` so no thumbnail is shown.
+- Before a recording, `record.meter {on}` opens the chosen microphone
+  (nothing kept) and sends its level as `record.levels`, for the armed
+  capture bar. It closes at `record.start`, on `{on: false}`, or 60 s after
+  the last ask; without the Microphone permission it is refused
+  (`permission_denied`) and opens nothing **[wave 20261202082141]**.
 
 ### 2.2 Audio
 
@@ -482,7 +499,9 @@ own shortcuts and leaves the system's ⌘⇧3 / ⌘⇧4 / ⌘⇧5 alone.
 screenshot keys and is not assigned by macOS. It opens the capture overlay; everything
 else (region, window, display, still or video, last region) is one further
 key inside the overlay, shown on screen. Direct shortcuts for individual
-actions exist but are unbound by default. All are rebindable.
+actions exist but are unbound by default. All are rebindable. Two of them
+open the overlay in one kind: `shortcut_screenshot_open` (Screenshot) and
+`shortcut_record_open` (Video); the front-end registers them.
 
 A global shortcut is taken from every other app, so first run shows the
 shortcut and offers to change it. ⌘⇧1 is

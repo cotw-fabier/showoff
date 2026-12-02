@@ -52,6 +52,7 @@ abstract final class _Op {
   static const recordStatus = 98;
   static const recordSetMic = 99;
   static const audioDevices = 100;
+  static const recordMeter = 101;
   static const videoOpen = 110;
   static const videoApply = 111;
   static const videoEndGesture = 112;
@@ -309,11 +310,15 @@ final class RealCore implements CoreApi {
     CaptureTarget target, {
     bool? copy,
     bool? save,
+    bool? cursor,
+    bool? edit,
   }) async => CaptureItem.fromJson(
     await _callMap(_Op.captureTake, {
       'target': target.toJson(),
       'copy': ?copy,
       'save': ?save,
+      'cursor': ?cursor,
+      'edit': ?edit,
     }),
   );
 
@@ -415,11 +420,15 @@ final class RealCore implements CoreApi {
     bool? mic,
     bool? systemAudio,
     int? countdownS,
+    bool? cursor,
+    bool? edit,
   }) => _record(_Op.recordStart, {
     'target': target.toJson(),
     'mic': ?mic,
     'system_audio': ?systemAudio,
     'countdown_s': ?countdownS,
+    'cursor': ?cursor,
+    'edit': ?edit,
   });
 
   @override
@@ -458,6 +467,11 @@ final class RealCore implements CoreApi {
     'enabled': ?enabled,
     if (device != null) 'device': device.value,
   });
+
+  @override
+  Future<void> recordMeter({required bool on}) async {
+    await _callMap(_Op.recordMeter, {'on': on});
+  }
 
   @override
   Future<List<AudioDevice>> audioDevices() async {

@@ -45,9 +45,18 @@ abstract interface class CoreApi {
   Future<CaptureContent> captureContent();
 
   /// `capture.take`: captures [target] into the library. [copy] and [save]
-  /// override the after-capture settings when given. Every front-end then
-  /// receives [CaptureFinished] and [LibraryChanged], or [CaptureFailed].
-  Future<CaptureItem> take(CaptureTarget target, {bool? copy, bool? save});
+  /// override the after-capture settings when given, [cursor] overrides
+  /// [Settings.stillCursor] (the system pointer in the picture) and [edit]
+  /// [Settings.openEditorAfterStill]. Every front-end then receives
+  /// [LibraryChanged] and [CaptureFinished] (then [UiRequested]
+  /// `editor.open` when [edit] resolves true), or [CaptureFailed].
+  Future<CaptureItem> take(
+    CaptureTarget target, {
+    bool? copy,
+    bool? save,
+    bool? cursor,
+    bool? edit,
+  });
 
   /// `library.list`: a page of the library, newest first.
   Future<LibraryPage> libraryList(LibraryQuery query);
@@ -80,16 +89,20 @@ abstract interface class CoreApi {
   /// following [recordStart] is quick. Idempotent; dropped after 30 s unused.
   Future<void> recordPrepare({CaptureTarget? target});
 
-  /// `record.start` (91): starts recording [target]. [mic], [systemAudio]
-  /// and [countdownS] override the settings when given. Every front-end
-  /// then receives [RecordStateChanged]; if it cannot start, [RecordFailed].
-  /// `busy` while one is running, `disk_full` under 2 GB free,
-  /// `permission_denied` without Screen Recording.
+  /// `record.start` (91): starts recording [target]. [mic], [systemAudio],
+  /// [countdownS], [cursor] ([Settings.recordCursor]: whether the edit draws
+  /// the pointer) and [edit] ([Settings.openEditorAfterRecording]) override
+  /// the settings when given. Every front-end then receives
+  /// [RecordStateChanged]; if it cannot start, [RecordFailed]. `busy` while
+  /// one is running, `disk_full` under 2 GB free, `permission_denied`
+  /// without Screen Recording. It turns [recordMeter] off.
   Future<RecordingState> recordStart(
     CaptureTarget target, {
     bool? mic,
     bool? systemAudio,
     int? countdownS,
+    bool? cursor,
+    bool? edit,
   });
 
   /// `record.pause` (92). `not_recording` with none running.
@@ -122,6 +135,13 @@ abstract interface class CoreApi {
   /// (`Change(null)` follows the system default), while recording.
   /// `not_recording` with none running.
   Future<RecordingState> recordSetMic({bool? enabled, Change<String?>? device});
+
+  /// `record.meter` (101): with [on], opens the chosen microphone (nothing
+  /// is kept) and sends its level as [RecordLevels]; ask again within 60 s
+  /// to keep it on. Off with `on: false`, at [recordStart], or 60 s after
+  /// the last ask. `permission_denied`, with nothing opened, when the
+  /// microphone is not allowed. While a recording runs it opens nothing.
+  Future<void> recordMeter({required bool on});
 
   /// `audio.devices` (100): the audio inputs. Changes arrive as
   /// [AudioDevicesChanged].
