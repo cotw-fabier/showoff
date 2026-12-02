@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!--
+    ShowOff mark, construction source. An open hand, palm up, presenting a
+    butterfly. Original drawing in simple shapes.
+
+    This file is drawn with strokes so it stays editable. The white "cut"
+    strokes are not part of the mark: build.py subtracts each one from the
+    fingers behind it so the gaps become real transparent space, unions the
+    hand, then flattens everything into plain filled paths for
+    showoff_flutter/assets/brand/mark.svg. Viewed directly, this file only
+    looks right on a white background.
+
+    Fixed colours the build relies on:
+      #8E8E93  hand (recoloured to a light neutral in the app icon)
+      #F5C542  butterfly-yellow, wings
+      #C8901A  the one darker tone, body and antennae
+    The ids are referenced by build.py.
+  -->
+
+  <!-- Everything is drawn a little off centre and nudged into place here. -->
+  <g id="mark" transform="translate(-6,-8)">
+
+  <!-- Three fingers, back to front, curling up a little at the tips. Each
+       finger is the same curve moved 9 right and 15 up from the one in
+       front of it, so the fingertips step back along the curl. Each front
+       finger has a "cut" twin, 3.5 wider on each side, that build.py
+       subtracts from the fingers behind it to open the gaps. -->
+  <path id="finger1" d="M104,171 L138,171 C180,175 212,174 224,160" fill="none" stroke="#8E8E93" stroke-width="22" stroke-linecap="round"/>
+  <path id="cut2" d="M104,186 L129,186 C171,190 203,189 215,175" fill="none" stroke="#FFFFFF" stroke-width="30" stroke-linecap="round"/>
+  <path id="finger2" d="M104,186 L129,186 C171,190 203,189 215,175" fill="none" stroke="#8E8E93" stroke-width="23" stroke-linecap="round"/>
+  <path id="cut3a" d="M104,201 L120,201 C162,205 194,204 206,190" fill="none" stroke="#FFFFFF" stroke-width="31" stroke-linecap="round"/>
+  <path id="cut3b" d="M104,201 L120,201 C162,205 194,204 206,190" fill="none" stroke="#FFFFFF" stroke-width="31" stroke-linecap="round"/>
+  <path id="finger3" d="M104,201 L120,201 C162,205 194,204 206,190" fill="none" stroke="#8E8E93" stroke-width="24" stroke-linecap="round"/>
+
+  <!-- Palm and wrist (covers the finger roots), then the thumb. -->
+  <path id="palm" d="M54,176 C80,176 100,168 118,162 C134,160 146,161 156,163 L161.5,215.2 C130,217 90,217 54,216 Z" fill="#8E8E93"/>
+  <path id="thumb" d="M80,186 C94,176 104,160 110,144" fill="none" stroke="#8E8E93" stroke-width="24" stroke-linecap="round"/>
+
+  <!-- A plain cuff, so the wrist ends on purpose. -->
+  <rect id="cuff" x="34" y="172" width="14" height="48" rx="5" fill="#8E8E93"/>
+
+  <!-- Butterfly, drawn upright around its body centre at 0,0, then placed. -->
+  <g id="butterfly" transform="translate(150,90) rotate(-10) scale(0.76)">
+    <path id="wings" fill="#F5C542" d="M5,-4 C10,-30 34,-52 58,-48 C68,-46 66,-28 56,-14 C46,-1 24,4 5,2 Z M5,7 C24,6 46,12 46,30 C46,44 32,50 22,42 C12,34 7,22 5,7 Z M-5,-4 C-10,-30 -34,-52 -58,-48 C-68,-46 -66,-28 -56,-14 C-46,-1 -24,4 -5,2 Z M-5,7 C-24,6 -46,12 -46,30 C-46,44 -32,50 -22,42 C-12,34 -7,22 -5,7 Z"/>
+    <rect id="body" x="-4.5" y="-26" width="9" height="60" rx="4.5" fill="#C8901A"/>
+    <path id="antennae" d="M-2,-22 C-5,-36 -10,-44 -18,-50 M2,-22 C5,-36 10,-44 18,-50" fill="none" stroke="#C8901A" stroke-width="5" stroke-linecap="round"/>
+  </g>
+  </g>
+</svg>
