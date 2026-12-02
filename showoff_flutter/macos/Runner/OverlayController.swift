@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Carbon.HIToolbox
 import QuartzCore
 import SwiftUI
@@ -171,13 +172,14 @@ final class OverlayController {
       container.addSubview(host)
       panel.contentView = container
       let tipController = FloatTipController(window: panel, hosting: host, model: tips)
-      tips.resized = { [weak self] size in self?.placeBar(index, size: size) }
+      tips.resized = { [weak self] _ in self?.refitBars() }
       let slot = Slot(
         screen: screen, displayID: screen.displayID, panel: panel, view: view, bar: host, tips: tips,
         tipController: tipController)
       return slot
     }
     for index in slots.indices { placeBar(index, size: slots[index].bar.fittingSize) }
+    barChanges = bar.objectWillChange.sink { [weak self] _ in self?.refitBars() }
     render()
     for slot in slots {
       slot.panel.alphaValue = 0
@@ -197,6 +199,25 @@ final class OverlayController {
       }
     }
   }
+
+  /// Every bar takes its content's size again, one runloop turn on (after
+  /// SwiftUI has laid the change out). The size a bar reports for itself can
+  /// be capped at its host's old width, which left a control that appeared
+  /// later (Record, the video options) outside the host, where clicks fell
+  /// through to the selection underneath. `fittingSize` is the true size.
+  private func refitBars() {
+    guard !refitPending else { return }
+    refitPending = true
+    DispatchQueue.main.async { [weak self] in
+      MainActor.assumeIsolated {
+        guard let self else { return }
+        self.refitPending = false
+        for index in self.slots.indices { self.placeBar(index, size: self.slots[index].bar.fittingSize) }
+      }
+    }
+  }
+  private var refitPending = false
+  private var barChanges: AnyCancellable?
 
   /// The bar at the bottom centre of its display, above the Dock.
   private func placeBar(_ index: Int, size: CGSize) {
@@ -331,6 +352,7 @@ final class OverlayController {
     DispatchQueue.main.async { [weak self] in
       MainActor.assumeIsolated {
         guard let self, self.isOpen, self.session == current, self.held != nil else { return }
+        self.trace("record at \(self.barRect("record", in: self.barSlot) ?? .zero) in bar \(self.slots[self.barSlot].bar.frame)")
         if FloatAppearance.shared.reduceMotion {
           self.flashBorder()
         } else if let rect = self.barRect("record", in: self.barSlot) {
