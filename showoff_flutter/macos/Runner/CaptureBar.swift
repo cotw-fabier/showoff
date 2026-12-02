@@ -141,17 +141,19 @@ private struct CaptureBarPanel: View {
         FloatSeparator()
         group {
           micControl
-          button(.systemAudio, icon: .volume, name: "System audio", value: state.options.systemAudio ? "on" : "off")
+          button(
+            .systemAudio, icon: state.options.systemAudio ? .volume : .volumeOff, name: "System audio",
+            value: state.options.systemAudio ? "on" : "off")
         }
       }
       if controls.contains(.pointer) {
         FloatSeparator()
         group {
           button(
-            .pointer, icon: .select, name: state.isVideo ? "Show the pointer" : "Include the pointer",
-            value: state.pointer ? "on" : "off")
+            .pointer, icon: state.pointer ? .select : .pointerOff,
+            name: state.isVideo ? "Show the pointer" : "Include the pointer", value: state.pointer ? "on" : "off")
           button(
-            .timer, icon: .fade, name: state.isVideo ? "Countdown" : "Delay",
+            .timer, icon: .timer, name: state.isVideo ? "Countdown" : "Delay",
             label: CaptureBarState.timerLabel(state.timerS))
           button(.edit, icon: .drawing, name: "Open in the editor", value: state.edit ? "on" : "off")
         }

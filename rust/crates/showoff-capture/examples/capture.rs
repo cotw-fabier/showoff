@@ -188,6 +188,7 @@ async fn stills(backend: &MacBackend, out: &Path, color: ColorSpace) -> Res<()> 
     let opts = StillOptions {
         shadow: true,
         color,
+        ..StillOptions::default()
     };
     let mut jobs: Vec<(String, Target, StillOptions)> = Vec::new();
     for d in &content.displays {

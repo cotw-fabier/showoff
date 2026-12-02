@@ -224,13 +224,10 @@ impl CaptureService for RealCapture {
                 },
                 StillTarget::Window { window } => showoff_capture::Target::Window { window },
             };
-            // Wave 20261202082141: `showoff_capture::StillOptions` has no
-            // pointer switch yet (notes -1, Request 1); until it does, a
-            // still asked for with the pointer is taken without it.
-            if cursor {
-                log::info!("capture: the pointer in stills needs showoff-capture support");
-            }
-            let options = StillOptions::default();
+            let options = StillOptions {
+                cursor,
+                ..StillOptions::default()
+            };
             let still = showoff_capture::still(&target, &options)
                 .await
                 .map_err(capture_error)?;

@@ -116,6 +116,12 @@ enum ShowOffIcon: String, CaseIterable {
   case micOff
   /// System audio.
   case volume
+  /// System audio off.
+  case volumeOff
+  /// The pointer left out.
+  case pointerOff
+  /// Delay or countdown before a capture.
+  case timer
   /// Listen back.
   case headphones
   /// Drawing on the screen.
@@ -217,6 +223,9 @@ enum ShowOffIcon: String, CaseIterable {
     case .mic: return (0xE118, "mic")
     case .micOff: return (0xE119, "mic-off")
     case .volume: return (0xE1AB, "volume-2")
+    case .volumeOff: return (0xE1AC, "volume-x")
+    case .pointerOff: return (0xE5E7, "mouse-pointer-ban")
+    case .timer: return (0xE1E0, "timer")
     case .headphones: return (0xE0F1, "headphones")
     case .drawing: return (0xE1F9, "pencil")
     case .select: return (0xE1C3, "mouse-pointer-2")

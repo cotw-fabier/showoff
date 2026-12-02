@@ -246,6 +246,21 @@ abstract final class ShowOffIcons {
     fontFamily: family,
   ); // volume-2
 
+  /// System audio off.
+  static const IconData volumeOff = IconData(
+    0xe1ac,
+    fontFamily: family,
+  ); // volume-x
+
+  /// The pointer left out.
+  static const IconData pointerOff = IconData(
+    0xe5e7,
+    fontFamily: family,
+  ); // mouse-pointer-ban
+
+  /// Delay or countdown before a capture.
+  static const IconData timer = IconData(0xe1e0, fontFamily: family); // timer
+
   /// Listen back.
   static const IconData headphones = IconData(
     0xe0f1,
@@ -396,6 +411,9 @@ abstract final class ShowOffIcons {
     'mic': mic,
     'micOff': micOff,
     'volume': volume,
+    'volumeOff': volumeOff,
+    'pointerOff': pointerOff,
+    'timer': timer,
     'headphones': headphones,
     'drawing': drawing,
     'select': select,

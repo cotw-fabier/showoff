@@ -136,6 +136,34 @@ struct Shot {
     /// Window captures only.
     shadow: Option<bool>,
     color: ColorSpace,
+    /// Draw the pointer.
+    cursor: bool,
+}
+
+impl Shot {
+    /// A display or region capture of `w` by `h` pixels.
+    fn display(w: u32, h: u32, source_rect: Option<CGRect>, opts: &StillOptions) -> Self {
+        Self {
+            width_px: w,
+            height_px: h,
+            source_rect,
+            shadow: None,
+            color: opts.color,
+            cursor: opts.cursor,
+        }
+    }
+
+    /// A window capture of `w` by `h` pixels, with or without its shadow.
+    fn window(w: u32, h: u32, shadow: bool, opts: &StillOptions) -> Self {
+        Self {
+            width_px: w,
+            height_px: h,
+            source_rect: None,
+            shadow: Some(shadow),
+            color: opts.color,
+            cursor: opts.cursor,
+        }
+    }
 }
 
 impl MacBackend {
@@ -234,13 +262,14 @@ impl MacBackend {
         })
     }
 
-    /// Runs one ScreenCaptureKit screenshot and wraps the resulting surface.
-    async fn shoot(filter: &SCContentFilter, shot: &Shot) -> Result<Surface, CaptureError> {
+    /// The screenshot configuration for `shot`. Builds an object only; does
+    /// not touch the screen.
+    fn configure(shot: &Shot) -> Result<SCStreamConfiguration, CaptureError> {
         let mut config = SCStreamConfiguration::new()
             .with_width(shot.width_px)
             .with_height(shot.height_px)
             .with_pixel_format(PixelFormat::BGRA)
-            .with_shows_cursor(false)
+            .with_shows_cursor(shot.cursor)
             .with_scales_to_fit(false);
         if let Some(rect) = shot.source_rect {
             config.set_source_rect(rect);
@@ -263,7 +292,12 @@ impl MacBackend {
                 .set_should_be_opaque(false)
                 .map_err(|e| CaptureError::Backend(e.to_string()))?;
         }
+        Ok(config)
+    }
 
+    /// Runs one ScreenCaptureKit screenshot and wraps the resulting surface.
+    async fn shoot(filter: &SCContentFilter, shot: &Shot) -> Result<Surface, CaptureError> {
+        let config = Self::configure(shot)?;
         let fut = AsyncSCScreenshotManager::capture_sample_buffer(filter, &config);
         let sample = tokio::time::timeout(CALL_TIMEOUT, fut)
             .await
@@ -296,7 +330,7 @@ impl MacBackend {
         cached: &Cached,
         display: u32,
         region: Option<&Rect>,
-        color: ColorSpace,
+        opts: &StillOptions,
     ) -> Result<(Surface, f64), CaptureError> {
         // Geometry is read live, not from the cache: a mode change between
         // the fetch and now must not produce a scaled image.
@@ -321,13 +355,7 @@ impl MacBackend {
             )
         });
         let filter = Self::display_filter(cached, display)?;
-        let shot = Shot {
-            width_px: px.w,
-            height_px: px.h,
-            source_rect,
-            shadow: None,
-            color,
-        };
+        let shot = Shot::display(px.w, px.h, source_rect, opts);
         Ok((Self::shoot(&filter, &shot).await?, info.scale))
     }
 
@@ -364,13 +392,12 @@ impl MacBackend {
             // (measured, see the package notes). So: capture with room to
             // spare, then cut the transparent remainder off.
             let margin = points_to_pixels(SHADOW_ALLOWANCE_PT, scale);
-            let shot = Shot {
-                width_px: frame_w.saturating_add(margin),
-                height_px: frame_h.saturating_add(margin),
-                source_rect: None,
-                shadow: Some(true),
-                color: opts.color,
-            };
+            let shot = Shot::window(
+                frame_w.saturating_add(margin),
+                frame_h.saturating_add(margin),
+                true,
+                opts,
+            );
             let roomy = Self::shoot(&filter, &shot).await?;
             match roomy.alpha_bounds()? {
                 Some(bounds) => roomy.crop(bounds)?,
@@ -383,13 +410,7 @@ impl MacBackend {
                 })?,
             }
         } else {
-            let shot = Shot {
-                width_px: frame_w,
-                height_px: frame_h,
-                source_rect: None,
-                shadow: Some(false),
-                color: opts.color,
-            };
+            let shot = Shot::window(frame_w, frame_h, false, opts);
             Self::shoot(&filter, &shot).await?
         };
         let displays: Vec<DisplayInfo> = sys::displays()
@@ -417,7 +438,7 @@ impl MacBackend {
         let cached = self.objects_for(target, fresh).await?;
         let (surface, scale, source) = match *target {
             Target::Display { display } => {
-                let (s, scale) = Self::display_shot(&cached, display, None, opts.color).await?;
+                let (s, scale) = Self::display_shot(&cached, display, None, opts).await?;
                 let source = Source {
                     kind: SourceKind::Display,
                     app: None,
@@ -427,8 +448,7 @@ impl MacBackend {
                 (s, scale, source)
             }
             Target::Region { display, rect } => {
-                let (s, scale) =
-                    Self::display_shot(&cached, display, Some(&rect), opts.color).await?;
+                let (s, scale) = Self::display_shot(&cached, display, Some(&rect), opts).await?;
                 let source = Source {
                     kind: SourceKind::Region,
                     app: None,
@@ -721,5 +741,48 @@ impl CaptureBackend for MacBackend {
         let target = Target::Display { display };
         let still = self.still(&target, &StillOptions::default()).await?;
         Ok(still.surface)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every kind of shot a still can take: whole display, region (also what
+    /// the last region resolves to), window with and without its shadow.
+    fn shots(opts: &StillOptions) -> Vec<(&'static str, Shot)> {
+        vec![
+            ("display", Shot::display(200, 100, None, opts)),
+            (
+                "region",
+                Shot::display(40, 30, Some(CGRect::new(10.0, 10.0, 20.0, 15.0)), opts),
+            ),
+            ("window + shadow", Shot::window(240, 140, true, opts)),
+            ("window", Shot::window(200, 100, false, opts)),
+        ]
+    }
+
+    // Builds configurations only; nothing is captured.
+    #[test]
+    fn every_kind_of_still_takes_the_pointer_switch() {
+        for cursor in [false, true] {
+            let opts = StillOptions {
+                cursor,
+                ..StillOptions::default()
+            };
+            for (kind, shot) in shots(&opts) {
+                let config = MacBackend::configure(&shot).unwrap();
+                assert_eq!(config.shows_cursor(), cursor, "{kind}, cursor {cursor}");
+            }
+        }
+    }
+
+    #[test]
+    fn stills_leave_the_pointer_out_by_default() {
+        assert!(!StillOptions::default().cursor);
+        for (kind, shot) in shots(&StillOptions::default()) {
+            let config = MacBackend::configure(&shot).unwrap();
+            assert!(!config.shows_cursor(), "{kind}");
+        }
     }
 }

@@ -167,6 +167,9 @@ pub struct StillOptions {
     pub shadow: bool,
     /// Colour space to convert the pixels to.
     pub color: ColorSpace,
+    /// Draw the pointer into the image, for every target kind. Off by
+    /// default.
+    pub cursor: bool,
 }
 
 impl Default for StillOptions {
@@ -174,6 +177,7 @@ impl Default for StillOptions {
         Self {
             shadow: true,
             color: ColorSpace::Srgb,
+            cursor: false,
         }
     }
 }
