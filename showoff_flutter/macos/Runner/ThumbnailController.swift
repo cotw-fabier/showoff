@@ -9,7 +9,8 @@ import AppKit
 ///   edited recording that is its latest export if it is newer than the last
 ///   edit, else the recording (wave 20261130221546, decision 12).
 /// - A click asks Dart to open the editor (`ui.request editor.open`), for a
-///   still or a recording alike (wave 20261130221546, decision 12).
+///   still or a recording alike (wave 20261130221546, decision 12). The Edit
+///   button, first in the row, and `⌘E` do the same (wave 20261202082141).
 /// - A finished export is shown here too (`showExport`): the drag hands over
 ///   the exported file and a click shows it in Finder. That is the export's
 ///   completion notice; it needs no notification permission.
@@ -40,7 +41,7 @@ final class ThumbnailController: NSObject, NSDraggingSource {
   private var dragging = false
 
   static let keyMap: [(name: String, accelerator: String)] = [
-    ("copy", "cmd+KeyC"), ("save", "cmd+KeyS"), ("reveal", "cmd+KeyR"), ("delete", "cmd+Backspace"),
+    ("edit", "cmd+KeyE"), ("copy", "cmd+KeyC"), ("save", "cmd+KeyS"), ("reveal", "cmd+KeyR"), ("delete", "cmd+Backspace"),
   ]
 
   init(client: CoreClient) {
@@ -196,7 +197,7 @@ final class ThumbnailController: NSObject, NSDraggingSource {
   // MARK: Actions
 
   enum Action: String {
-    case copy, save, reveal, delete
+    case edit, copy, save, reveal, delete
   }
 
   /// A `hotkey.pressed` id. Returns false if it is not one of the thumbnail's.
@@ -208,9 +209,11 @@ final class ThumbnailController: NSObject, NSDraggingSource {
 
   func perform(_ action: Action) {
     guard let capture = item, exportPath == nil else { return }
+    if action == .edit { return clicked() }
     Task {
       do {
         switch action {
+        case .edit: break
         case .copy:
           let _: ExportReply = try await client.call(.exportRun, ExportRequest(id: capture.id, destination: "clipboard"))
           finish("Copied")
@@ -354,7 +357,8 @@ final class ThumbnailView: NSView {
   private let note = NSTextField(wrappingLabelWithString: "")
   private let play = NSImageView()
   private let actions = NSView()
-  private let hint = NSTextField(labelWithString: "\u{2318}C copy   \u{2318}S save   \u{2318}R reveal   \u{2318}\u{232B} delete")
+  private let hint = NSTextField(
+    labelWithString: "\u{2318}E edit  \u{2318}C copy  \u{2318}S save  \u{2318}R reveal  \u{2318}\u{232B} delete")
   private var downPoint: NSPoint?
   private var dragStarted = false
 
@@ -362,7 +366,8 @@ final class ThumbnailView: NSView {
   // user's picture, not of chrome.
   static let defaultSize = CGSize(width: 240, height: 150)
   static let maxSize = CGSize(width: 260, height: 170)
-  static let minSize = CGSize(width: 200, height: 96)
+  /// Wide enough for the key hint line over five buttons.
+  static let minSize = CGSize(width: 256, height: 96)
   /// A message in place of a picture.
   static let messageSize = CGSize(width: 300, height: 64)
 
@@ -426,7 +431,7 @@ final class ThumbnailView: NSView {
     actions.addSubview(hint)
 
     let specs: [(ShowOffIcon, String, ThumbnailController.Action, String)] = [
-      (.copy, "Copy", .copy, "\u{2318}C"), (.save, "Save", .save, "\u{2318}S"),
+      (.drawing, "Edit", .edit, "\u{2318}E"), (.copy, "Copy", .copy, "\u{2318}C"), (.save, "Save", .save, "\u{2318}S"),
       (.reveal, "Reveal in Finder", .reveal, "\u{2318}R"), (.trash, "Delete", .delete, "\u{2318}\u{232B}"),
     ]
     for (index, spec) in specs.enumerated() {
@@ -478,10 +483,11 @@ final class ThumbnailView: NSView {
     hint.sizeToFit()
     hint.frame = NSRect(
       x: 0, y: bounds.height - hint.frame.height - Tok.Spacing.sm, width: bounds.width, height: hint.frame.height)
-    // Float tool buttons: 28 by 28, 16 pt apart.
+    // Float tool buttons: 28 by 28, 12 pt apart (16 when there is room).
     let buttons = actions.subviews.compactMap { $0 as? NSButton }
     let side = Tok.Floats.toolButton
-    let step = side + Tok.Spacing.lg
+    let wide = (side + Tok.Spacing.lg) * CGFloat(buttons.count) <= bounds.width - Tok.Spacing.sm
+    let step = side + (wide ? Tok.Spacing.lg : Tok.Spacing.md)
     let start = bounds.midX - step * CGFloat(buttons.count - 1) / 2
     for (index, button) in buttons.enumerated() {
       button.frame = NSRect(x: start + step * CGFloat(index) - side / 2, y: bounds.midY - side / 2, width: side, height: side)
@@ -556,7 +562,7 @@ final class ThumbnailView: NSView {
   }
 
   @objc private func buttonPressed(_ sender: NSButton) {
-    let all: [ThumbnailController.Action] = [.copy, .save, .reveal, .delete]
+    let all: [ThumbnailController.Action] = [.edit, .copy, .save, .reveal, .delete]
     controller?.perform(all[sender.tag])
   }
 

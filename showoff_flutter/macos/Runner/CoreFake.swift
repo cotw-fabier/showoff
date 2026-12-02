@@ -94,6 +94,14 @@ import IOSurface
 // kept the strokes), `liveclear`, `liveundo`, `livestop`.
 //   SHOWOFF_SWIFT_FAKE_SCRIPT="1=live,2=liveshapes,3=livestroke,5=livegeom:120:40,7=livehide,8=livegeom:0:0,9=livepoint,10=livelaser,12=liveclear,13=livestop,14=quit"
 //
+// The capture bar (wave 20261202082141): the new settings with their
+// defaults; `capture.take {edit}` and `record.start {edit}` (absent: the
+// `open_editor_after_*` settings) send `capture.finished` / `record.finished`
+// with `opened_editor` and then `ui.requested editor.open`. `cursor` is
+// accepted and ignored (nothing is captured). `record.meter {on}` sends
+// made-up `record.levels {mic_dbfs}` 15 times a second while on, refused
+// with `permission_denied` when SHOWOFF_SWIFT_FAKE_MIC is not granted.
+//
 // Files go under SHOWOFF_DATA_DIR (or the temp directory) in `swift-fake/`.
 // Nothing touches the pasteboard, Finder or the real library.
 // ============================================================================
@@ -115,6 +123,10 @@ final class CoreFake {
     "shortcut_record_stop": NSNull(), "shortcut_record_pause": NSNull(), "shortcut_record_marker": NSNull(),
     "editor_cursor_size": 1.0, "editor_cursor_smoothing": 0.5, "editor_click_rings": true,
     "editor_hide_idle_cursor": false, "export_preset": "mp4-source",
+    // Wave 20261202082141 (the capture bar).
+    "open_editor_after_still": false, "open_editor_after_recording": false, "record_cursor": true,
+    "still_delay_s": 0, "still_cursor": false, "shortcut_screenshot_open": NSNull(),
+    "shortcut_record_open": NSNull(),
   ]
   private var micPermission = "granted"
   private var inputPermission = "granted"
@@ -126,6 +138,10 @@ final class CoreFake {
   private var rec: [String: Any]?
   private var recPhase = ""
   private var recTarget: [String: Any] = [:]
+  /// `record.meter` (wave 20261202082141).
+  private var meterTicker: Timer?
+  /// `record.start`'s `edit`, resolved against the setting.
+  private var recEdit = false
   private var recElapsedBefore: Double = 0  // seconds recorded before the current segment
   private var recSegmentStart: Date?
   private var recCountdownEnd: Date?
@@ -287,7 +303,9 @@ final class CoreFake {
     case .captureSnapshot:
       snapshot(id, display: (request["display"] as? NSNumber)?.uint32Value ?? 0)
     case .captureTake:
-      take(id, target: request["target"] as? [String: Any] ?? [:])
+      take(
+        id, target: request["target"] as? [String: Any] ?? [:],
+        edit: request["edit"] as? Bool ?? settings["open_editor_after_still"] as? Bool ?? false)
     case .libraryList:
       let limit = (request["limit"] as? Int) ?? 50
       ok(id, ["items": Array(items.prefix(limit)), "total": items.count])
@@ -384,6 +402,20 @@ final class CoreFake {
       let mic = (rec?["mic"] as? [String: Any])?["enabled"] as? Bool ?? false
       endRecording()
       recordStart(id, request: ["target": target, "mic": mic])
+    case .recordMeter:
+      // Wave 20261202082141: made-up `record.levels` (mic only) while on;
+      // refused as the core does when the microphone is not allowed.
+      meterTicker?.invalidate()
+      meterTicker = nil
+      guard request["on"] as? Bool == true else { return ok(id, [:]) }
+      guard micPermission == "granted" else { return fail(id, "permission_denied", "record.meter: microphone") }
+      ok(id, [:])
+      guard rec == nil else { return }
+      meterTicker = Timer.scheduledTimer(withTimeInterval: 1.0 / 15, repeats: true) { [weak self] _ in
+        MainActor.assumeIsolated {
+          self?.event("record.levels", ["mic_dbfs": Double.random(in: -45 ... -8)])
+        }
+      }
     case .audioDevices:
       ok(id, ["inputs": devices])
     case .exportPresets:
@@ -762,6 +794,8 @@ final class CoreFake {
 
   private func recordStart(_ id: UInt64, request: [String: Any]) {
     guard rec == nil else { return fail(id, "busy", "a recording is already running") }
+    meterTicker?.invalidate()  // record.start turns the meter off.
+    meterTicker = nil
     guard permission == "granted" else { return fail(id, "permission_denied", "Screen Recording is not granted") }
     var target = request["target"] as? [String: Any] ?? [:]
     if target["kind"] as? String == "last_region" {
@@ -808,6 +842,7 @@ final class CoreFake {
       "keys": (settings["record_keys"] as? Bool ?? false) && inputPermission == "granted",
     ]
     recTarget = target
+    recEdit = request["edit"] as? Bool ?? settings["open_editor_after_recording"] as? Bool ?? false
     recMarkers = []
     recElapsedBefore = 0
     if countdown > 0 {
@@ -879,9 +914,11 @@ final class CoreFake {
         event("record.state", ["state": NSNull()])
         var finished: [String: Any] = [
           "item": item, "copied": settings["copy_after_capture"] as? Bool ?? true, "reason": reason,
+          "opened_editor": recEdit,
         ]
         if settings["save_after_capture"] as? Bool == true { finished["saved_path"] = item["media_path"] }
         event("record.finished", finished)
+        if recEdit { event("ui.requested", ["action": "editor.open", "args": ["id": item["id"] ?? ""]]) }
         event("library.changed", ["reason": "added", "id": item["id"] ?? ""])
       }
     }
@@ -1144,7 +1181,7 @@ final class CoreFake {
 
   // MARK: Capture
 
-  private func take(_ id: UInt64, target: [String: Any]) {
+  private func take(_ id: UInt64, target: [String: Any], edit: Bool) {
     guard permission == "granted" else {
       fail(id, "permission_denied", "Screen Recording is not granted")
       event("capture.failed", ["code": "permission_denied", "message": "Screen Recording is not granted"])
@@ -1213,7 +1250,12 @@ final class CoreFake {
     ]
     items.insert(item, at: 0)
     ok(id, item)
-    event("capture.finished", ["item": item, "copied": settings["copy_after_capture"] as? Bool ?? true])
+    // Wave 20261202082141: `edit` (or `open_editor_after_still`) asks for
+    // the editor right after, and the thumbnail is skipped.
+    event(
+      "capture.finished",
+      ["item": item, "copied": settings["copy_after_capture"] as? Bool ?? true, "opened_editor": edit])
+    if edit { event("ui.requested", ["action": "editor.open", "args": ["id": itemId]]) }
     event("library.changed", ["reason": "added", "id": itemId])
   }
 

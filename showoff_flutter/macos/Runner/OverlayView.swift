@@ -2,15 +2,10 @@ import AppKit
 import IOSurface
 import QuartzCore
 
-enum OverlayMode: String {
-  case region, window, display
-}
-
 /// Everything one display's overlay shows, computed by `OverlayController`.
 /// Rects and points are in the view's coordinates (points, y up).
 struct OverlayViewState: Equatable {
-  var mode: OverlayMode = .region
-  /// Video mode (`V`): the selection starts a recording.
+  /// Video mode (`V`): the selection arms a recording.
   var video = false
   /// Pick mode (wave 20261201054417): the selection becomes a show scene.
   var pick = false
@@ -21,8 +16,8 @@ struct OverlayViewState: Equatable {
   var readout: String?
   /// Name of the hovered window or display, drawn inside the hole.
   var tag: String?
-  /// A second legend line: what the mouse does in this mode, or a problem.
-  var hint: String = ""
+  /// An armed region: resize handles on the hole (wave 20261202082141).
+  var handles = false
 }
 
 /// Marks drawn straight onto the frozen screen to measure it: the dim, the
@@ -37,8 +32,8 @@ enum OverlayInk {
   static let benchPatch = CGColor(red: 1, green: 0, blue: 1, alpha: 1)
 }
 
-/// A label on the float backing (the No Bare Pixels Rule): the tooltip's
-/// shape by default, the float panel's for the legend.
+/// A label on the float backing (the No Bare Pixels Rule), in the
+/// tooltip's shape.
 final class PillLabel: CALayer {
   private let text = CATextLayer()
   private var inset = CGSize(width: Tok.Floats.tooltipPaddingH, height: Tok.Floats.tooltipPaddingV)
@@ -59,12 +54,6 @@ final class PillLabel: CALayer {
 
   /// Control with tabular digits: pixel sizes and coordinates do not jitter.
   static let font = Tok.Typography.control.nsDigitsFont()
-
-  /// The float panel's shape (the legend) instead of the tooltip's.
-  func usePanelShape() {
-    radius = Tok.Floats.radius
-    inset = CGSize(width: Tok.Spacing.md, height: Tok.Floats.padding)
-  }
 
   func set(_ plain: String) {
     set(NSAttributedString(string: plain, attributes: [.font: Self.font, .foregroundColor: Tok.Colors.floatText.ns]))
@@ -214,8 +203,15 @@ final class OverlayView: NSView {
   private let vLine = CALayer()
   private let readout: PillLabel
   private let tagLabel: PillLabel
-  private let legend: PillLabel
+  /// The armed region's resize handles.
+  private let handleLayer = CAShapeLayer()
+  /// The capture bar's arrival ring (`CaptureBarPulse`), under the bar.
+  let ring = CAShapeLayer()
   private var state: OverlayViewState?
+
+  /// A resize handle's square, and the grace around it for the mouse.
+  static let handleSide: CGFloat = 8
+  static let handleSlop: CGFloat = 4
 
   override var acceptsFirstResponder: Bool { false }
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -226,7 +222,6 @@ final class OverlayView: NSView {
     magnifier = MagnifierLayer(scale: scale)
     readout = PillLabel(scale: scale)
     tagLabel = PillLabel(scale: scale)
-    legend = PillLabel(scale: scale)
     super.init(frame: frame)
     let root = CALayer()
     root.contentsScale = scale
@@ -249,11 +244,18 @@ final class OverlayView: NSView {
       line.backgroundColor = OverlayInk.crosshair
       root.addSublayer(line)
     }
+    handleLayer.fillColor = OverlayInk.selection
+    handleLayer.strokeColor = Tok.Colors.textLight.cgColor
+    handleLayer.lineWidth = 1
+    handleLayer.contentsScale = scale
+    handleLayer.frame = bounds
+    root.addSublayer(handleLayer)
     root.addSublayer(tagLabel)
     root.addSublayer(readout)
-    root.addSublayer(legend)
-    legend.usePanelShape()
     root.addSublayer(magnifier)
+    ring.contentsScale = scale
+    ring.opacity = 0
+    root.addSublayer(ring)
 
     if benchPatch {
       let patch = CALayer()
@@ -287,8 +289,8 @@ final class OverlayView: NSView {
       dim.path = path
     }
     if old?.video != new.video || old?.pick != new.pick || old == nil {
-      // Video mode: a Recording Red selection border, and the legend says
-      // so. Pick mode: the accent.
+      // Video mode: a Recording Red selection border (the bar says so too).
+      // Pick mode: the accent.
       border.strokeColor =
         new.pick
         ? MainActor.assumeIsolated { FloatAppearance.shared.accent.cgColor }
@@ -327,10 +329,16 @@ final class OverlayView: NSView {
       tagLabel.isHidden = true
     }
 
-    if old?.mode != new.mode || old?.hint != new.hint || old?.video != new.video || old?.pick != new.pick || old == nil {
-      legend.set(Self.legendText(mode: new.mode, video: new.video, pick: new.pick, hint: new.hint))
-      legend.isHidden = false
-      legend.position = CGPoint(x: bounds.midX, y: bounds.minY + 64 + legend.bounds.height / 2)
+    if old?.hole != new.hole || old?.handles != new.handles || old == nil {
+      if new.handles, let hole = new.hole {
+        let path = CGMutablePath()
+        for (_, square) in SelectionGeometry.handles(of: hole, side: Self.handleSide) {
+          path.addRect(square.insetBy(dx: 0.5, dy: 0.5))
+        }
+        handleLayer.path = path
+      } else {
+        handleLayer.path = nil
+      }
     }
   }
 
@@ -348,75 +356,6 @@ final class OverlayView: NSView {
     magnifier.update(pixelX: px, pixelY: py, displayPixels: pixels, cursor: point, in: bounds)
   }
 
-  /// The key map, as decided for wave 20261130153507, with `V` (still /
-  /// video) from wave 20261130195709. The first thing on the line says which
-  /// of the two a selection will make.
-  private static func legendText(mode: OverlayMode, video: Bool, pick: Bool, hint: String) -> NSAttributedString {
-    let keyFont = Tok.Typography.timecode.nsFont(weight: .semibold)
-    let labelFont = Tok.Typography.body.nsFont()
-    let out = NSMutableAttributedString()
-    let badgeFont = Tok.Typography.control.nsFont(weight: .bold)
-    let accent = MainActor.assumeIsolated { FloatAppearance.shared.accent.ns }
-    out.append(
-      NSAttributedString(
-        string: pick ? "\u{25CE} Choose scene" : video ? "\u{25CF} Record video" : "\u{25A2} Screenshot",
-        attributes: [
-          .font: badgeFont,
-          .foregroundColor: pick ? accent : video ? Tok.Colors.recordingRed.ns : Tok.Colors.floatText.ns,
-        ]))
-    func add(_ key: String, _ label: String, active: Bool = false, enabled: Bool = true) {
-      let colour: NSColor =
-        !enabled
-        ? Tok.Colors.floatSecondary.ns.withAlphaComponent(Tok.Floats.disabledOpacity) : active ? accent : Tok.Colors.floatText.ns
-      if out.length > 0 { out.append(NSAttributedString(string: "    ", attributes: [.font: labelFont])) }
-      out.append(NSAttributedString(string: key, attributes: [.font: keyFont, .foregroundColor: colour]))
-      out.append(
-        NSAttributedString(
-          string: " " + label,
-          attributes: [
-            .font: labelFont,
-            .foregroundColor: colour.withAlphaComponent(enabled ? 1 : Tok.Floats.disabledOpacity),
-          ]))
-    }
-    add("R", "Region", active: mode == .region)
-    add("W", "Window", active: mode == .window)
-    add("D", "Display", active: mode == .display)
-    add("L", "Last region")
-    add("Space", "Region / Window")
-    add("\u{21A9}", pick ? "Choose" : video ? "Record" : "Capture")
-    if !pick { add("V", video ? "Screenshot" : "Video") }
-    add("Esc", "Cancel")
-    if !hint.isEmpty {
-      out.append(
-        NSAttributedString(
-          string: "\n" + hint,
-          attributes: [.font: labelFont, .foregroundColor: Tok.Colors.floatSecondary.ns]))
-    }
-    let style = NSMutableParagraphStyle()
-    style.alignment = .center
-    style.lineSpacing = 3
-    out.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: out.length))
-    return out
-  }
-
-  /// DEBUG HOOK (wave 20261201211147): the legend in its three modes drawn
-  /// into PNGs (see `FloatSnapshot`), with no overlay opened.
-  @MainActor
-  static func debugSnapshotLegend() {
-    let cases: [(String, OverlayMode, Bool, Bool, String)] = [
-      ("legend", .region, false, false, "Drag to select. Hold Space to move, Shift to lock an axis."),
-      ("legend-video", .window, true, false, "Click the window to record, or press Return."),
-      ("legend-pick", .display, false, true, "Click the display for this scene, or press Return."),
-    ]
-    for (name, mode, video, pick, hint) in cases {
-      let label = PillLabel(scale: 2)
-      label.usePanelShape()
-      label.set(legendText(mode: mode, video: video, pick: pick, hint: hint))
-      label.isHidden = false
-      FloatSnapshot.write(layer: label, name: name)
-    }
-  }
-
   // MARK: Input. The panel is never key; the mouse still arrives.
 
   private func location(_ event: NSEvent) -> CGPoint { convert(event.locationInWindow, from: nil) }
@@ -432,7 +371,9 @@ final class OverlayView: NSView {
   override func mouseMoved(with event: NSEvent) { controller?.mouseMoved() }
   override func mouseDown(with event: NSEvent) { controller?.mouseDown(in: self, at: location(event)) }
   override func mouseDragged(with event: NSEvent) {
-    controller?.mouseDragged(in: self, at: location(event), shift: event.modifierFlags.contains(.shift))
+    controller?.mouseDragged(
+      in: self, at: location(event), shift: event.modifierFlags.contains(.shift),
+      option: event.modifierFlags.contains(.option))
   }
   override func mouseUp(with event: NSEvent) { controller?.mouseUp(in: self, at: location(event)) }
   override func rightMouseDown(with event: NSEvent) { controller?.close() }

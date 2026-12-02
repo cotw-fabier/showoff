@@ -51,6 +51,8 @@ enum CoreOp: UInt32 {
   case recordStatus = 98
   case recordSetMic = 99
   case audioDevices = 100
+  /// The microphone's level before a recording (wave 20261202082141).
+  case recordMeter = 101
   // Video editor (wave 20261130221546). The editor is Dart's; Swift lists the
   // codes so its view of the contract is complete, and uses none of them.
   case videoOpen = 110
@@ -227,6 +229,50 @@ enum CaptureTarget: Codable, Equatable {
 
 struct CaptureTakeRequest: Encodable {
   let target: CaptureTarget
+  /// Open it in the editor; absent means `open_editor_after_still` (wave
+  /// 20261202082141).
+  var edit: Bool? = nil
+  /// Capture with the system pointer shown; absent means `still_cursor`.
+  var cursor: Bool? = nil
+}
+
+/// `settings.set`: the keys to change, as a JSON object. A string value of
+/// nil is sent as JSON null (clears an optional setting).
+struct SettingsPatch: Encodable {
+  let values: [CaptureBarSetting]
+
+  private struct Key: CodingKey {
+    var stringValue: String
+    var intValue: Int? { nil }
+    init(stringValue: String) { self.stringValue = stringValue }
+    init?(intValue: Int) { nil }
+  }
+
+  func encode(to encoder: Encoder) throws {
+    var c = encoder.container(keyedBy: Key.self)
+    for value in values {
+      let key = Key(stringValue: value.key)
+      switch value {
+      case .bool(_, let b): try c.encode(b, forKey: key)
+      case .uint(_, let u): try c.encode(u, forKey: key)
+      case .string(_, let s):
+        if let s { try c.encode(s, forKey: key) } else { try c.encodeNil(forKey: key) }
+      }
+    }
+  }
+}
+
+extension CaptureBarOptions {
+  /// The bar's options from the settings, with the contract's defaults for
+  /// what an older core leaves out.
+  init(_ s: CoreSettings) {
+    self.init(
+      mic: s.recordMic ?? false, micDevice: s.recordMicDevice, systemAudio: s.recordSystemAudio ?? true,
+      recordCursor: s.recordCursor ?? true, stillCursor: s.stillCursor ?? false,
+      countdownS: s.recordCountdownS ?? 0, stillDelayS: s.stillDelayS ?? 0,
+      openEditorAfterStill: s.openEditorAfterStill ?? false,
+      openEditorAfterRecording: s.openEditorAfterRecording ?? false)
+  }
 }
 
 struct SnapshotRequest: Encodable {
@@ -318,6 +364,17 @@ struct CoreSettings: Codable {
   /// Diameter in points.
   var liveSpotlightSize: UInt32?
   var liveKeepInRecording: Bool?
+  // The capture bar (wave 20261202082141). Optional so an older core still
+  // decodes; `CaptureBarOptions(settings)` applies the contract's defaults.
+  var recordMicDevice: String?
+  var recordSystemAudio: Bool?
+  var recordCursor: Bool?
+  var openEditorAfterStill: Bool?
+  var openEditorAfterRecording: Bool?
+  var stillDelayS: UInt32?
+  var stillCursor: Bool?
+  var shortcutScreenshotOpen: String?
+  var shortcutRecordOpen: String?
 
   /// What Swift assumes until the core has answered `settings.get`.
   static let fallback = CoreSettings(primaryShortcut: "cmd+shift+2", showThumbnail: true)
@@ -389,6 +446,9 @@ struct CaptureFinished: Codable {
   let item: CaptureItem
   let copied: Bool?
   let savedPath: String?
+  /// The core asked for the editor (`ui.requested editor.open`) for this
+  /// capture: no thumbnail (wave 20261202082141). Absent from an older core.
+  var openedEditor: Bool? = nil
   /// `record.finished` only: "stopped" | "window_closed" | "display_removed" |
   /// "disk_low" | "stream_failed".
   var reason: String? = nil
@@ -447,6 +507,12 @@ struct RecordPrepareRequest: Encodable {
 struct RecordStartRequest: Encodable {
   let target: CaptureTarget
   var mic: Bool?
+  var systemAudio: Bool? = nil
+  var countdownS: UInt32? = nil
+  /// Draw the pointer in the edit (wave 20261202082141).
+  var cursor: Bool? = nil
+  /// Open the recording in the editor when it finishes.
+  var edit: Bool? = nil
 }
 
 /// `record.set_mic`. `device` is sent as JSON null for "system default",
@@ -467,6 +533,13 @@ struct SetMicRequest: Encodable {
     case .uid(let uid): try c.encode(uid, forKey: .device)
     }
   }
+}
+
+/// `record.meter`: while on, the core opens the chosen microphone and sends
+/// `record.levels` (`mic_dbfs` only); it turns itself off at `record.start`
+/// and 60 s after the last `{on: true}`.
+struct RecordMeterRequest: Encodable {
+  let on: Bool
 }
 
 struct MarkerReply: Codable {

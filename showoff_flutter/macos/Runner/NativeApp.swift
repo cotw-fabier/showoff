@@ -9,6 +9,11 @@ final class NativeApp {
   /// The id of the primary shortcut's registration. Dart used the same id in
   /// M0, so `already_exists` on register is treated as success.
   static let overlayHotkeyId = "capture.overlay"
+  /// The optional shortcuts that open the overlay in one kind (wave
+  /// 20261202082141, decision 11): `shortcut_screenshot_open` and
+  /// `shortcut_record_open`.
+  static let screenshotHotkeyId = "capture.overlay.screenshot"
+  static let videoHotkeyId = "capture.overlay.video"
 
   /// Time between ordering the overlay out and asking for the capture: none.
   /// The overlay stays on glass for up to 48 ms after it is ordered out, but
@@ -30,6 +35,12 @@ final class NativeApp {
   let live: LiveOverlayController
   private var settings = CoreSettings.fallback
   private var registeredShortcut: String?
+  /// The optional open shortcuts registered now, by id.
+  private var registeredOpen: [String: String] = [:]
+  private var openSyncing = false
+  private var openDirty = false
+  /// A delayed still's outline and countdown (decision 11).
+  let stillDelay: StillDelayController
   private var capturesInFlight = 0
   private var lastFailure: (code: String, at: Date)?
   private var bench: OverlayBench?
@@ -55,6 +66,7 @@ final class NativeApp {
     recovered = RecoveredNotice(client: client)
     show = ShowController(client: client)
     live = LiveOverlayController(client: client)
+    stillDelay = StillDelayController(client: client)
     show.accessibilityGranted = { [weak permission] in permission?.accessibilityGranted ?? false }
 
     if environment["SHOWOFF_BENCH"] != nil {
@@ -74,14 +86,17 @@ final class NativeApp {
           self.live.debugSnapshotToolbar()
           // Wave 20261201211147: the capture legend, the corner thumbnail
           // and the menu bar mark, drawn the same way.
-          OverlayView.debugSnapshotLegend()
+          // Wave 20261202082141: the capture bar in each state, instead.
+          OverlayController.debugSnapshotBar()
+          StillDelayController.debugSnapshot()
           self.thumbnail.debugSnapshot()
           StatusItemController.debugSnapshot()
         }
       }
     }
-    overlay.onCapture = { [weak self] target in self?.capture(target) }
-    overlay.onRecord = { [weak self] target in self?.record(target) }
+    overlay.onCapture = { [weak self] choice in self?.capture(choice) }
+    overlay.onRecord = { [weak self] request in self?.record(request) }
+    stillDelay.onFire = { [weak self] choice in self?.take(choice) }
     overlay.onVideoChosen = { [weak self] in self?.prepareRecorder() }
     // The capture overlay opens over a live annotation (decision 11) and
     // takes the plain keys while it is up.
@@ -97,9 +112,9 @@ final class NativeApp {
     live.onNotice = { [weak self] text in self?.thumbnail.showMessage(text) }
     statusItem.onAnnotate = { [weak self] in self?.live.toggleDrawing() }
     statusItem.onClearDrawings = { [weak self] in self?.live.clear() }
-    statusItem.onOpenOverlay = { [weak self] mode in self?.requestOverlay(mode) }
-    statusItem.onCaptureLastRegion = { [weak self] in self?.capture(.lastRegion) }
-    statusItem.onRecordVideo = { [weak self] in self?.requestOverlay(.region, video: true) }
+    statusItem.onOpenOverlay = { [weak self] mode in self?.requestOverlay(mode, kind: .screenshot) }
+    statusItem.onCaptureLastRegion = { [weak self] in self?.capture(CaptureChoice(target: .lastRegion)) }
+    statusItem.onRecordVideo = { [weak self] in self?.requestOverlay(nil, kind: .video) }
     statusItem.onStopRecording = { [weak self] in self?.recording.stop() }
     statusItem.onTogglePause = { [weak self] in self?.recording.togglePause() }
     statusItem.onMarker = { [weak self] in self?.recording.marker() }
@@ -144,6 +159,7 @@ final class NativeApp {
 
   func stop() {
     overlay.close()
+    stillDelay.cancel()
     thumbnail.dismiss()
     recording.leaveKeyMode()
     show.leaveKeyMode()
@@ -234,6 +250,8 @@ final class NativeApp {
     live.settings = settings
     recording.settings = settings
     show.settings = settings
+    overlay.settings = settings
+    syncOpenShortcuts()
     let wanted = settings.primaryShortcut
     guard wanted != registeredShortcut else { return }
     if registeredShortcut != nil {
@@ -251,17 +269,58 @@ final class NativeApp {
     }
   }
 
+  /// Registers `shortcut_screenshot_open` and `shortcut_record_open` as
+  /// the settings say (unbound by default), and drops ones that went away.
+  private func syncOpenShortcuts() {
+    guard !openSyncing else {
+      openDirty = true
+      return
+    }
+    openSyncing = true
+    Task {
+      repeat {
+        openDirty = false
+        var wanted: [String: String] = [:]
+        for (id, accelerator) in [
+          (Self.screenshotHotkeyId, settings.shortcutScreenshotOpen), (Self.videoHotkeyId, settings.shortcutRecordOpen),
+        ] {
+          if let accelerator, !accelerator.isEmpty, accelerator != settings.primaryShortcut { wanted[id] = accelerator }
+        }
+        for (id, accelerator) in registeredOpen where wanted[id] != accelerator {
+          try? await client.send(.hotkeyUnregister, HotkeyId(id: id))
+          registeredOpen[id] = nil
+        }
+        for (id, accelerator) in wanted where registeredOpen[id] == nil {
+          do {
+            try await client.send(.hotkeyRegister, HotkeyBinding(id: id, accelerator: accelerator))
+            registeredOpen[id] = accelerator
+          } catch let error as CoreError where error.code == "already_exists" {
+            registeredOpen[id] = accelerator
+          } catch {
+            NSLog("showoff: shortcut %@ (%@) not registered: %@", id, accelerator, String(describing: error))
+            thumbnail.showMessage("The shortcut \(accelerator) could not be registered. Another app may hold it.")
+          }
+        }
+      } while openDirty
+      openSyncing = false
+    }
+  }
+
   // MARK: Events
 
   private func handle(_ event: CoreEvent) {
     switch event {
     case .hotkeyPressed(let id, let at):
-      if id == Self.overlayHotkeyId {
+      if id == Self.overlayHotkeyId || id == Self.screenshotHotkeyId || id == Self.videoHotkeyId {
+        let kind: CaptureOpenKind =
+          id == Self.screenshotHotkeyId ? .screenshot : id == Self.videoHotkeyId ? .video : .remembered
         // While recording the primary shortcut is the HUD's key mode
         // (wave 20261130195709, decision 7), not a second capture; the same
         // during a show (wave 20261201054417, decision 9).
         if overlay.isOpen {
           overlay.close()
+        } else if stillDelay.isActive {
+          stillDelay.cancel()
         } else if show.isActive {
           show.toggleKeyMode()
           if show.keyModeActive { live.suspendKeys(for: ShowController.keyModeLifetime + 0.2) } else { live.resumeKeys() }
@@ -269,8 +328,10 @@ final class NativeApp {
           recording.toggleKeyMode()
           if recording.keyModeActive { live.suspendKeys(for: 3.2) } else { live.resumeKeys() }
         } else {
-          requestOverlay(.region)
+          requestOverlay(nil, kind: kind)
         }
+      } else if stillDelay.handleHotkey(id: id) {
+        // The delay's Esc.
       } else if !overlay.handleHotkey(id: id), !live.handleHotkey(id: id), !show.handleHotkey(id: id, atUnixUs: at),
         !recording.handleHotkey(id: id)
       {
@@ -283,7 +344,8 @@ final class NativeApp {
         FileHandle.standardError.write(Data(String(format: "showoff[swift] timing confirmed->finished %.1f ms\n", ms).utf8))
       }
       permission.markGranted()
-      if settings.showThumbnail { thumbnail.show(finished) }
+      // The core opened the editor for it (decision 6): no thumbnail.
+      if settings.showThumbnail, finished.openedEditor != true { thumbnail.show(finished) }
     case .captureFailed(let error):
       // A failure of a capture this side started is reported from its reply.
       if capturesInFlight == 0 { report(error) }
@@ -295,7 +357,7 @@ final class NativeApp {
       Task { await applySettings() }
     case .uiRequested(let action, let args):
       if action == "overlay.open" {
-        requestOverlay(args?.mode.flatMap(OverlayMode.init(rawValue:)) ?? .region)
+        requestOverlay(args?.mode.flatMap(OverlayMode.init(rawValue:)))
       } else if action == "import.pick" {
         // Dart's ⌘I and the status menu's Import… both come here; Swift
         // owns the panel and hands the paths to Dart (`FilesChannel`).
@@ -311,9 +373,12 @@ final class NativeApp {
       recording.apply(state)
     case .recordLevels(let mic, let system):
       recording.levels(mic: mic, system: system)
+      if !recording.isActive { overlay.levels(mic: mic) }
     case .recordFinished(let finished):
       let note = recording.finished(finished)
-      if settings.showThumbnail {
+      if finished.openedEditor == true {
+        if let note { thumbnail.showMessage(note) }
+      } else if settings.showThumbnail {
         thumbnail.show(finished, note: note)
       } else if let note {
         thumbnail.showMessage(note)
@@ -322,6 +387,7 @@ final class NativeApp {
       recording.failed(failure)
     case .audioDevices(let inputs):
       recording.devices(inputs)
+      overlay.devices(inputs)
     case .exportProgress(let job):
       statusItem.updateJob(job)
       if job.state == "done" { showExportDone(job) }
@@ -364,22 +430,24 @@ final class NativeApp {
 
   /// Open the overlay, or the permission prompt if a capture cannot work.
   /// The fast path makes no call to the core before the panels are shown.
-  func requestOverlay(_ mode: OverlayMode, video: Bool = false) {
+  /// `mode` nil is the target used last; `kind` as the shortcut says.
+  func requestOverlay(_ mode: OverlayMode?, kind: CaptureOpenKind = .remembered) {
     if permission.blocksCapture {
       Task {
-        if await permission.run() { openOverlay(mode, video: video) }
+        if await permission.run() { openOverlay(mode, kind: kind) }
       }
     } else {
-      openOverlay(mode, video: video)
+      openOverlay(mode, kind: kind)
     }
   }
 
-  private func openOverlay(_ mode: OverlayMode, video: Bool) {
+  private func openOverlay(_ mode: OverlayMode?, kind: CaptureOpenKind) {
     thumbnail.dismiss()
+    stillDelay.cancel()
     // The overlay's keys and the HUD's key mode overlap; one at a time.
     recording.leaveKeyMode()
     show.leaveKeyMode()
-    overlay.open(mode: mode, video: video)
+    overlay.open(mode: mode, kind: kind)
   }
 
   // MARK: Pick mode (wave 20261201054417)
@@ -426,12 +494,22 @@ final class NativeApp {
     }
   }
 
-  private func record(_ target: CaptureTarget) {
+  private func record(_ request: RecordStartRequest) {
     thumbnail.dismiss()
-    recording.start(target)
+    recording.start(request.target, request: request)
   }
 
-  private func capture(_ target: CaptureTarget) {
+  /// A confirmed still: now, or after the bar's delay (decision 11).
+  private func capture(_ choice: CaptureChoice) {
+    if choice.delayS > 0 {
+      thumbnail.dismiss()
+      stillDelay.start(choice)
+    } else {
+      take(choice)
+    }
+  }
+
+  private func take(_ choice: CaptureChoice) {
     capturesInFlight += 1
     thumbnail.dismiss()
     traceTimings()
@@ -441,7 +519,8 @@ final class NativeApp {
       if delay > 0 { try? await Task.sleep(nanoseconds: delay) }
       do {
         // The thumbnail is shown from `capture.finished`, whoever started it.
-        let _: CaptureItem = try await client.call(.captureTake, CaptureTakeRequest(target: target))
+        let request = CaptureTakeRequest(target: choice.target, edit: choice.edit, cursor: choice.cursor)
+        let _: CaptureItem = try await client.call(.captureTake, request)
       } catch {
         report((error as? CoreError) ?? CoreError(code: "internal", message: String(describing: error)))
       }

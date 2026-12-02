@@ -97,13 +97,15 @@ final class RecordingController {
   /// Start recording `target`: the permissions a first recording needs,
   /// then `record.start`. The HUD appears with the reply (or the first
   /// `record.state`, whichever comes first).
-  func start(_ target: CaptureTarget) {
+  /// `request` carries the capture bar's choices (wave 20261202082141);
+  /// without one the settings apply.
+  func start(_ target: CaptureTarget, request: RecordStartRequest? = nil) {
     Task {
-      var mic: Bool?
+      var start = request ?? RecordStartRequest(target: target)
       var note: String?
-      if settings.recordMic == true {
+      if start.mic ?? settings.recordMic == true {
         if !(await permission.ensureMicrophone()) {
-          mic = false
+          start.mic = false
           note = "Recording without the microphone: it is not allowed."
         }
       }
@@ -111,7 +113,7 @@ final class RecordingController {
         await permission.askInputMonitoringOnce()
       }
       do {
-        let started: RecordingState = try await client.call(.recordStart, RecordStartRequest(target: target, mic: mic))
+        let started: RecordingState = try await client.call(.recordStart, start)
         apply(started)
         if let note { show(note, error: true) }
       } catch {

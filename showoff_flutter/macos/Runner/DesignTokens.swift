@@ -188,6 +188,19 @@ enum DesignTokens {
     static let easeOut: (Float, Float, Float, Float) = (0.25, 1, 0.5, 1)
     /// The fastest a recording dot may pulse.
     static let slowestPulse: TimeInterval = 2
+    // The arrival pulse (section 1; wave 20261202082141, decision 10).
+    /// The float rises and fades in, ease out.
+    static let arrival: TimeInterval = 0.2
+    /// How far it rises, points.
+    static let arrivalRise: CGFloat = 8
+    /// Then one accent ring grows out from its border and fades.
+    static let ring: TimeInterval = 0.4
+    /// How far the ring grows out, points.
+    static let ringGrowth: CGFloat = 6
+    /// Reduce Motion: the border shows the accent this long instead.
+    static let reducedArrival: TimeInterval = 0.6
+    /// The latest the float may follow the overlay's first frame.
+    static let arrivalLatest: TimeInterval = 0.1
   }
 
   // MARK: Float components (section 5, "Floats" and "Tooltips and keycaps")
