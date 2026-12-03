@@ -391,6 +391,10 @@ one component drawn four ways.
   system shadow. Always dark.
 - **Tool button:** 28 by 28, 6 pt radius, 16-point icon in `float-text`.
   Hover is a 12 % white tint. Selected is an accent fill with a white icon.
+  Every control that is on or chosen uses this one selected look, options
+  as well as choices. A selected control under hover or press moves its
+  fill one step away from its ink, so contrast only rises. A disabled
+  control is 35 % opaque and never shows as selected.
 - **Separators:** a 1-point, 16 pt tall `float-border` line with 6 pt either
   side.
 - **Recording state:** a Recording Red dot beside a Timecode timer. The dot
