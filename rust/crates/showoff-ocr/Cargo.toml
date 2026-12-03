@@ -1,0 +1,40 @@
+[package]
+name = "showoff-ocr"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { workspace = true }
+objc2-foundation = { workspace = true }
+objc2-core-foundation = { workspace = true }
+objc2-core-graphics = { workspace = true }
+objc2-vision = { workspace = true }
+
+[dev-dependencies]
+# The test that hands Vision an encoded file.
+png = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# Draws the test images: known text into a bitmap, never the screen.
+objc2-core-text = { workspace = true }
+
+# Vision and CoreGraphics are C and Objective-C calls. `unsafe` is allowed in
+# this crate and confined to `src/mac.rs` (and its test module), which is the
+# only module that lifts the crate-level `deny`. Every block carries a SAFETY
+# comment. Keep the rest in step with [workspace.lints].
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+dbg_macro = "deny"
+todo = "warn"

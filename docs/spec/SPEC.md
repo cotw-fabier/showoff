@@ -70,6 +70,21 @@ capture, Linux, Windows, iOS, Android.
   capture bar. It closes at `record.start`, on `{on: false}`, or 60 s after
   the last ask; without the Microphone permission it is refused
   (`permission_denied`) and opens nothing **[wave 20261202082141]**.
+- Text from a capture, read on the device by the operating system's engine
+  (macOS: Vision, accurate, automatic language, language correction; other
+  platforms answer `unsupported` until their ports) through `showoff-ocr`.
+  Nothing is sent anywhere, no model is shipped, recognised text is never
+  logged. `capture.text` (op 43) reads a fresh capture that is not kept
+  (`{target}`: no library item, no file, no capture event) or a library
+  still (`{id}`), and with `copy` (default true) puts the text on the
+  clipboard when some is found; it replies `{text, lines: [{text, box,
+  confidence}], copied}`, `box` in fractions of the picture from the top
+  left, lines top to bottom then left to right. On a screenshot,
+  `copy_text` (`capture.take`, else `still_copy_text`, default off) puts the
+  text on the clipboard in place of the picture; with none found the usual
+  clipboard setting applies. `capture.finished.text_lines` is the number of
+  lines copied (0: none found), absent when text was not asked for or could
+  not be read **[wave 20261203081857]**.
 
 ### 2.2 Audio
 
@@ -227,6 +242,7 @@ side.
 | `showoff-library` | Capture bundles on disk, the SQLite index, thumbnails, retention |
 | `showoff-dest` | `Destination` trait; clipboard, file, Photos |
 | `showoff-hotkey` | Global shortcut registration (`global-hotkey` crate) |
+| `showoff-ocr` | `TextRecognizer` trait: an image in, lines of text out (text, normalised box, confidence). macOS backend on Vision; a stub answering `unsupported` elsewhere |
 | `showoff-core` | Sessions, jobs, the event bus; wires the above together |
 | `showoff-api` | Transport-neutral op dispatcher and `CoreBackend` trait |
 | `showoff-ffi` | The C ABI. No logic |
@@ -237,7 +253,8 @@ paths; every FFI entry point wraps in `catch_unwind`; one global tokio
 runtime; all dependencies declared once in `[workspace.dependencies]`.
 `unsafe` is permitted only in `showoff-capture`, `showoff-record`,
 `showoff-audio`, `showoff-input` and `showoff-ffi`, and in one module each of
-`showoff-dest` (pasteboard, ImageIO) and `showoff-craft` (IOSurface import).
+`showoff-dest` (pasteboard, ImageIO), `showoff-craft` (IOSurface import) and
+`showoff-ocr` (`src/mac.rs`, Vision and CoreGraphics).
 
 ### 4.3 Dart side
 
@@ -499,9 +516,11 @@ own shortcuts and leaves the system's ⌘⇧3 / ⌘⇧4 / ⌘⇧5 alone.
 screenshot keys and is not assigned by macOS. It opens the capture overlay; everything
 else (region, window, display, still or video, last region) is one further
 key inside the overlay, shown on screen. Direct shortcuts for individual
-actions exist but are unbound by default. All are rebindable. Two of them
-open the overlay in one kind: `shortcut_screenshot_open` (Screenshot) and
-`shortcut_record_open` (Video); the front-end registers them.
+actions exist but are unbound by default. All are rebindable. Three of them
+open the overlay in one kind: `shortcut_screenshot_open` (Screenshot),
+`shortcut_record_open` (Video) and `shortcut_text_open` (Text: copy the text
+in an area, keep no picture); the front-end registers them. The primary
+shortcut reopens in Screenshot or Video, never in Text.
 
 A global shortcut is taken from every other app, so first run shows the
 shortcut and offers to change it. ⌘⇧1 is

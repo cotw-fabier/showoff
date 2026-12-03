@@ -187,6 +187,16 @@ class FakeCore implements CoreApi {
   /// The pointer setting each `capture.take` resolved to, oldest first.
   final stillCursors = <bool>[];
 
+  /// The lines the fake's text recognition finds in any picture.
+  List<TextLine> textFound = const [];
+
+  /// Whether this fake platform can read text; when false, `copyText` reads
+  /// nothing and `capture.text` is `unsupported`.
+  bool textSupported = true;
+
+  /// Text put on the clipboard (`copyText`, `capture.text`), oldest first.
+  final copiedTexts = <String>[];
+
   /// Whether each finished recording's edit draws the pointer, by id.
   final recordingCursors = <String, bool>{};
 
@@ -622,6 +632,7 @@ class FakeCore implements CoreApi {
       patch.shortcutRecordMarker,
       patch.shortcutScreenshotOpen,
       patch.shortcutRecordOpen,
+      patch.shortcutTextOpen,
     ]) {
       if (shortcut?.value case final accelerator?) {
         _checkAccelerator(accelerator);
@@ -751,49 +762,11 @@ class FakeCore implements CoreApi {
     bool? save,
     bool? cursor,
     bool? edit,
+    bool? copyText,
   }) async {
     _enter();
     try {
-      if (screenRecording != Permission.granted) {
-        throw const CoreException(
-          CoreErrorCode.permissionDenied,
-          'Screen Recording',
-        );
-      }
-      final (title, source) = switch (target) {
-        DisplayTarget(:final display) => (
-          'Display capture',
-          CaptureSource(kind: 'display', display: display),
-        ),
-        RegionTarget(:final rect) when rect.w <= 0 || rect.h <= 0 =>
-          throw const CoreException(
-            CoreErrorCode.invalidArgument,
-            'empty region',
-          ),
-        RegionTarget(:final display, :final rect) => (
-          'Region ${rect.w.round()} × ${rect.h.round()}',
-          CaptureSource(kind: 'region', display: display),
-        ),
-        WindowTarget(:final window) when window == 100 => (
-          'Safari: Flutter documentation',
-          const CaptureSource(
-            kind: 'window',
-            app: 'Safari',
-            windowTitle: 'Flutter documentation',
-            display: 1,
-          ),
-        ),
-        WindowTarget(:final window) => throw CoreException(
-          CoreErrorCode.notFound,
-          'window $window',
-        ),
-        LastRegionTarget() when _settings.lastRegion == null =>
-          throw const CoreException(CoreErrorCode.notFound, 'no last region'),
-        LastRegionTarget() => (
-          'Region',
-          CaptureSource(kind: 'region', display: _settings.lastRegion!.display),
-        ),
-      };
+      final (title, source) = _stillSource(target);
       final item = _insert(
         title: title,
         kind: CaptureKind.still,
@@ -805,8 +778,19 @@ class FakeCore implements CoreApi {
       // region, then finished.
       _emit(LibraryChanged(reason: LibraryChangeReason.added, id: item.id));
       if (target is RegionTarget) _rememberRegion(target);
-      final copied = copy ?? _settings.copyAfterCapture;
-      if (copied) clipboard.add(item.id);
+      var copied = false;
+      int? textLines;
+      if ((copyText ?? _settings.stillCopyText) && textSupported) {
+        textLines = textFound.length;
+        if (textFound.isNotEmpty) {
+          copiedTexts.add(_joined(textFound));
+          copied = true;
+        }
+      }
+      if (!copied && (copy ?? _settings.copyAfterCapture)) {
+        copied = true;
+        clipboard.add(item.id);
+      }
       String? saved;
       if (save ?? _settings.saveAfterCapture) saved = _exportFile(item, null);
       final openEditor = edit ?? _settings.openEditorAfterStill;
@@ -815,6 +799,7 @@ class FakeCore implements CoreApi {
           item: item,
           copied: copied,
           openedEditor: openEditor,
+          textLines: textLines,
           savedPath: saved,
         ),
       );
@@ -824,6 +809,94 @@ class FakeCore implements CoreApi {
       _emit(CaptureFailed(code: e.code, message: e.message));
       rethrow;
     }
+  }
+
+  @override
+  Future<CaptureTextResult> captureText({
+    CaptureTarget? target,
+    String? id,
+    bool copy = true,
+  }) async {
+    _enter();
+    if ((target == null) == (id == null)) {
+      throw const CoreException(
+        CoreErrorCode.invalidArgument,
+        'capture.text: give exactly one of target and id',
+      );
+    }
+    if (target != null) {
+      _stillSource(target);
+      if (!textSupported) {
+        throw const CoreException(CoreErrorCode.unsupported, 'capture.text');
+      }
+      if (target is RegionTarget) _rememberRegion(target);
+    } else {
+      final item = _find(id!);
+      if (item.kind != CaptureKind.still) {
+        throw CoreException(
+          CoreErrorCode.invalidArgument,
+          'capture.text: $id is not a still',
+        );
+      }
+      if (!textSupported) {
+        throw const CoreException(CoreErrorCode.unsupported, 'capture.text');
+      }
+    }
+    final text = _joined(textFound);
+    final copied = copy && text.isNotEmpty;
+    if (copied) copiedTexts.add(text);
+    return CaptureTextResult(
+      text: text,
+      lines: List.unmodifiable(textFound),
+      copied: copied,
+    );
+  }
+
+  static String _joined(List<TextLine> lines) =>
+      lines.map((line) => line.text).join('\n');
+
+  /// What a still of [target] would be, or the error the core gives.
+  (String, CaptureSource) _stillSource(CaptureTarget target) {
+    if (screenRecording != Permission.granted) {
+      throw const CoreException(
+        CoreErrorCode.permissionDenied,
+        'Screen Recording',
+      );
+    }
+    return switch (target) {
+      DisplayTarget(:final display) => (
+        'Display capture',
+        CaptureSource(kind: 'display', display: display),
+      ),
+      RegionTarget(:final rect) when rect.w <= 0 || rect.h <= 0 =>
+        throw const CoreException(
+          CoreErrorCode.invalidArgument,
+          'empty region',
+        ),
+      RegionTarget(:final display, :final rect) => (
+        'Region ${rect.w.round()} × ${rect.h.round()}',
+        CaptureSource(kind: 'region', display: display),
+      ),
+      WindowTarget(:final window) when window == 100 => (
+        'Safari: Flutter documentation',
+        const CaptureSource(
+          kind: 'window',
+          app: 'Safari',
+          windowTitle: 'Flutter documentation',
+          display: 1,
+        ),
+      ),
+      WindowTarget(:final window) => throw CoreException(
+        CoreErrorCode.notFound,
+        'window $window',
+      ),
+      LastRegionTarget() when _settings.lastRegion == null =>
+        throw const CoreException(CoreErrorCode.notFound, 'no last region'),
+      LastRegionTarget() => (
+        'Region',
+        CaptureSource(kind: 'region', display: _settings.lastRegion!.display),
+      ),
+    };
   }
 
   /// What the core sends after a capture whose `edit` resolved true.
@@ -884,6 +957,10 @@ class FakeCore implements CoreApi {
       shortcutRecordOpen: patch.shortcutRecordOpen == null
           ? s.shortcutRecordOpen
           : patch.shortcutRecordOpen!.value,
+      shortcutTextOpen: patch.shortcutTextOpen == null
+          ? s.shortcutTextOpen
+          : patch.shortcutTextOpen!.value,
+      stillCopyText: patch.stillCopyText ?? s.stillCopyText,
       openEditorAfterStill:
           patch.openEditorAfterStill ?? s.openEditorAfterStill,
       openEditorAfterRecording:

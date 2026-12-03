@@ -65,6 +65,7 @@ pub fn services(
         mic: Arc::new(crate::mic::RealMic),
         show: Arc::new(crate::real_show::RealShowRecorder),
         live: Arc::new(crate::live_screen::RealScreen),
+        text: Arc::new(crate::real_text::RealText),
     }
 }
 
@@ -944,6 +945,10 @@ impl ExportService for RealExport {
         Box::pin(blocking(move || {
             Clipboard::new().put_file(&path).map_err(dest_error)
         }))
+    }
+
+    fn copy_text(&self, text: String) -> BoxFuture<'_, Result<(), CoreError>> {
+        Box::pin(blocking(move || crate::real_text::put_text(&text)))
     }
 
     fn save_file_copy(

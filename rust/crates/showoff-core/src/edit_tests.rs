@@ -159,6 +159,7 @@ impl Rig {
                 save: Some(false),
                 cursor: None,
                 edit: None,
+                copy_text: None,
             })
             .await
             .unwrap()

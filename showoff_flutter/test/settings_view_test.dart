@@ -178,6 +178,7 @@ void main() {
     for (final key in [
       'settings.shortcutScreenshotOpen',
       'settings.shortcutRecordOpen',
+      'settings.shortcutTextOpen',
     ]) {
       final field = tester.widget<TextField>(find.byKey(ValueKey(key)));
       expect(field.controller!.text, isEmpty, reason: '$key is unbound');
@@ -199,6 +200,35 @@ void main() {
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pumpAndSettle();
     expect(core.settings.shortcutRecordOpen, isNull);
+  });
+
+  testWidgets('the text shortcut reaches the core and can be unset', (
+    tester,
+  ) async {
+    final core = FakeCore();
+    await pumpWindow(tester, core, const SettingsView(), size: size);
+
+    expect(find.text('Text shortcut'), findsOneWidget);
+    expect(
+      find.textContaining('Text copies the words in the area'),
+      findsOneWidget,
+    );
+    final text = find.byKey(const ValueKey('settings.shortcutTextOpen'));
+    await tester.enterText(text, 'cmd+shift+6');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(core.settings.shortcutTextOpen, 'cmd+shift+6');
+
+    // A key the core refuses is not stored.
+    await tester.enterText(text, 'not a key');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(core.settings.shortcutTextOpen, 'cmd+shift+6');
+
+    await tester.enterText(text, '');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(core.settings.shortcutTextOpen, isNull);
   });
 
   group('recording', () {

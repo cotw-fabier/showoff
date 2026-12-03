@@ -21,8 +21,9 @@ how the code is kept.
 3. `unsafe` is forbidden workspace-wide and allowed only in
    `showoff-capture`, `showoff-record`, `showoff-audio`, `showoff-input` and
    `showoff-ffi`, each of which says so in its manifest; and in one module
-   each of `showoff-dest` (`src/sys.rs`, pasteboard and ImageIO) and
-   `showoff-craft` (`src/surface.rs`, IOSurface import). Every `unsafe` block
+   each of `showoff-dest` (`src/sys.rs`, pasteboard and ImageIO),
+   `showoff-craft` (`src/surface.rs`, IOSurface import) and
+   `showoff-ocr` (`src/mac.rs`, Vision). Every `unsafe` block
    has a `SAFETY:` comment.
 4. Every FFI entry point wraps its body in `catch_unwind`, null-checks its
    pointers and copies what crosses. The release profile keeps

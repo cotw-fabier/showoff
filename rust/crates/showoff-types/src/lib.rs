@@ -83,6 +83,10 @@ ops! {
     /// Take a screenshot into the library. Payload: [`TakeRequest`]. Replies
     /// with the new [`CaptureItem`].
     CaptureTake = 42, "capture.take";
+    /// Read the text in a fresh capture (not kept) or in a library still.
+    /// Payload: [`CaptureTextRequest`]. Replies with [`CaptureTextReply`].
+    /// `unsupported` where the platform has no text recognition.
+    CaptureText = 43, "capture.text";
     /// Page through the library, newest first. Payload:
     /// [`LibraryListRequest`]. Replies with [`LibraryListReply`].
     LibraryList = 50, "library.list";
@@ -511,6 +515,12 @@ pub enum Event {
         /// shows no thumbnail.
         #[serde(default)]
         opened_editor: bool,
+        /// Absent when text was not asked for (`copy_text`), or when it could
+        /// not be read; otherwise the number of lines put on the clipboard
+        /// in place of the picture, 0 when none was found (then `copied`
+        /// says whether the picture was copied).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text_lines: Option<u32>,
         /// The file it was saved as, if it was.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         saved_path: Option<String>,

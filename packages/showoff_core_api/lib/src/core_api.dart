@@ -46,16 +46,35 @@ abstract interface class CoreApi {
 
   /// `capture.take`: captures [target] into the library. [copy] and [save]
   /// override the after-capture settings when given, [cursor] overrides
-  /// [Settings.stillCursor] (the system pointer in the picture) and [edit]
-  /// [Settings.openEditorAfterStill]. Every front-end then receives
-  /// [LibraryChanged] and [CaptureFinished] (then [UiRequested]
-  /// `editor.open` when [edit] resolves true), or [CaptureFailed].
+  /// [Settings.stillCursor] (the system pointer in the picture), [edit]
+  /// [Settings.openEditorAfterStill] and [copyText]
+  /// [Settings.stillCopyText] (the text read from the picture goes on the
+  /// clipboard in place of the picture when some is found, whatever
+  /// [copy] says; with none found [copy] applies as usual). Every
+  /// front-end then receives [LibraryChanged] and [CaptureFinished] (then
+  /// [UiRequested] `editor.open` when [edit] resolves true), or
+  /// [CaptureFailed].
   Future<CaptureItem> take(
     CaptureTarget target, {
     bool? copy,
     bool? save,
     bool? cursor,
     bool? edit,
+    bool? copyText,
+  });
+
+  /// `capture.text`: reads the text in a fresh capture of [target] (not
+  /// kept: nothing goes into the library, no file is saved, no capture
+  /// event is sent; a region is remembered as the last region) or in the
+  /// library still [id]. Give exactly one of them, else `invalid_argument`.
+  /// With [copy] (the default) the text is put on the clipboard when some
+  /// is found. `unsupported` where the platform cannot read text,
+  /// `not_found` for an unknown [id], `invalid_argument` for an item that
+  /// is not a still.
+  Future<CaptureTextResult> captureText({
+    CaptureTarget? target,
+    String? id,
+    bool copy = true,
   });
 
   /// `library.list`: a page of the library, newest first.

@@ -18,6 +18,7 @@ pub mod paths;
 pub mod real;
 mod real_record;
 mod real_show;
+mod real_text;
 pub mod real_video;
 mod record;
 pub mod recorder;
@@ -43,13 +44,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use parking_lot::Mutex;
 use serde_json::Value;
 use showoff_types::{
-    ABI_VERSION, AudioDevicesReply, CaptureItem, CaptureKind, CaptureSource, ContentReply,
-    CoreError, CoreInfo, DisplayRegion, EditApplyRequest, EditHitTestReply, EditHitTestRequest,
-    EditState, ErrorCode, Event, ExportDestination, ExportReply, ExportRequest, HotkeyBinding,
-    LibraryChange, LibraryListReply, LibraryListRequest, PermissionKind, PermissionReply,
-    PingReply, RecordMarkerReply, RecordMarkerRequest, RecordMeterRequest, RecordPrepareRequest,
-    RecordSetMicRequest, RecordStartRequest, RecordStatusReply, RecordingState, Settings,
-    SnapshotReply, SourceKind, StillFormat, TakeRequest, Target, UiRequest,
+    ABI_VERSION, AudioDevicesReply, CaptureItem, CaptureKind, CaptureSource, CaptureTextReply,
+    CaptureTextRequest, ContentReply, CoreError, CoreInfo, DisplayRegion, EditApplyRequest,
+    EditHitTestReply, EditHitTestRequest, EditState, ErrorCode, Event, ExportDestination,
+    ExportReply, ExportRequest, HotkeyBinding, LibraryChange, LibraryListReply, LibraryListRequest,
+    PermissionKind, PermissionReply, PingReply, RecordMarkerReply, RecordMarkerRequest,
+    RecordMeterRequest, RecordPrepareRequest, RecordSetMicRequest, RecordStartRequest,
+    RecordStatusReply, RecordingState, Settings, SnapshotReply, SourceKind, StillFormat,
+    TakeRequest, Target, TextLine, UiRequest,
 };
 use tokio::sync::broadcast;
 
@@ -61,7 +63,7 @@ pub use surface::{RetainedSurface, SURFACE_TTL, SurfaceRegistry};
 pub use video_backend::{PlayheadSink, UnsupportedVideo, VideoBackend, VideoPreview};
 pub use video_fx::FxLayers;
 
-use services::{LibraryService, Still, StillTarget};
+use services::{LibraryService, Still, StillTarget, TextImage};
 
 /// How many events a slow listener may fall behind before it starts missing
 /// them. Events are small; this is generous.
@@ -92,7 +94,8 @@ pub struct TakeTimings {
     /// Call to pixels in hand (ScreenCaptureKit plus the copy out of the
     /// surface).
     pub capture_ms: f64,
-    /// PNG encoding.
+    /// PNG encoding (with `copy_text`, text recognition runs alongside and
+    /// this is the longer of the two).
     pub encode_ms: f64,
     /// Writing the saved file, re-encoding included; 0 when not saved.
     pub save_ms: f64,
@@ -125,6 +128,15 @@ fn editor_open(id: &str) -> Event {
         action: "editor.open".to_owned(),
         args: serde_json::json!({ "id": id }),
     }
+}
+
+/// Recognised lines' texts, one line each.
+fn joined(lines: &[TextLine]) -> String {
+    lines
+        .iter()
+        .map(|line| line.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// How often retention runs after the library opens.
@@ -610,9 +622,11 @@ impl Core {
 
     /// Take a screenshot (wave decisions 4 and 5).
     ///
-    /// In this order: capture; encode the PNG once; save it as a file if
-    /// wanted; put it on the clipboard if wanted (the image, plus a
-    /// reference to the saved file when there is one); add it to the
+    /// In this order: capture; encode the PNG once (and, when `copy_text`
+    /// resolves true, read the text alongside); save it as a file if
+    /// wanted; put it on the clipboard if wanted (the text when some was
+    /// read; else the image, plus a reference to the saved file when there
+    /// is one); add it to the
     /// library; `library.changed {added}`; `capture.finished`; when `edit`
     /// resolves true, `ui.requested editor.open`; reply. The
     /// clipboard comes before the library because it is what the user is
@@ -635,16 +649,20 @@ impl Core {
         }
     }
 
-    async fn take_inner(&self, request: TakeRequest) -> Result<CaptureItem, CoreError> {
-        let started = Instant::now();
-        let settings = self.settings.get();
-        let target = match request.target {
+    /// A request's target with `last_region` resolved; `op` names the op in
+    /// the error.
+    fn still_target(
+        target: Target,
+        settings: &Settings,
+        op: &str,
+    ) -> Result<StillTarget, CoreError> {
+        Ok(match target {
             Target::Display { display } => StillTarget::Display { display },
             Target::Region { display, rect } => {
                 if !(rect.w > 0.0 && rect.h > 0.0 && rect.x.is_finite() && rect.y.is_finite()) {
                     return Err(CoreError::new(
                         ErrorCode::InvalidArgument,
-                        "capture.take: the region is empty",
+                        format!("{op}: the region is empty"),
                     ));
                 }
                 StillTarget::Region { display, rect }
@@ -655,11 +673,17 @@ impl Core {
                 None => {
                     return Err(CoreError::new(
                         ErrorCode::NotFound,
-                        "capture.take: there is no last region yet",
+                        format!("{op}: there is no last region yet"),
                     ));
                 }
             },
-        };
+        })
+    }
+
+    async fn take_inner(&self, request: TakeRequest) -> Result<CaptureItem, CoreError> {
+        let started = Instant::now();
+        let settings = self.settings.get();
+        let target = Self::still_target(request.target, &settings, "capture.take")?;
         let mut timings = TakeTimings::default();
 
         let cursor = request.cursor.unwrap_or(settings.still_cursor);
@@ -668,8 +692,34 @@ impl Core {
         timings.capture_ms = ms(started.elapsed());
 
         let mark = Instant::now();
-        let (image, png) = codec::encode(still.image, StillFormat::Png, 0).await?;
+        let read_text = request.copy_text.unwrap_or(settings.still_copy_text);
+        let text = &self.services.text;
+        let (encoded, lines) = if read_text && text.available() {
+            let pixels = TextImage::Pixels(still.image.clone());
+            let (encoded, lines) = tokio::join!(
+                codec::encode(still.image, StillFormat::Png, 0),
+                text.recognize(pixels)
+            );
+            (encoded, Some(lines))
+        } else {
+            let encoded = codec::encode(still.image, StillFormat::Png, 0).await;
+            (encoded, None)
+        };
+        let (image, png) = encoded?;
         timings.encode_ms = ms(mark.elapsed());
+        if read_text && lines.is_none() {
+            log::info!("capture: copy_text asked for, but this platform cannot read text");
+        }
+        // An engine failure leaves `text_lines` absent: the picture is
+        // copied as usual. The message never holds recognised text.
+        let lines = match lines {
+            Some(Ok(lines)) => Some(lines),
+            Some(Err(err)) => {
+                log::warn!("capture: reading the text failed: {err}");
+                None
+            }
+            None => None,
+        };
 
         let mut saved: Option<PathBuf> = None;
         if request.save.unwrap_or(settings.save_after_capture) {
@@ -697,7 +747,26 @@ impl Core {
         }
 
         let mut copied = false;
-        if request.copy.unwrap_or(settings.copy_after_capture) {
+        let mut text_lines = None;
+        if let Some(lines) = lines {
+            if lines.is_empty() {
+                text_lines = Some(0);
+            } else {
+                let mark = Instant::now();
+                let count = u32::try_from(lines.len()).unwrap_or(u32::MAX);
+                match self.services.export.copy_text(joined(&lines)).await {
+                    Ok(()) => {
+                        copied = true;
+                        text_lines = Some(count);
+                    }
+                    Err(err) => log::warn!("capture: copying the text failed: {err}"),
+                }
+                timings.copy_ms = ms(mark.elapsed());
+                timings.to_clipboard_ms = ms(started.elapsed());
+            }
+        }
+        // No text went on: the clipboard setting applies as usual.
+        if !copied && request.copy.unwrap_or(settings.copy_after_capture) {
             let mark = Instant::now();
             // The image alone, as the system's own screenshot does; a file
             // reference only when the capture was also saved.
@@ -738,6 +807,7 @@ impl Core {
             item: item.clone(),
             copied,
             opened_editor: open_editor,
+            text_lines,
             saved_path: saved.map(|path| path.to_string_lossy().into_owned()),
         });
         if open_editor {
@@ -747,6 +817,78 @@ impl Core {
         log::debug!("capture {}: {timings:?}", item.id);
         *self.last_take.lock() = Some(timings);
         Ok(item)
+    }
+
+    /// Read the text in a fresh capture that is not kept, or in a library
+    /// still (`capture.text`), and put it on the clipboard when asked and
+    /// some was found.
+    ///
+    /// A fresh capture adds nothing to the library, saves no file and sends
+    /// no capture event; a region is remembered as the last region, as
+    /// `capture.take` does. With no text engine on this platform, nothing is
+    /// captured and the reply is `unsupported`.
+    pub async fn capture_text(
+        &self,
+        request: CaptureTextRequest,
+    ) -> Result<CaptureTextReply, CoreError> {
+        let text = &self.services.text;
+        let lines = match (request.target, request.id) {
+            (Some(target), None) => {
+                let settings = self.settings.get();
+                let still_target = Self::still_target(target, &settings, "capture.text")?;
+                if !text.available() {
+                    return Err(CoreError::new(
+                        ErrorCode::Unsupported,
+                        "capture.text: text recognition is not available on this platform",
+                    ));
+                }
+                let still = self.services.capture.still(still_target, false).await?;
+                let lines = text.recognize(TextImage::Pixels(still.image)).await?;
+                if let Target::Region { display, rect } = target {
+                    self.remember_region(DisplayRegion { display, rect });
+                }
+                lines
+            }
+            (None, Some(id)) => {
+                self.library_ready().await;
+                let item = self.services.library.get(id).await?;
+                if item.kind != CaptureKind::Still {
+                    return Err(CoreError::new(
+                        ErrorCode::InvalidArgument,
+                        format!("capture.text: {} is not a still", item.id),
+                    ));
+                }
+                if !text.available() {
+                    return Err(CoreError::new(
+                        ErrorCode::Unsupported,
+                        "capture.text: text recognition is not available on this platform",
+                    ));
+                }
+                // The stored PNG as it is: the edited picture of an edited
+                // still.
+                let png = Self::media_as(&item, StillFormat::Png, 100).await?;
+                text.recognize(TextImage::Encoded(png)).await?
+            }
+            _ => {
+                return Err(CoreError::new(
+                    ErrorCode::InvalidArgument,
+                    "capture.text: give exactly one of target and id",
+                ));
+            }
+        };
+        let joined = joined(&lines);
+        let mut copied = false;
+        if request.copy && !joined.is_empty() {
+            match self.services.export.copy_text(joined.clone()).await {
+                Ok(()) => copied = true,
+                Err(err) => log::warn!("capture.text: copying the text failed: {err}"),
+            }
+        }
+        Ok(CaptureTextReply {
+            text: joined,
+            lines,
+            copied,
+        })
     }
 
     fn remember_region(&self, region: DisplayRegion) {

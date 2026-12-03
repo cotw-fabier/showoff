@@ -417,6 +417,37 @@ void coreApiConformance(
           );
         }
       });
+
+      test('the copy text keys round-trip and are checked', () async {
+        final before = await core.getSettings();
+        addTearDown(
+          () => core.setSettings(
+            SettingsPatch(
+              stillCopyText: before.stillCopyText,
+              shortcutTextOpen: Change(before.shortcutTextOpen),
+            ),
+          ),
+        );
+        final set = await core.setSettings(
+          SettingsPatch(
+            stillCopyText: !before.stillCopyText,
+            shortcutTextOpen: const Change('ctrl+alt+6'),
+          ),
+        );
+        expect(set.stillCopyText, !before.stillCopyText);
+        expect(set.shortcutTextOpen, 'ctrl+alt+6');
+        final cleared = await core.setSettings(
+          const SettingsPatch(shortcutTextOpen: Change(null)),
+        );
+        expect(cleared.shortcutTextOpen, isNull);
+        expect(cleared.stillCopyText, set.stillCopyText);
+        await expectLater(
+          core.setSettings(
+            const SettingsPatch(shortcutTextOpen: Change('not a key')),
+          ),
+          fails(CoreErrorCode.invalidArgument),
+        );
+      });
     });
 
     group('library', () {
@@ -503,6 +534,53 @@ void coreApiConformance(
           }
           markTestSkipped('$e');
         }
+      });
+
+      test('capture.text needs one source and a known still', () async {
+        await expectLater(
+          core.captureText(),
+          fails(CoreErrorCode.invalidArgument),
+        );
+        await expectLater(
+          core.captureText(
+            target: const CaptureTarget.display(1),
+            id: 'no-such-capture',
+          ),
+          fails(CoreErrorCode.invalidArgument),
+        );
+        await expectLater(
+          core.captureText(id: 'no-such-capture'),
+          fails(CoreErrorCode.notFound),
+        );
+      });
+
+      test('capture.text of a library still keeps nothing new', () async {
+        final item = await capture();
+        if (item == null) return;
+        addTearDown(() => core.libraryDelete(item.id).catchError((_) {}));
+        final total = (await core.libraryList(
+          const LibraryQuery(limit: 1),
+        )).total;
+        final CaptureTextResult reply;
+        try {
+          reply = await core.captureText(id: item.id, copy: false);
+        } on CoreException catch (e) {
+          if (captureMustWork || e.code != CoreErrorCode.unsupported) rethrow;
+          markTestSkipped('$e');
+          return;
+        }
+        // Whatever the screen held: the shape, never the words.
+        expect(reply.copied, isFalse);
+        expect(reply.text, reply.lines.map((l) => l.text).join('\n'));
+        for (final line in reply.lines) {
+          expect(line.box.x, inInclusiveRange(-0.01, 1.01));
+          expect(line.box.y, inInclusiveRange(-0.01, 1.01));
+          expect(line.confidence, inInclusiveRange(0, 1));
+        }
+        expect(
+          (await core.libraryList(const LibraryQuery(limit: 1))).total,
+          total,
+        );
       });
 
       test('take with edit asks for the editor after finished', () async {

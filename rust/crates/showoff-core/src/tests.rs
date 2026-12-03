@@ -6,6 +6,7 @@ use showoff_types::{CaptureKind, CaptureSource, Permission, Rect, SourceKind};
 
 use super::*;
 
+mod copy_text_tests;
 mod live_tests;
 mod record_tests;
 mod show_tests;
@@ -426,6 +427,8 @@ struct FakeExport {
     opened: Mutex<Vec<PathBuf>>,
     /// Files put on the clipboard as file references.
     files: Mutex<Vec<PathBuf>>,
+    /// Text put on the clipboard.
+    texts: Mutex<Vec<String>>,
     clipboard_broken: AtomicBool,
 }
 
@@ -491,6 +494,15 @@ impl ExportService for FakeExport {
             Ok(())
         })
     }
+    fn copy_text(&self, text: String) -> BoxFuture<'_, Result<(), CoreError>> {
+        Box::pin(async move {
+            if self.clipboard_broken.load(Ordering::SeqCst) {
+                return Err(CoreError::new(ErrorCode::Platform, "pasteboard"));
+            }
+            self.texts.lock().push(text);
+            Ok(())
+        })
+    }
     fn save_file_copy(
         &self,
         dir: PathBuf,
@@ -519,6 +531,7 @@ struct Fakes {
     library: Arc<FakeLibrary>,
     export: Arc<FakeExport>,
     recorder: Arc<record_tests::FakeRecorder>,
+    text: Arc<copy_text_tests::FakeText>,
     core: Core,
     dir: tempfile::TempDir,
 }
@@ -533,6 +546,7 @@ fn with_fakes_and_mic(mic: Arc<dyn crate::mic::MicService>) -> Fakes {
     let library = Arc::new(FakeLibrary::new(dir.path().join("bundles")));
     let export = Arc::new(FakeExport::default());
     let recorder = Arc::new(record_tests::FakeRecorder::default());
+    let text = Arc::new(copy_text_tests::FakeText::default());
     let services = Services {
         capture: capture.clone(),
         library: library.clone(),
@@ -542,6 +556,7 @@ fn with_fakes_and_mic(mic: Arc<dyn crate::mic::MicService>) -> Fakes {
         mic,
         show: Arc::new(crate::show_backend::UnsupportedShow),
         live: Arc::new(crate::live_screen::NoScreen),
+        text: text.clone(),
     };
     let core = Core::open_at(paths(&dir), services);
     Fakes {
@@ -549,6 +564,7 @@ fn with_fakes_and_mic(mic: Arc<dyn crate::mic::MicService>) -> Fakes {
         library,
         export,
         recorder,
+        text,
         core,
         dir,
     }
@@ -573,6 +589,7 @@ fn take(target: Target) -> TakeRequest {
         save: None,
         cursor: None,
         edit: None,
+        copy_text: None,
     }
 }
 
@@ -654,6 +671,8 @@ async fn recording_shortcuts_are_checked_like_the_primary_one() {
         json!({"record_countdown_s": 7}),
         json!({"shortcut_screenshot_open": "not a key"}),
         json!({"shortcut_record_open": "cmd+"}),
+        json!({"shortcut_text_open": "not a key"}),
+        json!({"shortcut_text_open": ""}),
     ] {
         let err = core.set_settings(&bad).await.unwrap_err();
         assert_eq!(err.code, ErrorCode::InvalidArgument, "{bad}");
@@ -818,6 +837,7 @@ async fn a_capture_is_copied_stored_and_announced() {
                 item: item.clone(),
                 copied: true,
                 opened_editor: false,
+                text_lines: None,
                 saved_path: None,
             },
         ]
@@ -854,6 +874,7 @@ async fn the_request_overrides_the_settings_for_copy_and_save() {
             save: Some(true),
             cursor: None,
             edit: None,
+            copy_text: None,
         })
         .await
         .unwrap();
@@ -866,6 +887,7 @@ async fn the_request_overrides_the_settings_for_copy_and_save() {
             item,
             copied: false,
             opened_editor: false,
+            text_lines: None,
             saved_path: Some(saved.to_string_lossy().into_owned()),
         })
     );
@@ -922,7 +944,7 @@ async fn a_failed_copy_does_not_fail_the_capture() {
     let item = fakes.core.take(take(region())).await.unwrap();
     assert!(matches!(
         drain(&mut events).pop(),
-        Some(Event::CaptureFinished { item: got, copied: false, opened_editor: false, saved_path: None }) if got == item
+        Some(Event::CaptureFinished { item: got, copied: false, opened_editor: false, text_lines: None, saved_path: None }) if got == item
     ));
 }
 
@@ -1262,6 +1284,7 @@ async fn library_open_opens_the_media_and_ack_recovered_returns_the_item() {
             save: Some(false),
             cursor: None,
             edit: None,
+            copy_text: None,
         })
         .await
         .unwrap();
@@ -1488,6 +1511,7 @@ async fn the_real_library_stores_lists_exports_and_deletes() {
                 save: Some(true),
                 cursor: None,
                 edit: None,
+                copy_text: None,
             })
             .await
             .unwrap();

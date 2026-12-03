@@ -108,6 +108,12 @@ gif = "0.14"
 color_quant = "1.1"
 rayon = "1"
 
+# showoff-ocr (wave 20261203081857-1): text in a picture, on the device.
+# Vision on macOS; CoreText draws the test images (dev-dependency only).
+showoff-ocr = { path = "crates/showoff-ocr" }
+objc2-vision = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "objc2-core-graphics", "VNRequest", "VNRequestHandler", "VNRecognizeTextRequest", "VNObservation", "VNTypes"] }
+objc2-core-text = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-graphics", "CTFont", "CTLine", "CTStringAttributes"] }
+
 [workspace.lints.rust]
 # Crates that need `unsafe` (capture, record, audio, input, ffi) override this
 # in their own manifest. See docs/CONVENTIONS.md.

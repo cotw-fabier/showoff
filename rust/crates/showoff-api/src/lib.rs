@@ -13,9 +13,9 @@ use showoff_types::{
     ShowMarkerRequest, ShowSessionRef, ShowStartRequest, ShowStepRequest, ShowSwitchRequest,
 };
 use showoff_types::{
-    CoreError, EditApplyRequest, EditAttachTextureRequest, EditHitTestRequest, EditSessionRef,
-    Empty, Envelope, ErrorCode, Event, ExportRequest, HotkeyBinding, HotkeyId, ItemId,
-    LibraryListRequest, Op, PermissionRequest, RecordMarkerRequest, RecordMeterRequest,
+    CaptureTextRequest, CoreError, EditApplyRequest, EditAttachTextureRequest, EditHitTestRequest,
+    EditSessionRef, Empty, Envelope, ErrorCode, Event, ExportRequest, HotkeyBinding, HotkeyId,
+    ItemId, LibraryListRequest, Op, PermissionRequest, RecordMarkerRequest, RecordMeterRequest,
     RecordPrepareRequest, RecordSetMicRequest, RecordStartRequest, SnapshotRequest, TakeRequest,
     UiRequest,
 };
@@ -110,6 +110,10 @@ impl CoreBackend for Core {
                 Op::CaptureTake => {
                     let request: TakeRequest = decode(op, &payload)?;
                     encode(&self.take(request).await?)
+                }
+                Op::CaptureText => {
+                    let request: CaptureTextRequest = decode(op, &payload)?;
+                    encode(&self.capture_text(request).await?)
                 }
                 Op::LibraryList => {
                     let request: LibraryListRequest = decode(op, &payload)?;

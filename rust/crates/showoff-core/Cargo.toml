@@ -22,6 +22,12 @@ showoff-annot = { workspace = true }
 showoff-craft = { workspace = true }
 showoff-timeline = { workspace = true }
 showoff-fx = { workspace = true }
+# Text in a capture (wave 20261203081857): Vision on macOS.
+showoff-ocr = { workspace = true }
+# Plain text on the pasteboard (`real_text.rs`), safe bindings only.
+objc2 = { workspace = true }
+objc2-foundation = { workspace = true }
+objc2-app-kit = { workspace = true }
 serde = { workspace = true }
 png = { workspace = true }
 log = { workspace = true }

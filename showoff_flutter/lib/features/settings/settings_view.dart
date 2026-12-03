@@ -656,10 +656,6 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
           ),
           _Row(
             label: 'Video shortcut',
-            help:
-                'Optional shortcuts that open the capture bar straight in '
-                'Screenshot or in Video. The shortcut above opens it in the '
-                'kind you used last. Empty a field to unset it.',
             child: _CommitField(
               fieldKey: const ValueKey('settings.shortcutRecordOpen'),
               value: s.shortcutRecordOpen ?? '',
@@ -669,6 +665,23 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                 text,
                 (v) => SettingsPatch(shortcutRecordOpen: v),
               ),
+            ),
+          ),
+          _Row(
+            label: 'Text shortcut',
+            help:
+                'Optional shortcuts that open the capture bar straight in '
+                'Screenshot, Video or Text. Text copies the words in the '
+                'area you choose and keeps no picture. The shortcut above '
+                'opens the bar in Screenshot or Video, whichever you used '
+                'last. Empty a field to unset it.',
+            child: _CommitField(
+              fieldKey: const ValueKey('settings.shortcutTextOpen'),
+              value: s.shortcutTextOpen ?? '',
+              hint: 'Not set',
+              allowEmpty: true,
+              onCommit: (text) =>
+                  _setShortcut(text, (v) => SettingsPatch(shortcutTextOpen: v)),
             ),
           ),
           _Row(

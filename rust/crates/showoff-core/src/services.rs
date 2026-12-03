@@ -15,7 +15,7 @@ use std::sync::Arc;
 use showoff_dest::Image;
 use showoff_types::{
     CaptureItem, CaptureSource, ContentReply, CoreError, ErrorCode, LibraryListReply,
-    LibraryListRequest, Permission, RecordedTracks, Rect, StillFormat,
+    LibraryListRequest, Permission, RecordedTracks, Rect, StillFormat, TextLine,
 };
 
 use crate::recorder::RecorderService;
@@ -82,6 +82,27 @@ pub trait CaptureService: Send + Sync + 'static {
     /// A still of a target as pixels, with the system pointer drawn in
     /// when `cursor`.
     fn still(&self, target: StillTarget, cursor: bool) -> BoxFuture<'_, Result<Still, CoreError>>;
+}
+
+/// A picture to read text from.
+#[derive(Debug, Clone)]
+pub enum TextImage {
+    /// Captured pixels.
+    Pixels(Image),
+    /// An image file's bytes (a library still's PNG).
+    Encoded(Arc<[u8]>),
+}
+
+/// What the core needs from `showoff-ocr`.
+pub trait TextService: Send + Sync + 'static {
+    /// Whether this platform can read text at all. When false, `recognize`
+    /// fails with `unsupported` and the core does not capture for it.
+    fn available(&self) -> bool {
+        true
+    }
+    /// The lines of text in `image`, top to bottom then left to right; none
+    /// is not an error. Never logs the text.
+    fn recognize(&self, image: TextImage) -> BoxFuture<'_, Result<Vec<TextLine>, CoreError>>;
 }
 
 /// A recording about to start, for its bundle.
@@ -407,6 +428,10 @@ pub trait ExportService: Send + Sync + 'static {
     fn copy_file(&self, _path: PathBuf) -> BoxFuture<'_, Result<(), CoreError>> {
         unsupported("the clipboard")
     }
+    /// Replace the clipboard with plain text.
+    fn copy_text(&self, _text: String) -> BoxFuture<'_, Result<(), CoreError>> {
+        unsupported("the clipboard")
+    }
     /// Copy `source` into `dir` under a new name from the capture time, with
     /// `source`'s extension. Returns the new path.
     fn save_file_copy(
@@ -446,6 +471,8 @@ pub struct Services {
     pub show: Arc<dyn crate::show_backend::ShowRecorderService>,
     /// The screen under live annotation: windows, the lens stream (M6).
     pub live: Arc<dyn crate::live_screen::LiveScreen>,
+    /// Reading text in a picture (wave 20261203081857).
+    pub text: Arc<dyn TextService>,
 }
 
 impl Services {
@@ -460,6 +487,7 @@ impl Services {
             mic: Arc::new(crate::mic::NoMic),
             show: Arc::new(crate::show_backend::UnsupportedShow),
             live: Arc::new(crate::live_screen::NoScreen),
+            text: Arc::new(Unsupported),
         }
     }
 }
@@ -497,6 +525,15 @@ impl CaptureService for Unsupported {
         _cursor: bool,
     ) -> BoxFuture<'_, Result<Still, CoreError>> {
         unsupported("capture")
+    }
+}
+
+impl TextService for Unsupported {
+    fn available(&self) -> bool {
+        false
+    }
+    fn recognize(&self, _image: TextImage) -> BoxFuture<'_, Result<Vec<TextLine>, CoreError>> {
+        unsupported("text recognition")
     }
 }
 

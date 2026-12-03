@@ -129,12 +129,12 @@ const SETTINGS: &str = concat!(
     r#"{"primary_shortcut":"cmd+shift+2","copy_after_capture":true,"#,
     r#""save_after_capture":false,"show_thumbnail":true,"#,
     r#""open_editor_after_still":false,"open_editor_after_recording":false,"still_format":"png","#,
-    r#""jpeg_quality":90,"still_delay_s":0,"still_cursor":false,"export_dir":"/d/Pictures","library_dir":"/d/Pictures/Library","#,
+    r#""jpeg_quality":90,"still_delay_s":0,"still_cursor":false,"still_copy_text":false,"export_dir":"/d/Pictures","library_dir":"/d/Pictures/Library","#,
     r#""retention_days":null,"record_codec":"hevc","record_fps":60,"record_mic":false,"#,
     r#""record_mic_device":null,"record_system_audio":true,"record_countdown_s":0,"#,
     r#""record_clicks":true,"record_keys":false,"record_cursor":true,"#,
     r#""shortcut_record_stop":null,"shortcut_record_pause":null,"shortcut_record_marker":null,"#,
-    r#""shortcut_screenshot_open":null,"shortcut_record_open":null,"#,
+    r#""shortcut_screenshot_open":null,"shortcut_record_open":null,"shortcut_text_open":null,"#,
     r#""editor_cursor_size":1.0,"editor_cursor_smoothing":0.5,"editor_click_rings":true,"#,
     r#""editor_hide_idle_cursor":false,"export_preset":"mp4-source","#,
     r#""slide_image_ms":5000,"voice_preroll_ms":2000,"voice_mute_track":true,"#,
@@ -162,6 +162,7 @@ fn the_op_table_is_the_contract() {
             (40, "capture.content"),
             (41, "capture.snapshot"),
             (42, "capture.take"),
+            (43, "capture.text"),
             (50, "library.list"),
             (51, "library.get"),
             (52, "library.delete"),
@@ -532,6 +533,7 @@ fn request_and_reply_shapes() {
             save: None,
             cursor: None,
             edit: None,
+            copy_text: None,
         },
         r#"{"target":{"kind":"last_region"}}"#,
     );
@@ -542,8 +544,9 @@ fn request_and_reply_shapes() {
             save: Some(true),
             cursor: Some(true),
             edit: Some(false),
+            copy_text: Some(true),
         },
-        r#"{"target":{"kind":"window","window":77},"copy":false,"save":true,"cursor":true,"edit":false}"#,
+        r#"{"target":{"kind":"window","window":77},"copy":false,"save":true,"cursor":true,"edit":false,"copy_text":true}"#,
     );
     pin(
         &LibraryListRequest {
@@ -622,6 +625,7 @@ fn event_shapes() {
             item: item(),
             copied: true,
             opened_editor: false,
+            text_lines: None,
             saved_path: None,
         },
         &format!(
@@ -633,10 +637,11 @@ fn event_shapes() {
             item: item(),
             copied: false,
             opened_editor: true,
+            text_lines: Some(4),
             saved_path: Some("/d/Pictures/a.png".into()),
         },
         &format!(
-            r#"{{"k":"evt","t":"capture.finished","v":{{"item":{ITEM},"copied":false,"opened_editor":true,"saved_path":"/d/Pictures/a.png"}}}}"#
+            r#"{{"k":"evt","t":"capture.finished","v":{{"item":{ITEM},"copied":false,"opened_editor":true,"text_lines":4,"saved_path":"/d/Pictures/a.png"}}}}"#
         ),
     );
     pin_event(
@@ -1198,6 +1203,7 @@ fn an_m1_settings_file_takes_the_recording_defaults() {
 
 #[cfg(test)]
 mod capture_bar_tests;
+mod copy_text_tests;
 mod live_tests;
 mod narrate_tests;
 mod show_tests;

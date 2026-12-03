@@ -40,7 +40,10 @@ fn capture_bar_settings() {
         .replace(
             r#""shortcut_screenshot_open":null,"shortcut_record_open":null,"#,
             "",
-        );
+        )
+        // And the keys of later waves.
+        .replace(r#""still_copy_text":false,"#, "")
+        .replace(r#""shortcut_text_open":null,"#, "");
     assert_eq!(older.matches("open_editor").count(), 0);
     assert!(!older.contains("still_delay_s"));
     assert!(!older.contains("record_cursor"));

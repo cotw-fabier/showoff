@@ -839,6 +839,8 @@ class Settings {
     this.recordCursor = true,
     this.shortcutScreenshotOpen,
     this.shortcutRecordOpen,
+    this.stillCopyText = false,
+    this.shortcutTextOpen,
   });
 
   /// Decodes the wire form.
@@ -902,6 +904,8 @@ class Settings {
     recordCursor: json['record_cursor'] as bool? ?? true,
     shortcutScreenshotOpen: json['shortcut_screenshot_open'] as String?,
     shortcutRecordOpen: json['shortcut_record_open'] as String?,
+    stillCopyText: json['still_copy_text'] as bool? ?? false,
+    shortcutTextOpen: json['shortcut_text_open'] as String?,
   );
 
   /// The global capture shortcut, for example `cmd+shift+2`.
@@ -1064,6 +1068,14 @@ class Settings {
   /// A global shortcut that opens the capture overlay in Video; null is
   /// unbound.
   final String? shortcutRecordOpen;
+
+  /// Put the text read from a screenshot on the clipboard in place of the
+  /// picture, when some is found. [CoreApi.take]'s `copyText` overrides it.
+  final bool stillCopyText;
+
+  /// A global shortcut that opens the capture overlay in Text (copy the
+  /// text on screen); null is unbound.
+  final String? shortcutTextOpen;
 }
 
 /// A partial [Settings]: the fields given replace, the rest stay.
@@ -1121,6 +1133,8 @@ class SettingsPatch {
     this.recordCursor,
     this.shortcutScreenshotOpen,
     this.shortcutRecordOpen,
+    this.stillCopyText,
+    this.shortcutTextOpen,
   });
 
   /// See [Settings.primaryShortcut].
@@ -1278,6 +1292,12 @@ class SettingsPatch {
   /// See [Settings.shortcutRecordOpen]. `Change(null)` unbinds it.
   final Change<String?>? shortcutRecordOpen;
 
+  /// See [Settings.stillCopyText].
+  final bool? stillCopyText;
+
+  /// See [Settings.shortcutTextOpen]. `Change(null)` unbinds it.
+  final Change<String?>? shortcutTextOpen;
+
   /// The wire form: only the keys that change.
   Map<String, Object?> toJson() => {
     'primary_shortcut': ?primaryShortcut,
@@ -1334,6 +1354,8 @@ class SettingsPatch {
     if (shortcutScreenshotOpen case final c?)
       'shortcut_screenshot_open': c.value,
     if (shortcutRecordOpen case final c?) 'shortcut_record_open': c.value,
+    'still_copy_text': ?stillCopyText,
+    if (shortcutTextOpen case final c?) 'shortcut_text_open': c.value,
   };
 }
 
@@ -1523,6 +1545,84 @@ class ExportResult {
   final String? path;
 }
 
+/// One line of text read from a picture (`capture.text`).
+class TextLine {
+  /// Creates the line.
+  const TextLine({
+    required this.text,
+    required this.box,
+    required this.confidence,
+  });
+
+  /// Decodes the wire form.
+  factory TextLine.fromJson(Map<String, Object?> json) => TextLine(
+    text: json['text']! as String,
+    box: CoreRect.fromJson(_map(json['box'])),
+    confidence: _f64(json['confidence']),
+  );
+
+  /// The text.
+  final String text;
+
+  /// Where it is, as fractions (0 to 1) of the picture's width and height,
+  /// origin at the top left.
+  final CoreRect box;
+
+  /// The engine's confidence, 0 to 1.
+  final double confidence;
+
+  /// The wire form.
+  Map<String, Object?> toJson() => {
+    'text': text,
+    'box': box.toJson(),
+    'confidence': confidence,
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      other is TextLine &&
+      other.text == text &&
+      other.box == box &&
+      other.confidence == confidence;
+
+  @override
+  int get hashCode => Object.hash(text, box, confidence);
+
+  @override
+  String toString() => 'TextLine($text, $box, $confidence)';
+}
+
+/// Reply to `capture.text`.
+class CaptureTextResult {
+  /// Creates the reply.
+  const CaptureTextResult({
+    required this.text,
+    required this.lines,
+    required this.copied,
+  });
+
+  /// Decodes the wire form.
+  factory CaptureTextResult.fromJson(Map<String, Object?> json) =>
+      CaptureTextResult(
+        text: json['text']! as String,
+        lines: [
+          for (final line in json['lines']! as List<Object?>)
+            TextLine.fromJson(_map(line)),
+        ],
+        copied: json['copied']! as bool,
+      );
+
+  /// Every line's text, top to bottom then left to right, joined with
+  /// newlines; empty when none was found.
+  final String text;
+
+  /// The lines, in the same order.
+  final List<TextLine> lines;
+
+  /// Whether [text] was put on the clipboard (never when it is empty).
+  final bool copied;
+}
+
 /// The `ui.request` actions of the contract.
 abstract final class UiAction {
   /// Open the capture overlay (`args.mode`: region, window, display). Swift.
@@ -1607,6 +1707,7 @@ sealed class CoreEvent {
       item: CaptureItem.fromJson(_map(value['item'])),
       copied: value['copied']! as bool,
       openedEditor: value['opened_editor'] as bool? ?? false,
+      textLines: value['text_lines'] as int?,
       savedPath: value['saved_path'] as String?,
     ),
     'capture.failed' => CaptureFailed(
@@ -1712,18 +1813,24 @@ final class CaptureFinished extends CoreEvent {
     required this.item,
     required this.copied,
     this.openedEditor = false,
+    this.textLines,
     this.savedPath,
   });
 
   /// The new library item.
   final CaptureItem item;
 
-  /// Whether it was copied to the clipboard.
+  /// Whether it was copied to the clipboard (its text or its picture).
   final bool copied;
 
   /// Whether the core asked for the editor ([UiRequested] `editor.open`,
   /// right after this event); no thumbnail is shown then.
   final bool openedEditor;
+
+  /// Null when text was not asked for (`copyText`) or could not be read;
+  /// otherwise the number of lines put on the clipboard in place of the
+  /// picture, 0 when none was found (then [copied] is about the picture).
+  final int? textLines;
 
   /// The exported file, if one was saved.
   final String? savedPath;

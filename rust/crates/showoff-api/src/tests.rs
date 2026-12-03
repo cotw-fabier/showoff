@@ -174,6 +174,14 @@ async fn every_op_decodes_its_payload_and_reaches_the_core() {
             unsupported,
             true,
         ),
+        // No text engine behind the stand-ins: refused before capturing.
+        // `{"unexpected": []}` names neither a target nor an id.
+        (
+            Op::CaptureText,
+            json!({"target": region, "copy": false}),
+            unsupported,
+            true,
+        ),
         (
             Op::LibraryList,
             json!({"limit": 20, "offset": 0}),

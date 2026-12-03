@@ -22,6 +22,7 @@ abstract final class _Op {
   static const captureContent = 40;
   // 41, capture.snapshot, is Swift's: its reply is an IOSurface token.
   static const captureTake = 42;
+  static const captureText = 43;
   static const libraryList = 50;
   static const libraryGet = 51;
   static const libraryDelete = 52;
@@ -312,6 +313,7 @@ final class RealCore implements CoreApi {
     bool? save,
     bool? cursor,
     bool? edit,
+    bool? copyText,
   }) async => CaptureItem.fromJson(
     await _callMap(_Op.captureTake, {
       'target': target.toJson(),
@@ -319,6 +321,20 @@ final class RealCore implements CoreApi {
       'save': ?save,
       'cursor': ?cursor,
       'edit': ?edit,
+      'copy_text': ?copyText,
+    }),
+  );
+
+  @override
+  Future<CaptureTextResult> captureText({
+    CaptureTarget? target,
+    String? id,
+    bool copy = true,
+  }) async => CaptureTextResult.fromJson(
+    await _callMap(_Op.captureText, {
+      'target': ?target?.toJson(),
+      'id': ?id,
+      'copy': copy,
     }),
   );
 

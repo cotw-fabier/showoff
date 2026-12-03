@@ -251,6 +251,9 @@ pub struct Settings {
     /// Show the system pointer in screenshots. `TakeRequest::cursor`
     /// overrides it.
     pub still_cursor: bool,
+    /// Put the text read from a screenshot on the clipboard in place of the
+    /// picture (when text is found). `TakeRequest::copy_text` overrides it.
+    pub still_copy_text: bool,
     /// Where saved exports go.
     pub export_dir: String,
     /// Where capture bundles live.
@@ -290,6 +293,9 @@ pub struct Settings {
     /// Global shortcut that opens the capture overlay in Video; `null` is
     /// unbound.
     pub shortcut_record_open: Option<String>,
+    /// Global shortcut that opens the capture overlay in Text (copy the text
+    /// on screen); `null` is unbound.
+    pub shortcut_text_open: Option<String>,
     /// The video editor's cursor size for a new edit, 0.5 to 3.
     pub editor_cursor_size: f32,
     /// The video editor's cursor smoothing for a new edit, 0 to 1.
@@ -363,6 +369,7 @@ impl Settings {
             jpeg_quality: 90,
             still_delay_s: 0,
             still_cursor: false,
+            still_copy_text: false,
             export_dir: export_dir.into(),
             library_dir: library_dir.into(),
             retention_days: None,
@@ -380,6 +387,7 @@ impl Settings {
             shortcut_record_marker: None,
             shortcut_screenshot_open: None,
             shortcut_record_open: None,
+            shortcut_text_open: None,
             editor_cursor_size: 1.0,
             editor_cursor_smoothing: 0.5,
             editor_click_rings: true,
@@ -412,8 +420,7 @@ impl Settings {
     /// `patch` is a JSON object, or `null` for no change. A key given as
     /// `null` clears an optional setting (`retention_days`, `last_region`,
     /// `record_mic_device`, `narrate_display`, `show_stage_display`, the
-    /// `shortcut_record_…`
-    /// keys).
+    /// optional `shortcut_…` keys).
     /// Unknown keys are an error when `strict`, and ignored otherwise (for
     /// reading a settings file written by a newer version).
     pub fn patched(&self, patch: &Value, strict: bool) -> Result<Settings, CoreError> {
@@ -459,6 +466,7 @@ impl Settings {
         "jpeg_quality",
         "still_delay_s",
         "still_cursor",
+        "still_copy_text",
         "export_dir",
         "library_dir",
         "retention_days",
@@ -476,6 +484,7 @@ impl Settings {
         "shortcut_record_marker",
         "shortcut_screenshot_open",
         "shortcut_record_open",
+        "shortcut_text_open",
         "editor_cursor_size",
         "editor_cursor_smoothing",
         "editor_click_rings",
@@ -503,8 +512,8 @@ impl Settings {
     ];
 
     /// The optional global shortcuts, by settings key: the recording
-    /// controls and the two that open the overlay in one kind.
-    pub fn record_shortcuts(&self) -> [(&'static str, Option<&str>); 5] {
+    /// controls and the three that open the overlay in one kind.
+    pub fn record_shortcuts(&self) -> [(&'static str, Option<&str>); 6] {
         [
             ("shortcut_record_stop", self.shortcut_record_stop.as_deref()),
             (
@@ -520,6 +529,7 @@ impl Settings {
                 self.shortcut_screenshot_open.as_deref(),
             ),
             ("shortcut_record_open", self.shortcut_record_open.as_deref()),
+            ("shortcut_text_open", self.shortcut_text_open.as_deref()),
         ]
     }
 
@@ -724,6 +734,56 @@ pub struct TakeRequest {
     /// `Settings::open_editor_after_still`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edit: Option<bool>,
+    /// Read the text in the picture and put it on the clipboard in place of
+    /// the picture; when none is found, `copy` applies as usual. Absent
+    /// means `Settings::still_copy_text`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_text: Option<bool>,
+}
+
+/// Payload of `capture.text`: exactly one of `target` (a fresh capture,
+/// not kept: nothing is added to the library and no file is saved) and
+/// `id` (a still in the library; its current picture is read).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CaptureTextRequest {
+    /// What to capture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<Target>,
+    /// A still in the library.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Put the text on the clipboard when some is found. Default true.
+    #[serde(default = "yes")]
+    pub copy: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// One line of recognised text.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TextLine {
+    /// The text.
+    pub text: String,
+    /// Where it is, as fractions of the picture's width and height, origin
+    /// at the top left.
+    #[serde(rename = "box")]
+    pub bounds: Rect,
+    /// The engine's confidence, 0 to 1.
+    pub confidence: f32,
+}
+
+/// Reply to `capture.text`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CaptureTextReply {
+    /// Every line's text, top to bottom then left to right, joined with
+    /// `\n`; empty when none was found.
+    pub text: String,
+    /// The lines, in the same order.
+    pub lines: Vec<TextLine>,
+    /// Whether `text` was put on the clipboard (never when it is empty).
+    pub copied: bool,
 }
 
 /// Payload of `library.list`.
