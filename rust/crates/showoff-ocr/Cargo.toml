@@ -14,6 +14,8 @@ objc2 = { workspace = true }
 objc2-foundation = { workspace = true }
 objc2-core-foundation = { workspace = true }
 objc2-core-graphics = { workspace = true }
+# Decodes an encoded picture so small text in it can be enlarged.
+objc2-image-io = { workspace = true }
 objc2-vision = { workspace = true }
 
 [dev-dependencies]
