@@ -367,6 +367,16 @@ because that is what the user's hands already know.
   metadata in Caption below. Selected is a 2-point accent outline with a
   2-point gap.
 
+### Canvas selection (editors)
+
+- **Frame:** the selection frame and its handles belong to the Select tool.
+  A drawing tool never shows them, while drawing or after. The frame is a
+  1.2-point accent outline over a 3-point light halo, with 8-point white
+  handles outlined in the accent. Several selected objects share one frame
+  around all of them.
+- **Marquee:** a 1-point accent outline filled with the accent at 10 %.
+  No animation.
+
 ### Timeline
 
 - **Track area:** Well. The ruler is Micro in Secondary with tabular digits.
