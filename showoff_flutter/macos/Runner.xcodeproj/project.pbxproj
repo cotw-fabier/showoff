@@ -45,6 +45,7 @@
 		A1E60002000000000000B001 /* CaptureBarLogic.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1E60002000000000000A001 /* CaptureBarLogic.swift */; };
 		A1E60002000000000000B002 /* CaptureBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1E60002000000000000A002 /* CaptureBar.swift */; };
 		A1E60002000000000000B003 /* StillDelay.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1E60002000000000000A003 /* StillDelay.swift */; };
+		A1E60003000000000000B001 /* TextCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1E60003000000000000A001 /* TextCapture.swift */; };
 		A1E60001000000000000B002 /* LiveOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1E60001000000000000A002 /* LiveOverlay.swift */; };
 		A1E60001000000000000B003 /* LiveToolbar.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1E60001000000000000A003 /* LiveToolbar.swift */; };
 		A1E60001000000000000B004 /* LiveLogic.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1E60001000000000000A001 /* LiveLogic.swift */; };
@@ -127,6 +128,7 @@
 		A1E60002000000000000A001 /* CaptureBarLogic.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureBarLogic.swift; sourceTree = "<group>"; };
 		A1E60002000000000000A002 /* CaptureBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureBar.swift; sourceTree = "<group>"; };
 		A1E60002000000000000A003 /* StillDelay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StillDelay.swift; sourceTree = "<group>"; };
+		A1E60003000000000000A001 /* TextCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TextCapture.swift; sourceTree = "<group>"; };
 		A1E60001000000000000A002 /* LiveOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveOverlay.swift; sourceTree = "<group>"; };
 		A1E60001000000000000A003 /* LiveToolbar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveToolbar.swift; sourceTree = "<group>"; };
 		A1E60001000000000000A005 /* LiveLogicTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveLogicTests.swift; sourceTree = "<group>"; };
@@ -270,6 +272,7 @@
 				A1E60002000000000000A001 /* CaptureBarLogic.swift */,
 				A1E60002000000000000A002 /* CaptureBar.swift */,
 				A1E60002000000000000A003 /* StillDelay.swift */,
+				A1E60003000000000000A001 /* TextCapture.swift */,
 				A1E60001000000000000A002 /* LiveOverlay.swift */,
 				A1E60001000000000000A003 /* LiveToolbar.swift */,
 				D7A00001000000000000A001 /* DesignTokens.swift */,
@@ -497,6 +500,7 @@
 				A1E60002000000000000B001 /* CaptureBarLogic.swift in Sources */,
 				A1E60002000000000000B002 /* CaptureBar.swift in Sources */,
 				A1E60002000000000000B003 /* StillDelay.swift in Sources */,
+				A1E60003000000000000B001 /* TextCapture.swift in Sources */,
 				A1E60001000000000000B002 /* LiveOverlay.swift in Sources */,
 				A1E60001000000000000B003 /* LiveToolbar.swift in Sources */,
 				D7A00001000000000000B001 /* DesignTokens.swift in Sources */,

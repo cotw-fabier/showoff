@@ -32,6 +32,10 @@ final class CoreClient {
     Data("\"live.geometry\"".utf8), Data("\"live.pointer\"".utf8),
   ]
 
+  /// Requests whose replies hold recognised text (`capture.text`): traced
+  /// by size only, never their content (wave 20261203081857).
+  private var quietReplies: Set<UInt64> = []
+
   private func traceLine(_ direction: String, _ data: Data?) {
     guard let trace else { return }
     if trace != "all", let data, Self.noisyMarkers.contains(where: { data.range(of: $0) != nil }) { return }
@@ -150,6 +154,7 @@ final class CoreClient {
       let id = nextRequestId
       nextRequestId += 1
       pending[id] = { continuation.resume(returning: $0) }
+      if op == .captureText, trace != nil { quietReplies.insert(id) }
       if trace == "all" || (op != .liveGesture && op != .livePointer) { traceLine("-> #\(id) \(op)", payload) }
       if let fake, fake.handles(op) {
         fake.handle(op, id: id, payload: payload)
@@ -229,8 +234,13 @@ final class CoreClient {
 
   /// One envelope, on the main actor. Also the way the debug fake replies.
   func receive(_ data: Data) {
-    traceLine("<-", data)
-    guard let head = try? decoder.decode(Head.self, from: data) else {
+    let head = try? decoder.decode(Head.self, from: data)
+    if head?.k == "res", let id = head?.id, quietReplies.remove(id) != nil {
+      traceLine("<- #\(id) capture.text reply, \(data.count) bytes (text not logged)", nil)
+    } else {
+      traceLine("<-", data)
+    }
+    guard let head else {
       NSLog("showoff: undecodable envelope (%d bytes)", data.count)
       return
     }

@@ -4,7 +4,8 @@ import Foundation
 // The capture bar's pure logic (wave 20261202082141, decisions 1 to 4, 8 and
 // 11): which controls show, what each key does, how the bar's state moves
 // between Screenshot, Video and armed, the timer and size steps, and the
-// geometry of ratio-locked and fixed-size selections. Foundation and
+// geometry of ratio-locked and fixed-size selections. Wave 20261203081857
+// adds the Text kind (`O`) and Copy text on a screenshot (`Y`). Foundation and
 // CoreGraphics only, so `RunnerTests/CaptureBarLogicTests.swift` compiles it
 // outside the app. The views are in `CaptureBar.swift`; the overlay that
 // drives it is `OverlayController.swift`.
@@ -12,13 +13,14 @@ import Foundation
 /// The overlay's temporary hotkeys.
 enum OverlayKeys {
   /// The targets, Space, Return and Esc (wave 20261130153507), `V`
-  /// (20261130195709), and the capture bar's keys and the armed selection's
-  /// arrows (20261202082141). Names are what `CaptureBarState.action(forKey:)`
-  /// reads.
+  /// (20261130195709), the capture bar's keys and the armed selection's
+  /// arrows (20261202082141), and Text `O` and Copy text `Y`
+  /// (20261203081857). Names are what `CaptureBarState.action(forKey:)` reads.
   static let keyMap: [(name: String, accelerator: String)] = [
     ("r", "KeyR"), ("w", "KeyW"), ("d", "KeyD"), ("l", "KeyL"), ("v", "KeyV"),
     ("space", "Space"), ("return", "Enter"), ("escape", "Escape"),
     ("m", "KeyM"), ("a", "KeyA"), ("p", "KeyP"), ("t", "KeyT"), ("e", "KeyE"), ("x", "KeyX"),
+    ("o", "KeyO"), ("y", "KeyY"),
     ("up", "ArrowUp"), ("down", "ArrowDown"), ("left", "ArrowLeft"), ("right", "ArrowRight"),
     ("shift.up", "shift+ArrowUp"), ("shift.down", "shift+ArrowDown"), ("shift.left", "shift+ArrowLeft"),
     ("shift.right", "shift+ArrowRight"),
@@ -53,18 +55,29 @@ enum OverlayMode: String, CaseIterable {
   case region, window, display
 }
 
-/// What a confirmed selection makes.
+/// What a confirmed selection makes. Text copies what is written in it and
+/// keeps no picture (wave 20261203081857).
 enum CaptureKind: String, CaseIterable {
-  case screenshot, video
+  case screenshot, video, text
+
+  /// What the primary shortcut opens in next after a capture of this kind:
+  /// Screenshot or Video as used, never Text, so one text grab does not
+  /// change what the main shortcut does (decision 5).
+  func remembered(previous: CaptureKind) -> CaptureKind {
+    switch self {
+    case .text: return previous == .text ? .screenshot : previous
+    case .screenshot, .video: return self
+    }
+  }
 }
 
 /// The bar's controls, left to right.
 enum CaptureBarControl: String, CaseIterable {
-  case screenshot, video
+  case screenshot, video, text
   case region, window, display, lastRegion
   case size
   case mic, systemAudio
-  case pointer, timer, edit
+  case pointer, timer, copyText, edit
   case record
 }
 
@@ -126,6 +139,8 @@ struct CaptureBarOptions: Equatable {
   var stillDelayS: UInt32 = 0
   var openEditorAfterStill = false
   var openEditorAfterRecording = false
+  /// `still_copy_text`: a screenshot puts its text on the clipboard.
+  var copyText = false
 }
 
 /// A settings value the bar writes (`settings.set`).
@@ -146,6 +161,8 @@ enum CaptureBarSetting: Equatable {
 enum CaptureBarAction: Equatable {
   case setKind(CaptureKind)
   case toggleKind
+  /// `O`: Text, or back to Screenshot from Text.
+  case toggleText
   case setMode(OverlayMode)
   /// `Space`: region and window, back and forth (the overlay holds it while
   /// a drag moves the selection).
@@ -158,6 +175,8 @@ enum CaptureBarAction: Equatable {
   case togglePointer
   case cycleTimer
   case toggleEdit
+  /// `Y`: Copy text on a screenshot.
+  case toggleCopyText
   /// `Return`: Record when armed, else confirm what is highlighted.
   case confirm
   case record
@@ -201,24 +220,39 @@ struct CaptureBarState: Equatable {
   static let timerSteps: [UInt32] = [0, 3, 5, 10]
 
   var isVideo: Bool { kind == .video && !pick }
+  var isText: Bool { kind == .text && !pick }
+  var isScreenshot: Bool { kind == .screenshot && !pick }
 
-  /// Whether this capture opens in the editor.
+  /// Whether this capture opens in the editor. Text has no picture to edit.
   var edit: Bool {
-    editOverride ?? (isVideo ? options.openEditorAfterRecording : options.openEditorAfterStill)
+    if isText { return false }
+    return editOverride ?? (isVideo ? options.openEditorAfterRecording : options.openEditorAfterStill)
   }
 
-  /// The timer for the current kind: the countdown, or the still delay.
+  /// The timer for the current kind: the countdown, or the still delay
+  /// (Text waits like a screenshot).
   var timerS: UInt32 { isVideo ? options.countdownS : options.stillDelayS }
 
-  /// The pointer for the current kind.
-  var pointer: Bool { isVideo ? options.recordCursor : options.stillCursor }
+  /// The pointer for the current kind. Text never draws it.
+  var pointer: Bool {
+    if isText { return false }
+    return isVideo ? options.recordCursor : options.stillCursor
+  }
 
-  /// The controls on the bar now.
+  /// The controls on the bar now. Text keeps the target, Size and Timer;
+  /// Pointer, Edit and the video options are hidden. Copy text is
+  /// Screenshot's alone.
   var controls: [CaptureBarControl] {
     if pick { return [.region, .window, .display, .lastRegion] }
-    var out: [CaptureBarControl] = [.screenshot, .video, .region, .window, .display, .lastRegion, .size]
+    var out: [CaptureBarControl] = [.screenshot, .video, .text, .region, .window, .display, .lastRegion, .size]
     if isVideo { out += [.mic, .systemAudio] }
-    out += [.pointer, .timer, .edit]
+    if isText {
+      out.append(.timer)
+    } else {
+      out += [.pointer, .timer]
+      if isScreenshot { out.append(.copyText) }
+      out.append(.edit)
+    }
     if armed { out.append(.record) }
     return out
   }
@@ -235,8 +269,10 @@ struct CaptureBarState: Equatable {
   /// Selected (accent fill): the kind, the target, and each option that is on.
   func isSelected(_ control: CaptureBarControl) -> Bool {
     switch control {
-    case .screenshot: return !isVideo
+    case .screenshot: return !isVideo && !isText
     case .video: return isVideo
+    case .text: return isText
+    case .copyText: return options.copyText
     case .region: return mode == .region
     case .window: return mode == .window
     case .display: return mode == .display
@@ -254,6 +290,8 @@ struct CaptureBarState: Equatable {
   static func key(_ control: CaptureBarControl) -> String {
     switch control {
     case .screenshot, .video: return "V"
+    case .text: return "O"
+    case .copyText: return "Y"
     case .region: return "R"
     case .window: return "W"
     case .display: return "D"
@@ -284,10 +322,12 @@ struct CaptureBarState: Equatable {
     if pick { return nil }
     switch name {
     case "v": return .toggleKind
+    case "o": return .toggleText
     case "x": return mode == .region ? .cycleSize : nil
-    case "p": return .togglePointer
+    case "p": return isText ? nil : .togglePointer
     case "t": return .cycleTimer
-    case "e": return .toggleEdit
+    case "e": return isText ? nil : .toggleEdit
+    case "y": return isScreenshot ? .toggleCopyText : nil
     case "m": return isVideo ? .toggleMic : nil
     case "a": return isVideo ? .toggleSystemAudio : nil
     default: break
@@ -312,6 +352,8 @@ struct CaptureBarState: Equatable {
     switch control {
     case .screenshot: return .setKind(.screenshot)
     case .video: return .setKind(.video)
+    case .text: return .setKind(.text)
+    case .copyText: return .toggleCopyText
     case .region: return .setMode(.region)
     case .window: return .setMode(.window)
     case .display: return .setMode(.display)
@@ -339,6 +381,12 @@ struct CaptureBarState: Equatable {
       return out + [.render]
     case .toggleKind:
       return apply(.setKind(kind == .video ? .screenshot : .video))
+    case .toggleText:
+      return apply(.setKind(kind == .text ? .screenshot : .text))
+    case .toggleCopyText:
+      guard isScreenshot else { return [] }
+      options.copyText.toggle()
+      return [.setting(.bool("still_copy_text", options.copyText)), .render]
     case .setMode(let new):
       let wasArmed = armed
       armed = false
@@ -370,7 +418,7 @@ struct CaptureBarState: Equatable {
       options.systemAudio.toggle()
       return [.setting(.bool("record_system_audio", options.systemAudio)), .render]
     case .togglePointer:
-      guard !pick else { return [] }
+      guard !pick, !isText else { return [] }
       if isVideo {
         options.recordCursor.toggle()
         return [.setting(.bool("record_cursor", options.recordCursor)), .render]
@@ -387,7 +435,7 @@ struct CaptureBarState: Equatable {
       options.stillDelayS = next
       return [.setting(.uint("still_delay_s", next)), .render]
     case .toggleEdit:
-      guard !pick else { return [] }
+      guard !pick, !isText else { return [] }
       editOverride = !edit
       return [.render]
     case .confirm:
@@ -419,37 +467,90 @@ struct CaptureBarState: Equatable {
     switch mode {
     case .region:
       if let pixels = size.pixels, !pick {
-        let what = isVideo ? "to choose it for recording" : "to capture"
+        let what = isVideo ? "to choose it for recording" : isText ? "to copy its text" : "to capture"
         return "Click to place the \(Int(pixels.width)) \u{00D7} \(Int(pixels.height)) frame \(what)."
       }
-      let lead = pick ? "Drag the area for this scene." : isVideo ? "Drag the area to record." : "Drag to select."
+      let lead =
+        pick
+        ? "Drag the area for this scene."
+        : isVideo ? "Drag the area to record." : isText ? "Drag over the text to copy it." : "Drag to select."
       let lock = size.ratio != nil && !pick ? " Keeps \(size.rawValue)." : ""
       return lead + lock + " Hold Space to move, Shift to lock an axis, Option to grow from the centre."
     case .window:
       if let problem { return problem }
       return pick
         ? "Click the window for this scene, or press Return."
-        : isVideo ? "Click the window to record, or press Return." : "Click a window, or press Return."
+        : isVideo
+          ? "Click the window to record, or press Return."
+          : isText ? "Click a window to copy its text, or press Return." : "Click a window, or press Return."
     case .display:
       return pick
         ? "Click the display for this scene, or press Return."
-        : isVideo ? "Click the display to record, or press Return." : "Click a display, or press Return."
+        : isVideo
+          ? "Click the display to record, or press Return."
+          : isText ? "Click a display to copy its text, or press Return." : "Click a display, or press Return."
     }
   }
 }
 
 /// Which kind the overlay opens in (decision 11: the last one used, or what
-/// the shortcut that opened it says).
+/// the shortcut that opened it says; `shortcut_text_open` opens in Text,
+/// wave 20261203081857).
 enum CaptureOpenKind: Equatable {
   case remembered
   case screenshot
   case video
+  case text
 
   func resolve(remembered last: CaptureKind) -> CaptureKind {
     switch self {
-    case .remembered: return last
+    // A stored Text (never written, but an old file could hold anything)
+    // opens as Screenshot.
+    case .remembered: return last == .text ? .screenshot : last
     case .screenshot: return .screenshot
     case .video: return .video
+    case .text: return .text
+    }
+  }
+}
+
+/// The words for a text capture's result (wave 20261203081857): the Text
+/// kind's confirmation float and the thumbnail's status line.
+enum TextCaptureWording {
+  /// "1 line" or "4 lines".
+  static func lines(_ n: Int) -> String { n == 1 ? "1 line" : "\(n) lines" }
+
+  /// The confirmation float after a Text capture or the thumbnail's Copy
+  /// text: "Copied 4 lines", "No text found", or, when the clipboard could
+  /// not be written, "Found 4 lines, not copied".
+  static func result(lines n: Int, copied: Bool) -> String {
+    if n <= 0 { return "No text found" }
+    return copied ? "Copied \(lines(n))" : "Found \(lines(n)), not copied"
+  }
+
+  /// The thumbnail's status line after the picture's size: what reached the
+  /// clipboard. `textLines` nil: text was not asked for; 0: none was found,
+  /// so the clipboard setting applied to the picture as usual.
+  static func status(copied: Bool, textLines: Int?) -> [String] {
+    guard let n = textLines else { return copied ? ["copied"] : [] }
+    if n == 0 { return copied ? ["no text found", "picture copied"] : ["no text found"] }
+    return ["copied \(lines(n)) of text"]
+  }
+
+  /// The number of lines in a reply: its `lines`, or the non-empty lines of
+  /// its text when an older reply has none.
+  static func count(lines: Int?, text: String) -> Int {
+    if let lines { return lines }
+    return text.split(whereSeparator: \.isNewline).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.count
+  }
+
+  /// A failure, short enough for the float.
+  static func failure(code: String, message: String) -> String {
+    switch code {
+    case "unsupported", "unknown_op": return "Text recognition is not available on this Mac"
+    case "permission_denied": return "Screen Recording is not allowed"
+    case "not_found": return "Nothing to read: \(message)"
+    default: return "Could not read text: \(message)"
     }
   }
 }

@@ -14,6 +14,8 @@ final class NativeApp {
   /// `shortcut_record_open`.
   static let screenshotHotkeyId = "capture.overlay.screenshot"
   static let videoHotkeyId = "capture.overlay.video"
+  /// `shortcut_text_open`: opens in Text (wave 20261203081857, decision 5).
+  static let textHotkeyId = "capture.overlay.text"
 
   /// Time between ordering the overlay out and asking for the capture: none.
   /// The overlay stays on glass for up to 48 ms after it is ordered out, but
@@ -41,6 +43,8 @@ final class NativeApp {
   private var openDirty = false
   /// A delayed still's outline and countdown (decision 11).
   let stillDelay: StillDelayController
+  /// The Text kind's confirmation float (wave 20261203081857).
+  let textResult = TextResultController()
   private var capturesInFlight = 0
   private var lastFailure: (code: String, at: Date)?
   private var bench: OverlayBench?
@@ -89,6 +93,7 @@ final class NativeApp {
           // Wave 20261202082141: the capture bar in each state, instead.
           OverlayController.debugSnapshotBar()
           StillDelayController.debugSnapshot()
+          TextResultController.debugSnapshot()
           self.thumbnail.debugSnapshot()
           StatusItemController.debugSnapshot()
         }
@@ -159,6 +164,7 @@ final class NativeApp {
 
   func stop() {
     overlay.close()
+    textResult.dismiss()
     stillDelay.cancel()
     thumbnail.dismiss()
     recording.leaveKeyMode()
@@ -269,8 +275,9 @@ final class NativeApp {
     }
   }
 
-  /// Registers `shortcut_screenshot_open` and `shortcut_record_open` as
-  /// the settings say (unbound by default), and drops ones that went away.
+  /// Registers `shortcut_screenshot_open`, `shortcut_record_open` and
+  /// `shortcut_text_open` as the settings say (unbound by default), and
+  /// drops ones that went away.
   private func syncOpenShortcuts() {
     guard !openSyncing else {
       openDirty = true
@@ -283,6 +290,7 @@ final class NativeApp {
         var wanted: [String: String] = [:]
         for (id, accelerator) in [
           (Self.screenshotHotkeyId, settings.shortcutScreenshotOpen), (Self.videoHotkeyId, settings.shortcutRecordOpen),
+          (Self.textHotkeyId, settings.shortcutTextOpen),
         ] {
           if let accelerator, !accelerator.isEmpty, accelerator != settings.primaryShortcut { wanted[id] = accelerator }
         }
@@ -311,9 +319,10 @@ final class NativeApp {
   private func handle(_ event: CoreEvent) {
     switch event {
     case .hotkeyPressed(let id, let at):
-      if id == Self.overlayHotkeyId || id == Self.screenshotHotkeyId || id == Self.videoHotkeyId {
+      if [Self.overlayHotkeyId, Self.screenshotHotkeyId, Self.videoHotkeyId, Self.textHotkeyId].contains(id) {
         let kind: CaptureOpenKind =
-          id == Self.screenshotHotkeyId ? .screenshot : id == Self.videoHotkeyId ? .video : .remembered
+          id == Self.screenshotHotkeyId
+          ? .screenshot : id == Self.videoHotkeyId ? .video : id == Self.textHotkeyId ? .text : .remembered
         // While recording the primary shortcut is the HUD's key mode
         // (wave 20261130195709, decision 7), not a second capture; the same
         // during a show (wave 20261201054417, decision 9).
@@ -443,6 +452,7 @@ final class NativeApp {
 
   private func openOverlay(_ mode: OverlayMode?, kind: CaptureOpenKind) {
     thumbnail.dismiss()
+    textResult.dismiss()
     stillDelay.cancel()
     // The overlay's keys and the HUD's key mode overlap; one at a time.
     recording.leaveKeyMode()
@@ -510,6 +520,7 @@ final class NativeApp {
   }
 
   private func take(_ choice: CaptureChoice) {
+    if choice.text { return takeText(choice) }
     capturesInFlight += 1
     thumbnail.dismiss()
     traceTimings()
@@ -519,12 +530,37 @@ final class NativeApp {
       if delay > 0 { try? await Task.sleep(nanoseconds: delay) }
       do {
         // The thumbnail is shown from `capture.finished`, whoever started it.
-        let request = CaptureTakeRequest(target: choice.target, edit: choice.edit, cursor: choice.cursor)
+        let request = CaptureTakeRequest(
+          target: choice.target, edit: choice.edit, cursor: choice.cursor, copyText: choice.copyText)
         let _: CaptureItem = try await client.call(.captureTake, request)
       } catch {
         report((error as? CoreError) ?? CoreError(code: "internal", message: String(describing: error)))
       }
       capturesInFlight -= 1
+    }
+  }
+
+  /// The Text kind (decision 2): `capture.text` for the target, copied to
+  /// the clipboard, nothing kept, and the confirmation float. The text
+  /// itself is never logged or shown.
+  private func takeText(_ choice: CaptureChoice) {
+    thumbnail.dismiss()
+    Task {
+      do {
+        let reply: CaptureTextReply = try await client.call(
+          .captureText, CaptureTextRequest(target: choice.target, copy: true))
+        permission.markGranted()
+        textResult.show(lines: reply.lineCount, copied: reply.copied ?? true, near: choice.area)
+      } catch {
+        let core = (error as? CoreError) ?? CoreError(code: "internal", message: String(describing: error))
+        NSLog("showoff: capture.text failed: %@", core.code)
+        if core.code == "cancelled" { return }
+        textResult.showFailure(core, near: choice.area)
+        if core.isPermissionDenied {
+          permission.markDenied()
+          Task { _ = await permission.run() }
+        }
+      }
     }
   }
 

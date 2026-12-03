@@ -15,7 +15,7 @@ private func near(_ a: CGRect, _ b: CGRect, _ e: CGFloat = 0.001) -> Bool {
 struct CaptureBarKeyTests {
   @Test func barKeysAreMappedNotSwallowed() {
     let mapped = Set(OverlayKeys.keyMap.map(\.accelerator))
-    for key in ["KeyM", "KeyA", "KeyP", "KeyE", "KeyT", "KeyX", "ArrowUp", "shift+ArrowLeft"] {
+    for key in ["KeyM", "KeyA", "KeyP", "KeyE", "KeyT", "KeyX", "KeyO", "KeyY", "ArrowUp", "shift+ArrowLeft"] {
       #expect(mapped.contains(key), "\(key) mapped")
     }
     let swallowed = Set(OverlayKeys.swallowedKeys.map(\.accelerator))
@@ -33,8 +33,10 @@ struct CaptureBarKeyTests {
     video.kind = .video
     video.armed = true
     video.hasLastRegion = true
+    var shot = CaptureBarState()
+    shot.hasLastRegion = true
     for (name, _) in OverlayKeys.keyMap {
-      #expect(video.action(forKey: name) != nil, "\(name)")
+      #expect(video.action(forKey: name) != nil || shot.action(forKey: name) != nil, "\(name)")
     }
   }
 
@@ -72,7 +74,7 @@ struct CaptureBarKeyTests {
     pick.pick = true
     pick.kind = .video  // Ignored in pick mode.
     #expect(!pick.isVideo)
-    for key in ["v", "m", "a", "p", "t", "e", "x"] { #expect(pick.action(forKey: key) == nil, "\(key)") }
+    for key in ["v", "m", "a", "p", "t", "e", "x", "o", "y"] { #expect(pick.action(forKey: key) == nil, "\(key)") }
     #expect(pick.action(forKey: "w") == .setMode(.window))
     #expect(pick.action(forKey: "l") == .lastRegion)
     #expect(pick.action(forKey: "escape") == .cancel)
@@ -82,7 +84,10 @@ struct CaptureBarKeyTests {
 struct CaptureBarControlTests {
   @Test func controlsPerState() {
     var s = CaptureBarState()
-    #expect(s.controls == [.screenshot, .video, .region, .window, .display, .lastRegion, .size, .pointer, .timer, .edit])
+    #expect(
+      s.controls == [
+        .screenshot, .video, .text, .region, .window, .display, .lastRegion, .size, .pointer, .timer, .copyText, .edit,
+      ])
     s.kind = .video
     #expect(s.controls.contains(.mic) && s.controls.contains(.systemAudio) && !s.controls.contains(.record))
     s.armed = true
@@ -280,5 +285,162 @@ struct SelectionGeometryTests {
     #expect(SelectionGeometry.handle(at: CGPoint(x: 101, y: 51), of: r, side: 8, slop: 4) == .topRight)
     #expect(SelectionGeometry.handle(at: CGPoint(x: 50, y: -2), of: r, side: 8, slop: 4) == .bottom)
     #expect(SelectionGeometry.handle(at: CGPoint(x: 50, y: 25), of: r, side: 8, slop: 4) == nil)
+  }
+}
+
+// Wave 20261203081857: the Text kind (`O`), Copy text on a screenshot (`Y`),
+// what is remembered, and the words of a text result.
+struct CaptureBarTextTests {
+  @Test func textKeysAreMapped() {
+    let map = Dictionary(uniqueKeysWithValues: OverlayKeys.keyMap.map { ($0.name, $0.accelerator) })
+    #expect(map["o"] == "KeyO" && map["y"] == "KeyY")
+    let swallowed = Set(OverlayKeys.swallowedKeys.map(\.accelerator))
+    #expect(!swallowed.contains("KeyO") && !swallowed.contains("KeyY"))
+    #expect(swallowed.contains("shift+KeyO"))
+  }
+
+  @Test func keysInText() {
+    var s = CaptureBarState()
+    s.kind = .text
+    #expect(s.action(forKey: "o") == .toggleText)
+    #expect(s.action(forKey: "v") == .toggleKind)
+    #expect(s.action(forKey: "t") == .cycleTimer)  // Timer works as for a screenshot.
+    #expect(s.action(forKey: "x") == .cycleSize)
+    #expect(s.action(forKey: "r") == .setMode(.region) && s.action(forKey: "l") == .lastRegion)
+    for key in ["p", "e", "y", "m", "a"] { #expect(s.action(forKey: key) == nil, "\(key)") }
+    #expect(s.action(forKey: "return") == .confirm)
+  }
+
+  @Test func copyTextKeyIsScreenshotsAlone() {
+    var s = CaptureBarState()
+    #expect(s.action(forKey: "y") == .toggleCopyText)
+    s.kind = .video
+    #expect(s.action(forKey: "y") == nil)
+    #expect(s.apply(.toggleCopyText) == [])
+  }
+
+  @Test func kindCycling() {
+    var s = CaptureBarState()
+    #expect(s.apply(.toggleText) == [.render])
+    #expect(s.kind == .text && s.isText && !s.isScreenshot && !s.isVideo)
+    #expect(s.apply(.toggleText) == [.render])  // O again: back to Screenshot.
+    #expect(s.kind == .screenshot)
+    _ = s.apply(.setKind(.text))
+    #expect(s.apply(.toggleKind) == [.videoChosen, .render])  // V from Text: Video.
+    #expect(s.kind == .video)
+    #expect(s.apply(.toggleKind) == [.render] && s.kind == .screenshot)
+    // Text from an armed video drops the selection.
+    s.kind = .video
+    s.armed = true
+    #expect(s.apply(.toggleText) == [.disarm, .render])
+    #expect(s.kind == .text && !s.armed)
+    #expect(s.apply(.setKind(.text)) == [])
+  }
+
+  @Test func controlsInText() {
+    var s = CaptureBarState()
+    s.kind = .text
+    #expect(s.controls == [.screenshot, .video, .text, .region, .window, .display, .lastRegion, .size, .timer])
+    for hidden: CaptureBarControl in [.pointer, .edit, .copyText, .mic, .systemAudio, .record] {
+      #expect(!s.controls.contains(hidden), "\(hidden)")
+      #expect(s.action(for: hidden) == nil, "\(hidden)")
+    }
+    #expect(s.isSelected(.text) && !s.isSelected(.screenshot) && !s.isSelected(.video))
+    #expect(s.action(for: .text) == .setKind(.text) && s.action(for: .timer) == .cycleTimer)
+    // Size follows the target, as for a screenshot.
+    s.mode = .window
+    #expect(!s.isEnabled(.size) && s.action(for: .size) == nil)
+  }
+
+  @Test func controlsPerKindForCopyText() {
+    var s = CaptureBarState()
+    #expect(s.controls.contains(.copyText) && s.action(for: .copyText) == .toggleCopyText)
+    #expect(!s.isSelected(.copyText))
+    s.options.copyText = true
+    #expect(s.isSelected(.copyText))
+    s.kind = .video
+    #expect(!s.controls.contains(.copyText) && s.action(for: .copyText) == nil)
+  }
+
+  @Test func pickShowsNoText() {
+    var s = CaptureBarState()
+    s.pick = true
+    s.kind = .text  // Ignored in pick mode.
+    #expect(!s.isText && !s.controls.contains(.text))
+    #expect(s.action(forKey: "o") == nil && s.apply(.toggleText) == [] && s.apply(.toggleCopyText) == [])
+  }
+
+  @Test func textWaitsLikeAScreenshotAndHasNoPointerOrEditor() {
+    var s = CaptureBarState()
+    s.options.stillDelayS = 5
+    s.options.countdownS = 3
+    s.options.stillCursor = true
+    s.options.openEditorAfterStill = true
+    s.kind = .text
+    #expect(s.timerS == 5)
+    #expect(!s.pointer && !s.edit)
+    #expect(s.apply(.cycleTimer) == [.setting(.uint("still_delay_s", 10)), .render])
+    #expect(s.apply(.togglePointer) == [] && s.apply(.toggleEdit) == [])
+    #expect(s.options.stillCursor && s.editOverride == nil)
+  }
+
+  @Test func copyTextWritesItsSetting() {
+    var s = CaptureBarState()
+    #expect(s.apply(.toggleCopyText) == [.setting(.bool("still_copy_text", true)), .render])
+    #expect(s.options.copyText)
+    #expect(s.apply(.toggleCopyText) == [.setting(.bool("still_copy_text", false)), .render])
+  }
+
+  @Test func textIsNeverRemembered() {
+    #expect(CaptureKind.text.remembered(previous: .video) == .video)
+    #expect(CaptureKind.text.remembered(previous: .screenshot) == .screenshot)
+    #expect(CaptureKind.text.remembered(previous: .text) == .screenshot)
+    #expect(CaptureKind.video.remembered(previous: .screenshot) == .video)
+    #expect(CaptureKind.screenshot.remembered(previous: .video) == .screenshot)
+    // The primary shortcut never opens in Text; the Text shortcut always does.
+    #expect(CaptureOpenKind.remembered.resolve(remembered: .text) == .screenshot)
+    #expect(CaptureOpenKind.text.resolve(remembered: .video) == .text)
+  }
+
+  @Test func hintsInText() {
+    var s = CaptureBarState()
+    s.kind = .text
+    #expect(s.hint().hasPrefix("Drag over the text to copy it."))
+    s.mode = .window
+    #expect(s.hint() == "Click a window to copy its text, or press Return.")
+    s.mode = .display
+    #expect(s.hint() == "Click a display to copy its text, or press Return.")
+    s.mode = .region
+    s.size = .hd720
+    #expect(s.hint().hasSuffix("frame to copy its text."))
+  }
+
+  @Test func lineCountWording() {
+    #expect(TextCaptureWording.result(lines: 4, copied: true) == "Copied 4 lines")
+    #expect(TextCaptureWording.result(lines: 1, copied: true) == "Copied 1 line")
+    #expect(TextCaptureWording.result(lines: 0, copied: true) == "No text found")
+    #expect(TextCaptureWording.result(lines: 0, copied: false) == "No text found")
+    #expect(TextCaptureWording.result(lines: 2, copied: false) == "Found 2 lines, not copied")
+    #expect(TextCaptureWording.lines(1) == "1 line" && TextCaptureWording.lines(0) == "0 lines")
+  }
+
+  @Test func thumbnailStatusWording() {
+    #expect(TextCaptureWording.status(copied: true, textLines: nil) == ["copied"])
+    #expect(TextCaptureWording.status(copied: false, textLines: nil) == [])
+    #expect(TextCaptureWording.status(copied: false, textLines: 3) == ["copied 3 lines of text"])
+    #expect(TextCaptureWording.status(copied: false, textLines: 1) == ["copied 1 line of text"])
+    #expect(TextCaptureWording.status(copied: true, textLines: 0) == ["no text found", "picture copied"])
+    #expect(TextCaptureWording.status(copied: false, textLines: 0) == ["no text found"])
+  }
+
+  @Test func lineCountFallsBackToTheText() {
+    #expect(TextCaptureWording.count(lines: 2, text: "a\nb\nc") == 2)
+    #expect(TextCaptureWording.count(lines: nil, text: "a\n\n b \n") == 2)
+    #expect(TextCaptureWording.count(lines: nil, text: "") == 0)
+  }
+
+  @Test func failureWording() {
+    #expect(TextCaptureWording.failure(code: "unsupported", message: "x") == "Text recognition is not available on this Mac")
+    #expect(TextCaptureWording.failure(code: "internal", message: "boom") == "Could not read text: boom")
   }
 }

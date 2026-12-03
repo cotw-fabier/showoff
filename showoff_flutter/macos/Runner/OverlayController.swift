@@ -15,6 +15,11 @@ struct CaptureChoice {
   var delayS: UInt32 = 0
   /// The area, in AppKit global points, for the delay's outline.
   var area: CGRect?
+  /// The Text kind: copy the text (`capture.text`), keep no picture (wave
+  /// 20261203081857).
+  var text = false
+  /// Copy text on a screenshot (`Y`); nil follows `still_copy_text`.
+  var copyText: Bool?
 }
 
 /// The capture overlay: one pre-created, prewarmed, ordered-out panel per
@@ -328,6 +333,7 @@ final class OverlayController {
       flashBorder()
       return
     }
+    traceFrames()
     if let layer = slot.bar.layer { CaptureBarPulse.arrive(layer) }
     if let rect = barRect("panel", in: barSlot) {
       CaptureBarPulse.ring(slot.view.ring, around: rect, radius: Tok.Floats.radius, delay: Tok.Motion.arrival)
@@ -422,6 +428,39 @@ final class OverlayController {
       }
     }
     syncMeter()
+    traceFrames()
+  }
+
+  /// `SHOWOFF_TRACE` only: every control's frame on the shown bar against
+  /// its host's bounds, a moment after a change (once SwiftUI has laid it
+  /// out and `refitBars` has run). A control outside the host would let
+  /// clicks through to the selection view (wave 20261202082141's bug).
+  private func traceFrames() {
+    guard Self.tracing else { return }
+    let current = session
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+      MainActor.assumeIsolated {
+        guard let self, self.isOpen, self.session == current, self.slots.indices.contains(self.barSlot) else { return }
+        let slot = self.slots[self.barSlot]
+        let bounds = CGRect(origin: .zero, size: slot.bar.frame.size)
+        let shown = self.bar.state.controls.map(\.rawValue) + ["panel"]
+        var outside: [String] = []
+        var parts: [String] = []
+        for name in shown {
+          let key = name == CaptureBarControl.mic.rawValue ? "mic" : name
+          guard let r = slot.tips.anchors[key] else {
+            parts.append("\(name)=?")
+            continue
+          }
+          let inside = bounds.insetBy(dx: -0.5, dy: -0.5).contains(r)
+          if !inside { outside.append(name) }
+          parts.append(String(format: "%@=%.0f,%.0f,%.0fx%.0f", name, r.minX, r.minY, r.width, r.height))
+        }
+        self.trace(
+          "frames host=\(Int(bounds.width))x\(Int(bounds.height)) kind=\(self.bar.state.kind.rawValue) "
+            + "armed=\(self.bar.state.armed) outside=[\(outside.joined(separator: ","))] \(parts.joined(separator: " "))")
+      }
+    }
   }
 
   // MARK: The microphone's level (decision 11)
@@ -522,13 +561,15 @@ final class OverlayController {
     render()
     if !wasArmed { pulseRecord() }
     trace("armed \(target)")
+    traceFrames()
   }
 
   /// Hand the target over, with the bar's choices, and close.
   private func finish(_ target: CaptureTarget) {
     let state = bar.state
     trace("finish \(target) \(describe(state))")
-    memory.kind = state.kind
+    // Text is never remembered (decision 5).
+    memory.kind = state.kind.remembered(previous: memory.kind)
     if state.isVideo {
       let request = RecordStartRequest(
         target: target, mic: state.options.mic, systemAudio: state.options.systemAudio,
@@ -538,8 +579,9 @@ final class OverlayController {
       return
     }
     let choice = CaptureChoice(
-      target: target, edit: state.editOverride, cursor: state.options.stillCursor, delayS: state.options.stillDelayS,
-      area: area(of: target))
+      target: target, edit: state.isText ? nil : state.editOverride, cursor: state.isText ? nil : state.options.stillCursor,
+      delayS: state.options.stillDelayS, area: area(of: target), text: state.isText,
+      copyText: state.isText ? nil : state.options.copyText)
     if ProcessInfo.processInfo.environment["SHOWOFF_DEBUG_KEEP_OVERLAY"] != nil {
       // DEBUG: capture with the overlay still on screen, to prove the core's
       // content filter leaves ShowOff's windows out.
@@ -906,7 +948,8 @@ final class OverlayController {
 
   private func describe(_ s: CaptureBarState) -> String {
     "kind=\(s.kind.rawValue) mode=\(s.mode.rawValue) armed=\(s.armed) pick=\(s.pick) size=\(s.size.rawValue) "
-      + "timer=\(s.timerS) pointer=\(s.pointer) edit=\(s.edit) mic=\(s.options.mic) bar=\(slots[safe: barSlot]?.bar.frame.size ?? .zero)"
+      + "timer=\(s.timerS) pointer=\(s.pointer) edit=\(s.edit) copyText=\(s.options.copyText) mic=\(s.options.mic) "
+      + "controls=\(s.controls.map(\.rawValue).joined(separator: "+")) bar=\(slots[safe: barSlot]?.bar.frame.size ?? .zero)"
   }
 
   // MARK: Debug snapshots
@@ -937,6 +980,14 @@ final class OverlayController {
     d.options.stillCursor = true
     d.editOverride = true
     cases.append(("bar-screenshot-options", d))
+    // Wave 20261203081857: the Text kind, and Copy text on a screenshot.
+    var t = s
+    t.kind = .text
+    t.options.stillDelayS = 3
+    cases.append(("bar-text", t))
+    var c = s
+    c.options.copyText = true
+    cases.append(("bar-copy-text", c))
     for (name, state) in cases {
       let model = CaptureBarModel()
       model.state = state

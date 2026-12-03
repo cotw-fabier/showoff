@@ -16,6 +16,8 @@ import AppKit
 ///   completion notice; it needs no notification permission.
 /// - While hovered, the action keys are temporary global hotkeys with
 ///   Command held, so they cannot collide with the overlay's bare keys.
+/// - A still has Copy text after Copy (`⇧⌘C`, wave 20261203081857): its
+///   text goes to the clipboard and the status line says how many lines.
 /// - A new capture replaces what is shown.
 @MainActor
 final class ThumbnailController: NSObject, NSDraggingSource {
@@ -39,9 +41,11 @@ final class ThumbnailController: NSObject, NSDraggingSource {
   private var timer: Timer?
   private var hovered = false
   private var dragging = false
+  /// The status line before a Copy text result is added to it.
+  private var baseCaption: [String] = []
 
   static let keyMap: [(name: String, accelerator: String)] = [
-    ("edit", "cmd+KeyE"), ("copy", "cmd+KeyC"), ("save", "cmd+KeyS"), ("reveal", "cmd+KeyR"), ("delete", "cmd+Backspace"),
+    ("edit", "cmd+KeyE"), ("copy", "cmd+KeyC"), ("copyText", "cmd+shift+KeyC"), ("save", "cmd+KeyS"), ("reveal", "cmd+KeyR"), ("delete", "cmd+Backspace"),
   ]
 
   init(client: CoreClient) {
@@ -70,6 +74,17 @@ final class ThumbnailController: NSObject, NSDraggingSource {
     view.showCapture(image: sample, caption: "0:42  \u{00B7}  1280 \u{00D7} 800", video: true)
     view.setActionsVisible(true)
     FloatSnapshot.write(view, name: "thumbnail")
+    // Wave 20261203081857: a still, with Copy text and its result.
+    let still = ThumbnailView.fittingSize(for: sample, still: true)
+    view.setFrameSize(still)
+    view.setCopyTextAvailable(true)
+    let status = ["1280 \u{00D7} 800"] + TextCaptureWording.status(copied: true, textLines: 4)
+    view.showCapture(image: sample, caption: status.joined(separator: "  \u{00B7}  "), video: false)
+    view.setActionsVisible(true)
+    FloatSnapshot.write(view, name: "thumbnail-still")
+    view.setActionsVisible(false)
+    FloatSnapshot.write(view, name: "thumbnail-still-status")
+    view.setCopyTextAvailable(false)
     if let first = view.tipModel.tips.first {
       FloatSnapshot.write(FloatTipView(text: first.text), name: "tip-thumbnail")
     }
@@ -98,9 +113,14 @@ final class ThumbnailController: NSObject, NSDraggingSource {
     var parts: [String] = []
     if capture.isVideo { parts.append(RecordingController.format(ms: capture.durationMs ?? 0)) }
     parts.append("\(capture.widthPx) \u{00D7} \(capture.heightPx)")
-    if finished.copied == true { parts.append("copied") }
+    baseCaption = parts
+    // What reached the clipboard: the picture, or its text (wave
+    // 20261203081857: `text_lines` when Copy text was on).
+    parts += TextCaptureWording.status(copied: finished.copied == true, textLines: finished.textLines.map(Int.init))
+    let still = capture.kind == "still"
+    view.setCopyTextAvailable(still)
     view.showCapture(image: image, caption: parts.joined(separator: "  \u{00B7}  "), video: capture.isVideo, note: note)
-    present(size: ThumbnailView.fittingSize(for: image))
+    present(size: ThumbnailView.fittingSize(for: image, still: still))
     // A recording's thumbnail stays a little longer: there is more to read.
     if capture.isVideo, note != nil, !hovered { startTimer(Self.lifetime + 4) }
   }
@@ -197,7 +217,7 @@ final class ThumbnailController: NSObject, NSDraggingSource {
   // MARK: Actions
 
   enum Action: String {
-    case edit, copy, save, reveal, delete
+    case edit, copy, copyText, save, reveal, delete
   }
 
   /// A `hotkey.pressed` id. Returns false if it is not one of the thumbnail's.
@@ -217,6 +237,15 @@ final class ThumbnailController: NSObject, NSDraggingSource {
         case .copy:
           let _: ExportReply = try await client.call(.exportRun, ExportRequest(id: capture.id, destination: "clipboard"))
           finish("Copied")
+        case .copyText:
+          guard capture.kind == "still" else { return }
+          // The result goes on the status line; the thumbnail stays. The
+          // text itself is never shown or logged.
+          let reply: CaptureTextReply = try await client.call(.captureText, CaptureTextRequest(id: capture.id))
+          guard item?.id == capture.id else { return }
+          let result = TextCaptureWording.result(lines: reply.lineCount, copied: reply.copied ?? true)
+          view.setNote(nil)
+          view.setCaption((baseCaption + [result]).joined(separator: "  \u{00B7}  "))
         case .save:
           let reply: ExportReply = try await client.call(.exportRun, ExportRequest(id: capture.id, destination: "file"))
           finish(reply.path.map { "Saved \(($0 as NSString).lastPathComponent)" } ?? "Saved")
@@ -228,8 +257,14 @@ final class ThumbnailController: NSObject, NSDraggingSource {
           finish("Deleted")
         }
       } catch {
-        let reason = (error as? CoreError)?.message ?? String(describing: error)
-        showMessage("Could not \(action.rawValue): \(reason)")
+        let core = (error as? CoreError) ?? CoreError(code: "internal", message: String(describing: error))
+        if action == .copyText {
+          // On the picture, in Danger with words; the thumbnail stays.
+          guard item?.id == capture.id else { return }
+          view.setNote(TextCaptureWording.failure(code: core.code, message: core.message))
+          return
+        }
+        showMessage("Could not \(action.rawValue): \(core.message)")
       }
     }
   }
@@ -357,8 +392,7 @@ final class ThumbnailView: NSView {
   private let note = NSTextField(wrappingLabelWithString: "")
   private let play = NSImageView()
   private let actions = NSView()
-  private let hint = NSTextField(
-    labelWithString: "\u{2318}E edit  \u{2318}C copy  \u{2318}S save  \u{2318}R reveal  \u{2318}\u{232B} delete")
+  private let hint = NSTextField(labelWithString: ThumbnailView.hintText(still: false))
   private var downPoint: NSPoint?
   private var dragStarted = false
 
@@ -368,13 +402,31 @@ final class ThumbnailView: NSView {
   static let maxSize = CGSize(width: 260, height: 170)
   /// Wide enough for the key hint line over five buttons.
   static let minSize = CGSize(width: 256, height: 96)
+  /// A still's six buttons and longer hint line: wide enough for the hint,
+  /// with 8 pt either side.
+  static let minStillWidth: CGFloat = {
+    let hint = NSAttributedString(
+      string: hintText(still: true), attributes: [.font: MainActor.assumeIsolated { Tok.Typography.micro.nsFont() }])
+    return max(minSize.width, ceil(hint.size().width) + Tok.Spacing.sm * 2)
+  }()
+
+  /// The key hint line: a still adds Copy text.
+  static func hintText(still: Bool) -> String {
+    var keys = ["\u{2318}E edit", "\u{2318}C copy"]
+    if still { keys.append("\u{21E7}\u{2318}C text") }
+    keys += ["\u{2318}S save", "\u{2318}R reveal", "\u{2318}\u{232B} delete"]
+    return keys.joined(separator: "  ")
+  }
   /// A message in place of a picture.
   static let messageSize = CGSize(width: 300, height: 64)
 
-  static func fittingSize(for image: NSImage?) -> CGSize {
-    guard let size = image?.size, size.width > 0, size.height > 0 else { return defaultSize }
+  static func fittingSize(for image: NSImage?, still: Bool = false) -> CGSize {
+    let minWidth = still ? minStillWidth : minSize.width
+    guard let size = image?.size, size.width > 0, size.height > 0 else {
+      return CGSize(width: max(defaultSize.width, minWidth), height: defaultSize.height)
+    }
     let fit = min(maxSize.width / size.width, maxSize.height / size.height, 1)
-    return CGSize(width: max(size.width * fit, minSize.width), height: max(size.height * fit, minSize.height))
+    return CGSize(width: max(size.width * fit, minWidth), height: max(size.height * fit, minSize.height))
   }
 
   override init(frame: NSRect) {
@@ -431,7 +483,8 @@ final class ThumbnailView: NSView {
     actions.addSubview(hint)
 
     let specs: [(ShowOffIcon, String, ThumbnailController.Action, String)] = [
-      (.drawing, "Edit", .edit, "\u{2318}E"), (.copy, "Copy", .copy, "\u{2318}C"), (.save, "Save", .save, "\u{2318}S"),
+      (.drawing, "Edit", .edit, "\u{2318}E"), (.copy, "Copy", .copy, "\u{2318}C"),
+      (.text, "Copy text", .copyText, "\u{21E7}\u{2318}C"), (.save, "Save", .save, "\u{2318}S"),
       (.reveal, "Reveal in Finder", .reveal, "\u{2318}R"), (.trash, "Delete", .delete, "\u{2318}\u{232B}"),
     ]
     for (index, spec) in specs.enumerated() {
@@ -443,6 +496,8 @@ final class ThumbnailView: NSView {
       // Name, then shortcut (section 5, Tooltips), on the float tooltip.
       buttonTips.append(FloatTipText(spec.1, keys: [spec.3]))
       button.setAccessibilityLabel(spec.1)
+      // Shown for a still only (`setCopyTextAvailable`).
+      button.isHidden = spec.2 == .copyText
       actions.addSubview(button)
     }
 
@@ -484,7 +539,7 @@ final class ThumbnailView: NSView {
     hint.frame = NSRect(
       x: 0, y: bounds.height - hint.frame.height - Tok.Spacing.sm, width: bounds.width, height: hint.frame.height)
     // Float tool buttons: 28 by 28, 12 pt apart (16 when there is room).
-    let buttons = actions.subviews.compactMap { $0 as? NSButton }
+    let buttons = actions.subviews.compactMap { $0 as? NSButton }.filter { !$0.isHidden }
     let side = Tok.Floats.toolButton
     let wide = (side + Tok.Spacing.lg) * CGFloat(buttons.count) <= bounds.width - Tok.Spacing.sm
     let step = side + (wide ? Tok.Spacing.lg : Tok.Spacing.md)
@@ -497,11 +552,11 @@ final class ThumbnailView: NSView {
 
   /// The buttons' tooltips while they show, in a top-left origin.
   private func updateTips() {
-    let buttons = actions.subviews.compactMap { $0 as? NSButton }
+    let all = actions.subviews.compactMap { $0 as? NSButton }
     let tips: [FloatTip] =
       actions.isHidden
       ? []
-      : zip(buttons, buttonTips).map { button, text in
+      : zip(all, buttonTips).filter { !$0.0.isHidden }.map { button, text in
         let f = button.frame
         return FloatTip(text: text, frame: CGRect(x: f.minX, y: bounds.height - f.maxY, width: f.width, height: f.height))
       }
@@ -524,6 +579,23 @@ final class ThumbnailView: NSView {
     setNote(noteText)
     needsLayout = true
   }
+
+  /// The status line alone (a Copy text result).
+  func setCaption(_ text: String) {
+    caption.stringValue = " \(text) "
+    needsLayout = true
+  }
+
+  /// Copy text is a still's alone: its button and its key in the hint.
+  func setCopyTextAvailable(_ available: Bool) {
+    let all = actions.subviews.compactMap { $0 as? NSButton }
+    all.first { $0.tag == Self.copyTextTag }?.isHidden = !available
+    hint.stringValue = Self.hintText(still: available)
+    needsLayout = true
+  }
+
+  private static let actionOrder: [ThumbnailController.Action] = [.edit, .copy, .copyText, .save, .reveal, .delete]
+  private static var copyTextTag: Int { actionOrder.firstIndex(of: .copyText) ?? 2 }
 
   func setNote(_ text: String?) {
     note.stringValue = text.map { " \($0) " } ?? ""
@@ -562,8 +634,7 @@ final class ThumbnailView: NSView {
   }
 
   @objc private func buttonPressed(_ sender: NSButton) {
-    let all: [ThumbnailController.Action] = [.edit, .copy, .save, .reveal, .delete]
-    controller?.perform(all[sender.tag])
+    controller?.perform(Self.actionOrder[sender.tag])
   }
 
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }

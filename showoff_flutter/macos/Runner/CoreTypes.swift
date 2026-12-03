@@ -22,6 +22,9 @@ enum CoreOp: UInt32 {
   case captureContent = 40
   case captureSnapshot = 41
   case captureTake = 42
+  /// Text from a fresh capture (not kept) or a still in the library (wave
+  /// 20261203081857).
+  case captureText = 43
   case libraryList = 50
   case libraryGet = 51
   case libraryDelete = 52
@@ -234,6 +237,38 @@ struct CaptureTakeRequest: Encodable {
   var edit: Bool? = nil
   /// Capture with the system pointer shown; absent means `still_cursor`.
   var cursor: Bool? = nil
+  /// Put the recognised text on the clipboard in place of the picture;
+  /// absent means `still_copy_text` (wave 20261203081857).
+  var copyText: Bool? = nil
+}
+
+// MARK: Text (wave 20261203081857)
+
+/// `capture.text`: a fresh capture of `target` (not kept), or the still `id`
+/// in the library. One of the two.
+struct CaptureTextRequest: Encodable {
+  var target: CaptureTarget? = nil
+  var id: String? = nil
+  /// Put the text on the clipboard.
+  var copy: Bool = true
+}
+
+/// One recognised line. Swift reads only the count; the boxes are for later
+/// editor features. Never logged.
+struct CaptureTextLine: Codable {
+  let text: String
+  /// Normalised 0...1, top-left origin.
+  var box: CoreRect? = nil
+  var confidence: Double? = nil
+}
+
+struct CaptureTextReply: Codable {
+  /// The lines joined with newlines.
+  let text: String
+  var lines: [CaptureTextLine]? = nil
+  var copied: Bool? = nil
+
+  var lineCount: Int { TextCaptureWording.count(lines: lines?.count, text: text) }
 }
 
 /// `settings.set`: the keys to change, as a JSON object. A string value of
@@ -271,7 +306,7 @@ extension CaptureBarOptions {
       recordCursor: s.recordCursor ?? true, stillCursor: s.stillCursor ?? false,
       countdownS: s.recordCountdownS ?? 0, stillDelayS: s.stillDelayS ?? 0,
       openEditorAfterStill: s.openEditorAfterStill ?? false,
-      openEditorAfterRecording: s.openEditorAfterRecording ?? false)
+      openEditorAfterRecording: s.openEditorAfterRecording ?? false, copyText: s.stillCopyText ?? false)
   }
 }
 
@@ -375,6 +410,9 @@ struct CoreSettings: Codable {
   var stillCursor: Bool?
   var shortcutScreenshotOpen: String?
   var shortcutRecordOpen: String?
+  // Text (wave 20261203081857).
+  var stillCopyText: Bool?
+  var shortcutTextOpen: String?
 
   /// What Swift assumes until the core has answered `settings.get`.
   static let fallback = CoreSettings(primaryShortcut: "cmd+shift+2", showThumbnail: true)
@@ -449,6 +487,9 @@ struct CaptureFinished: Codable {
   /// The core asked for the editor (`ui.requested editor.open`) for this
   /// capture: no thumbnail (wave 20261202082141). Absent from an older core.
   var openedEditor: Bool? = nil
+  /// `capture.finished` only: nil when text was not asked for, else the
+  /// lines copied (0 when none was found) (wave 20261203081857).
+  var textLines: UInt32? = nil
   /// `record.finished` only: "stopped" | "window_closed" | "display_removed" |
   /// "disk_low" | "stream_failed".
   var reason: String? = nil

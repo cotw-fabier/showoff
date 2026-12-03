@@ -125,6 +125,9 @@ private struct CaptureBarPanel: View {
           button(.screenshot, icon: .image, name: "Screenshot", key: false)
           button(.video, icon: .video, name: "Video", key: false)
           Keycap(key: "V")
+          // Text (wave 20261203081857): its own key, so `V` stays the
+          // Screenshot / Video switch it was.
+          button(.text, icon: .text, name: "Text")
         }
         FloatSeparator()
       }
@@ -146,16 +149,24 @@ private struct CaptureBarPanel: View {
             value: state.options.systemAudio ? "on" : "off")
         }
       }
-      if controls.contains(.pointer) {
+      if controls.contains(.timer) {
         FloatSeparator()
         group {
-          button(
-            .pointer, icon: state.pointer ? .select : .pointerOff,
-            name: state.isVideo ? "Show the pointer" : "Include the pointer", value: state.pointer ? "on" : "off")
+          if controls.contains(.pointer) {
+            button(
+              .pointer, icon: state.pointer ? .select : .pointerOff,
+              name: state.isVideo ? "Show the pointer" : "Include the pointer", value: state.pointer ? "on" : "off")
+          }
           button(
             .timer, icon: .timer, name: state.isVideo ? "Countdown" : "Delay",
             label: CaptureBarState.timerLabel(state.timerS))
-          button(.edit, icon: .drawing, name: "Open in the editor", value: state.edit ? "on" : "off")
+          if controls.contains(.copyText) {
+            button(
+              .copyText, icon: .copy, name: "Copy text", label: "Text", value: state.options.copyText ? "on" : "off")
+          }
+          if controls.contains(.edit) {
+            button(.edit, icon: .drawing, name: "Open in the editor", value: state.edit ? "on" : "off")
+          }
         }
       }
       if controls.contains(.record) {
@@ -175,11 +186,12 @@ private struct CaptureBarPanel: View {
     value: String? = nil
   ) -> some View {
     let keyText = CaptureBarState.key(control)
-    let tipName = [name, label ?? value].compactMap { $0 }.joined(separator: ": ")
+    // The tip says the state ("on") where there is one, else the label.
+    let tipName = [name, value ?? label].compactMap { $0 }.joined(separator: ": ")
     // The kind and the target are chosen (accent); an option is on or off
     // (a quiet fill and full ink, or Secondary ink), so the bar does not
     // light up like a control wall.
-    let choice = [.screenshot, .video, .region, .window, .display].contains(control)
+    let choice = [.screenshot, .video, .text, .region, .window, .display].contains(control)
     return CaptureBarButton(
       icon: icon, label: label, key: key ? keyText : nil, tip: FloatTipText(tipName, keys: [keyText]),
       selected: choice && state.isSelected(control), on: choice ? nil : state.isSelected(control)
@@ -187,6 +199,7 @@ private struct CaptureBarPanel: View {
       if let action = state.action(for: control) { model.perform(action) }
     }
     .disabled(!state.isEnabled(control))
+    .barAnchor(control.rawValue)
   }
 
   /// Microphone: the control toggles it and shows the level; its arrow
@@ -194,7 +207,7 @@ private struct CaptureBarPanel: View {
   private var micControl: some View {
     let on = state.options.mic
     return HStack(spacing: 0) {
-      CaptureBarMicButton(model: model, meter: model.meter, on: on)
+      CaptureBarMicButton(model: model, meter: model.meter, on: on).barAnchor("mic")
       CaptureBarButton(
         icon: nil, fold: model.devicesOpen ? .open : .closed, label: nil, key: nil,
         tip: FloatTipText("Choose the microphone"), selected: false

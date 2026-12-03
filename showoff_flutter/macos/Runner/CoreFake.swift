@@ -102,6 +102,16 @@ import IOSurface
 // made-up `record.levels {mic_dbfs}` 15 times a second while on, refused
 // with `permission_denied` when SHOWOFF_SWIFT_FAKE_MIC is not granted.
 //
+// Text (wave 20261203081857): `capture.text` answers a few canned lines (no
+// recognition runs; nothing is read from the screen) for a target or a still
+// `{id}`, and `capture.take {copy_text}` (absent: `still_copy_text`) sends
+// `capture.finished` with `text_lines`, else `text_lines: null`. When text is
+// found it is on the clipboard in place of the picture and `copied` is true;
+// with none, `copy_after_capture` applies as usual (notes -1, the contract).
+// Nothing touches the real pasteboard.
+//   SHOWOFF_SWIFT_FAKE_TEXT=<n>            n canned lines (default 4; 0 is "No text found")
+//   SHOWOFF_SWIFT_FAKE_TEXT=unsupported    `capture.text` fails `unsupported`
+//
 // Files go under SHOWOFF_DATA_DIR (or the temp directory) in `swift-fake/`.
 // Nothing touches the pasteboard, Finder or the real library.
 // ============================================================================
@@ -127,6 +137,8 @@ final class CoreFake {
     "open_editor_after_still": false, "open_editor_after_recording": false, "record_cursor": true,
     "still_delay_s": 0, "still_cursor": false, "shortcut_screenshot_open": NSNull(),
     "shortcut_record_open": NSNull(),
+    // Wave 20261203081857 (text).
+    "still_copy_text": false, "shortcut_text_open": NSNull(),
   ]
   private var micPermission = "granted"
   private var inputPermission = "granted"
@@ -305,7 +317,10 @@ final class CoreFake {
     case .captureTake:
       take(
         id, target: request["target"] as? [String: Any] ?? [:],
-        edit: request["edit"] as? Bool ?? settings["open_editor_after_still"] as? Bool ?? false)
+        edit: request["edit"] as? Bool ?? settings["open_editor_after_still"] as? Bool ?? false,
+        copyText: request["copy_text"] as? Bool ?? settings["still_copy_text"] as? Bool ?? false)
+    case .captureText:
+      captureText(id, request: request)
     case .libraryList:
       let limit = (request["limit"] as? Int) ?? 50
       ok(id, ["items": Array(items.prefix(limit)), "total": items.count])
@@ -1181,7 +1196,44 @@ final class CoreFake {
 
   // MARK: Capture
 
-  private func take(_ id: UInt64, target: [String: Any], edit: Bool) {
+  /// The canned lines of `capture.text` (made up; nothing is recognised).
+  private func fakeTextLines() -> [[String: Any]]? {
+    let setting = ProcessInfo.processInfo.environment["SHOWOFF_SWIFT_FAKE_TEXT"] ?? "4"
+    if setting == "unsupported" { return nil }
+    let count = max(Int(setting) ?? 4, 0)
+    return (0..<count).map { i in
+      [
+        "text": "Fake line \(i + 1)", "box": ["x": 0.1, "y": 0.1 + Double(i) * 0.1, "w": 0.5, "h": 0.06],
+        "confidence": 0.9,
+      ]
+    }
+  }
+
+  private func captureText(_ id: UInt64, request: [String: Any]) {
+    if request["id"] != nil {
+      guard let item = find(request) else { return fail(id, "not_found", "no such capture") }
+      guard item["kind"] as? String == "still" else { return fail(id, "invalid_argument", "not a still") }
+    } else {
+      guard permission == "granted" else { return fail(id, "permission_denied", "Screen Recording is not granted") }
+      let kind = (request["target"] as? [String: Any])?["kind"] as? String ?? ""
+      if kind == "last_region", settings["last_region"] == nil {
+        return fail(id, "not_found", "there is no last region yet")
+      }
+      guard ["display", "region", "window", "last_region"].contains(kind) else {
+        return fail(id, "invalid_argument", "unknown target kind \(kind)")
+      }
+      if kind == "region", let target = request["target"] as? [String: Any] {
+        // Remembered as the last region, as `capture.take` does.
+        settings["last_region"] = ["display": target["display"] ?? 0, "rect": target["rect"] ?? [:]]
+      }
+    }
+    guard let lines = fakeTextLines() else { return fail(id, "unsupported", "no text engine on this platform") }
+    let copy = request["copy"] as? Bool ?? true
+    let text = lines.compactMap { $0["text"] as? String }.joined(separator: "\n")
+    ok(id, ["text": text, "lines": lines, "copied": copy && !lines.isEmpty])
+  }
+
+  private func take(_ id: UInt64, target: [String: Any], edit: Bool, copyText: Bool = false) {
     guard permission == "granted" else {
       fail(id, "permission_denied", "Screen Recording is not granted")
       event("capture.failed", ["code": "permission_denied", "message": "Screen Recording is not granted"])
@@ -1252,9 +1304,16 @@ final class CoreFake {
     ok(id, item)
     // Wave 20261202082141: `edit` (or `open_editor_after_still`) asks for
     // the editor right after, and the thumbnail is skipped.
+    // Wave 20261203081857: with Copy text, the text replaces the picture on
+    // the clipboard when there is any.
+    // Asked for but unreadable (`unsupported`): absent, as the core does.
+    let textLines: Int? = copyText ? fakeTextLines()?.count : nil
+    let copied = (textLines ?? 0) > 0 || (settings["copy_after_capture"] as? Bool ?? true)
     event(
       "capture.finished",
-      ["item": item, "copied": settings["copy_after_capture"] as? Bool ?? true, "opened_editor": edit])
+      [
+        "item": item, "copied": copied, "opened_editor": edit, "text_lines": textLines.map { $0 as Any } ?? NSNull(),
+      ])
     if edit { event("ui.requested", ["action": "editor.open", "args": ["id": itemId]]) }
     event("library.changed", ["reason": "added", "id": itemId])
   }

@@ -7,11 +7,14 @@ import SwiftUI
 // the area and a small countdown float stay, `Esc` cancels, then the still
 // is taken. Both are ShowOff windows, which the core's content filter
 // leaves out of every capture; they are ordered out before the still anyway.
-// Swift counts down; the core only stores `still_delay_s`.
+// Swift counts down; the core only stores `still_delay_s`. The Text kind's
+// delay is the same (wave 20261203081857).
 
 @MainActor
 final class StillDelayModel: ObservableObject {
   @Published var remaining = 0
+  /// The Text kind waits the same way (wave 20261203081857).
+  @Published var text = false
 }
 
 /// The countdown float: the seconds left and how to cancel.
@@ -21,7 +24,7 @@ struct StillDelayView: View {
   var body: some View {
     HStack(spacing: Tok.Spacing.sm) {
       IconView(.fade, size: Tok.Floats.icon)
-      Text("Screenshot in \(model.remaining)")
+      Text(model.text ? "Copying text in \(model.remaining)" : "Screenshot in \(model.remaining)")
         .font(Tok.Typography.control.digitsFont())
       KeyHints(keys: [("Esc", "Cancel")])
     }
@@ -82,6 +85,7 @@ final class StillDelayController {
     cancel()
     choice = new
     model.remaining = Int(new.delayS)
+    model.text = new.text
     let screen =
       new.area.flatMap { area in NSScreen.screens.first { $0.frame.intersects(area) } }
       ?? NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main
@@ -146,5 +150,7 @@ final class StillDelayController {
     let model = StillDelayModel()
     model.remaining = 5
     FloatSnapshot.write(StillDelayView(model: model), name: "still-delay")
+    model.text = true
+    FloatSnapshot.write(StillDelayView(model: model), name: "text-delay")
   }
 }
