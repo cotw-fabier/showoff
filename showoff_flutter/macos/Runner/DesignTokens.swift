@@ -284,4 +284,76 @@ enum DesignTokens {
   static func selectionFill(_ accent: RGBA, dark: Bool) -> RGBA {
     accent.with(alpha: dark ? 0.22 : 0.14)
   }
+
+  // MARK: Float control states
+
+  /// How a float control (a tool button, a capture bar control) draws one
+  /// state. Wave 20261203081857-5: there is one selected look on a float,
+  /// the accent fill (section 5, "Floats": "Selected is an accent fill with
+  /// a white icon"), for a chosen kind or target, an option that is on and a
+  /// value control that is not Off alike. Before, the capture bar drew an
+  /// option that was on with `floatFill` (6 % white, 1.17:1 against the
+  /// backing), which read as almost nothing.
+  struct FloatControlLook: Equatable {
+    /// The control's fill, already composited from the accent and the
+    /// hover or press step; nil draws no fill (the caller's rest fill, if
+    /// any, shows).
+    let fill: RGBA?
+    /// The icon and label.
+    let ink: RGBA
+    /// The keycap's letter and its 1 pt border.
+    let keyInk: RGBA
+    let keyBorder: RGBA
+    /// The whole control's opacity: `Floats.disabledOpacity` when disabled.
+    let opacity: Double
+  }
+
+  /// `top` laid over opaque `base` (alpha compositing, `top.a` used).
+  static func over(_ top: RGBA, _ base: RGBA) -> RGBA {
+    let a = top.a
+    return RGBA(r: top.r * a + base.r * (1 - a), g: top.g * a + base.g * (1 - a), b: top.b * a + base.b * (1 - a))
+  }
+
+  /// The press step on a float: the hover tint and the `floatFill` step
+  /// together (12 % then 6 %, about 17 %), so pressed is a step past hover.
+  static var floatPressAlpha: Double { 1 - (1 - Colors.floatHover.a) * (1 - Colors.floatFill.a) }
+
+  /// The one decision for a float control's look.
+  ///
+  /// - Not selected: no fill at rest, the 12 % white hover tint, the press
+  ///   step when pressed; `float-text` ink; the keycap in `float-secondary`
+  ///   with the float border (the stronger one with Increase Contrast).
+  /// - Selected: the accent fill with `onAccent` ink, the keycap in the same
+  ///   ink. Hover and press move the fill one step away from the ink (darker
+  ///   under white ink, lighter under dark ink), so selected+hover differs
+  ///   from selected and the ink's contrast never drops below the rest
+  ///   state's. With Increase Contrast the keycap's border is the full ink.
+  /// - Disabled: no fill and no hover, the whole control at
+  ///   `Floats.disabledOpacity`; a disabled control does not show as
+  ///   selected (a dim accent chip reads as broken, not chosen).
+  static func floatControl(
+    selected: Bool, hovered: Bool = false, pressed: Bool = false, enabled: Bool = true, accent: RGBA,
+    increaseContrast: Bool = false
+  ) -> FloatControlLook {
+    let border = increaseContrast ? Colors.floatBorderHighContrast : Colors.floatBorder
+    guard enabled else {
+      return FloatControlLook(
+        fill: nil, ink: Colors.floatText, keyInk: Colors.floatSecondary, keyBorder: border,
+        opacity: Floats.disabledOpacity)
+    }
+    let step = pressed ? floatPressAlpha : hovered ? Colors.floatHover.a : 0
+    guard selected else {
+      return FloatControlLook(
+        fill: step > 0 ? Colors.floatHover.with(alpha: step) : nil, ink: Colors.floatText,
+        keyInk: Colors.floatSecondary, keyBorder: border, opacity: 1)
+    }
+    let base = accent.with(alpha: 1)
+    let ink = onAccent(base)
+    // Away from the ink: a white ink gets a darker fill, a dark one lighter.
+    let away = ink == Colors.textLight ? RGBA(r: 1, g: 1, b: 1) : Colors.textLight
+    let fill = step > 0 ? over(away.with(alpha: step), base) : base
+    return FloatControlLook(
+      fill: fill, ink: ink, keyInk: ink,
+      keyBorder: increaseContrast ? ink : ink.with(alpha: Floats.disabledOpacity), opacity: 1)
+  }
 }

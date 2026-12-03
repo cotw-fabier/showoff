@@ -444,3 +444,55 @@ struct CaptureBarTextTests {
     #expect(TextCaptureWording.failure(code: "internal", message: "boom") == "Could not read text: boom")
   }
 }
+
+// Wave 20261203081857-5: one selected look. Every control with an on or a
+// value state reads selected exactly when it is on or not Off, in each kind,
+// so the view needs no list of "choices" against "options".
+struct CaptureBarSelectedTests {
+  @Test func optionsReadSelectedWhenOn() {
+    var s = CaptureBarState()
+    for control: CaptureBarControl in [.pointer, .timer, .copyText, .edit, .size] {
+      #expect(!s.isSelected(control), "\(control) off at first")
+    }
+    s.options.stillCursor = true
+    s.options.copyText = true
+    s.editOverride = true
+    s.size = .square
+    #expect(s.isSelected(.pointer) && s.isSelected(.copyText) && s.isSelected(.edit) && s.isSelected(.size))
+    s.editOverride = false
+    #expect(!s.isSelected(.edit))
+  }
+
+  @Test func timerIsSelectedWheneverNotOff() {
+    var s = CaptureBarState()
+    for delay: UInt32 in [0, 3, 5, 10] {
+      s.options.stillDelayS = delay
+      #expect(s.isSelected(.timer) == (delay != 0), "still \(delay)")
+      #expect((CaptureBarState.timerLabel(delay) == "Off") == !s.isSelected(.timer))
+    }
+    s.kind = .video
+    s.options.stillDelayS = 5
+    for countdown: UInt32 in [0, 3, 5, 10] {
+      s.options.countdownS = countdown
+      #expect(s.isSelected(.timer) == (countdown != 0), "countdown \(countdown)")
+    }
+    s.kind = .text
+    s.options.stillDelayS = 3
+    #expect(s.isSelected(.timer))
+  }
+
+  @Test func audioReadsSelectedWhenOn() {
+    var s = CaptureBarState()
+    s.kind = .video
+    s.armed = true
+    s.options.mic = false
+    s.options.systemAudio = false
+    #expect(!s.isSelected(.mic) && !s.isSelected(.systemAudio))
+    s.options.mic = true
+    s.options.systemAudio = true
+    s.options.recordCursor = true
+    #expect(s.isSelected(.mic) && s.isSelected(.systemAudio) && s.isSelected(.pointer))
+    // Record keeps its own (Recording Red) look; Last region is an action.
+    #expect(!s.isSelected(.record) && !s.isSelected(.lastRegion))
+  }
+}

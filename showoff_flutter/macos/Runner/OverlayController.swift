@@ -1021,12 +1021,33 @@ final class OverlayController {
     var c = s
     c.options.copyText = true
     cases.append(("bar-copy-text", c))
+    // Wave 20261203081857-5: every option on, so each selected control can
+    // be compared with the chosen kind and target in one picture.
+    var on = d
+    on.options.copyText = true
+    cases.append(("bar-screenshot-all-on", on))
+    var von = a
+    von.options.systemAudio = true
+    von.options.recordCursor = true
+    cases.append(("bar-armed-all-on", von))
     for (name, state) in cases {
       let model = CaptureBarModel()
       model.state = state
       model.hint = state.hint()
       if state.isVideo { model.meter.level = 0.6 }
       FloatSnapshot.write(CaptureBarView(model: model, tips: CaptureBarTips()), name: name)
+    }
+    // Hover on a selected control (Region) and on one that is not (Window),
+    // in one picture each: the hover is drawn from the tip's id.
+    for (name, control, label) in [
+      ("bar-hover-selected", CaptureBarControl.region, "Region"), ("bar-hover", .window, "Window"),
+    ] {
+      let model = CaptureBarModel()
+      model.state = on
+      model.hint = on.hint()
+      let tips = CaptureBarTips()
+      tips.hover.id = FloatTipText(label, keys: [CaptureBarState.key(control)]).id
+      FloatSnapshot.write(CaptureBarView(model: model, tips: tips), name: name)
     }
     let blocked = CaptureBarModel()
     blocked.state = v

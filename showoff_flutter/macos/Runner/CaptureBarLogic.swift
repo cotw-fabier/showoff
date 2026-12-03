@@ -266,7 +266,9 @@ struct CaptureBarState: Equatable {
     }
   }
 
-  /// Selected (accent fill): the kind, the target, and each option that is on.
+  /// Selected (the accent fill, the one selected look on a float): the kind,
+  /// the target, each option that is on, and Timer and Size when not Off or
+  /// Free (wave 20261203081857-5). The view draws exactly this.
   func isSelected(_ control: CaptureBarControl) -> Bool {
     switch control {
     case .screenshot: return !isVideo && !isText

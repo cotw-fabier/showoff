@@ -36,15 +36,18 @@ final class CaptureBarMeter: ObservableObject {
   @Published var blocked = false
 }
 
-/// A thin vertical level beside the microphone icon.
+/// A thin vertical level beside the microphone icon. It only shows while
+/// the microphone is on, so it always sits on the selected (accent) fill:
+/// it is drawn in the control's ink (the keycap's faint ink for the track),
+/// which keeps `onAccent`'s contrast; green on the accent did not.
 private struct CaptureBarLevel: View {
   @ObservedObject var meter: CaptureBarMeter
 
   var body: some View {
     if let level = meter.level, !meter.blocked {
       ZStack(alignment: .bottom) {
-        Capsule().fill(Tok.Colors.floatFill.color)
-        Capsule().fill(Tok.Colors.okDark.color)
+        Capsule().fill(.foreground.opacity(Tok.Floats.disabledOpacity))
+        Capsule().fill(.foreground)
           .frame(height: max(Tok.Floats.meterHeight - 3, Tok.Floats.separatorHeight * CGFloat(level)))
       }
       .frame(width: Tok.Floats.meterHeight - 2, height: Tok.Floats.separatorHeight)
@@ -197,13 +200,12 @@ private struct CaptureBarPanel: View {
     let keyText = CaptureBarState.key(control)
     // The tip says the state ("on") where there is one, else the label.
     let tipName = [name, value ?? label].compactMap { $0 }.joined(separator: ": ")
-    // The kind and the target are chosen (accent); an option is on or off
-    // (a quiet fill and full ink, or Secondary ink), so the bar does not
-    // light up like a control wall.
-    let choice = [.screenshot, .video, .text, .region, .window, .display].contains(control)
+    // One selected look for every control (wave 20261203081857-5): a chosen
+    // kind or target, an option that is on and a Timer or Size that is not
+    // Off all take the accent fill. `isSelected` decides which.
     return CaptureBarButton(
       icon: icon, label: label, key: key ? keyText : nil, tip: FloatTipText(tipName, keys: [keyText]),
-      selected: choice && state.isSelected(control), on: choice ? nil : state.isSelected(control)
+      selected: state.isSelected(control)
     ) {
       if let action = state.action(for: control) { model.perform(action) }
     }
@@ -236,7 +238,7 @@ private struct CaptureBarMicButton: View {
     let value = blocked ? "not allowed" : on ? "on" : "off"
     CaptureBarButton(
       icon: on && !blocked ? .mic : .micOff, label: blocked ? "Not allowed" : nil, key: "M",
-      tip: FloatTipText("Microphone: \(value)", keys: ["M"]), selected: false, on: on && !blocked,
+      tip: FloatTipText("Microphone: \(value)", keys: ["M"]), selected: on && !blocked,
       trailing: on ? AnyView(CaptureBarLevel(meter: meter)) : nil
     ) {
       model.perform(.toggleMic)
@@ -245,8 +247,10 @@ private struct CaptureBarMicButton: View {
 }
 
 /// A bar control: a 28 pt tall tool button with its icon, an optional value
-/// and its key as a keycap. Hover is the 12 % white tint, instant; selected
-/// is the accent fill, the ink and the keycap on it in `onAccent`.
+/// and its key as a keycap. Its states are the float kit's one look
+/// (`FloatAppearance.look`): hover the 12 % white tint, instant; selected
+/// the accent fill with the ink and the keycap on it in `onAccent`, for a
+/// choice and an option alike.
 struct CaptureBarButton: View {
   let icon: ShowOffIcon?
   var fold: FloatFold?
@@ -254,8 +258,6 @@ struct CaptureBarButton: View {
   let key: String?
   let tip: FloatTipText
   let selected: Bool
-  /// An option: nil for a choice, else whether it is on.
-  let on: Bool?
   /// Drawn after the icon (the microphone's level).
   var trailing: AnyView?
   let action: () -> Void
@@ -263,7 +265,7 @@ struct CaptureBarButton: View {
 
   init(
     icon: ShowOffIcon?, fold: FloatFold? = nil, label: String?, key: String?, tip: FloatTipText, selected: Bool,
-    on: Bool? = nil, trailing: AnyView? = nil, action: @escaping () -> Void
+    trailing: AnyView? = nil, action: @escaping () -> Void
   ) {
     self.trailing = trailing
     self.icon = icon
@@ -272,19 +274,19 @@ struct CaptureBarButton: View {
     self.key = key
     self.tip = tip
     self.selected = selected
-    self.on = on
     self.action = action
   }
 
   var body: some View {
     Button(action: action) {
       CaptureBarButtonFace(
-        icon: icon, fold: fold, label: label, key: key, id: tip.id, selected: selected, on: on, trailing: trailing,
+        icon: icon, fold: fold, label: label, key: key, id: tip.id, selected: selected, trailing: trailing,
         hover: hover ?? FloatHover())
     }
-    .buttonStyle(.plain)
+    .buttonStyle(FloatControlStyle())
     .floatTip(tip)
     .accessibilityLabel(tip.spoken)
+    .accessibilityAddTraits(selected ? .isSelected : [])
   }
 }
 
@@ -295,20 +297,14 @@ private struct CaptureBarButtonFace: View {
   let key: String?
   let id: String
   let selected: Bool
-  let on: Bool?
   let trailing: AnyView?
   @ObservedObject var hover: FloatHover
   @ObservedObject private var appearance = FloatAppearance.shared
   @Environment(\.isEnabled) private var enabled
+  @Environment(\.floatPressed) private var pressed
 
   var body: some View {
-    let hovered = enabled && hover.id == id
-    let ink =
-      selected
-      ? appearance.onAccent.color : on == false ? Tok.Colors.floatSecondary.color : Tok.Colors.floatText.color
-    let rest = on == true ? Tok.Colors.floatFill.color : Color.clear
-    let background: Color =
-      selected ? appearance.accent.color : hovered ? Tok.Colors.floatHover.color : rest
+    let look = appearance.look(selected: selected, hovered: hover.id == id, pressed: pressed, enabled: enabled)
     HStack(spacing: Tok.Spacing.xs) {
       if let icon { IconView(icon, size: Tok.Floats.icon) }
       if let trailing { trailing }
@@ -318,25 +314,14 @@ private struct CaptureBarButtonFace: View {
       if let label {
         Text(label).font(Tok.Typography.caption.digitsFont(weight: .medium)).lineLimit(1)
       }
-      if let key {
-        Text(key)
-          .font(Tok.Typography.micro.font())
-          .foregroundColor(selected ? ink : Tok.Colors.floatSecondary.color)
-          .padding(.horizontal, Tok.Floats.keycapPaddingH)
-          .padding(.vertical, Tok.Floats.keycapPaddingV)
-          .overlay(
-            RoundedRectangle(cornerRadius: Tok.Floats.keycapRadius, style: .continuous)
-              .strokeBorder(
-                selected ? ink.opacity(Tok.Floats.disabledOpacity) : appearance.floatBorder.color,
-                lineWidth: Tok.Floats.borderWidth))
-      }
+      if let key { FloatControlKeycap(key: key, look: look) }
     }
-    .foregroundColor(ink)
+    .foregroundColor(look.ink.color)
     .padding(.horizontal, icon == nil ? Tok.Spacing.xs : Tok.Floats.separatorGap)
     .frame(minWidth: icon == nil ? Tok.Floats.chipKey : Tok.Floats.toolButton, minHeight: Tok.Floats.toolButton)
-    .background(RoundedRectangle(cornerRadius: Tok.Floats.toolRadius, style: .continuous).fill(background))
+    .floatControlFill(look)
     .contentShape(Rectangle())
-    .opacity(enabled ? 1 : Tok.Floats.disabledOpacity)
+    .opacity(look.opacity)
     .fixedSize()
   }
 }

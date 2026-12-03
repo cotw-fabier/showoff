@@ -204,3 +204,85 @@ private func px(_ s: String?) -> Double? { s.flatMap { Double($0.replacingOccurr
     #expect(DesignTokens.contrast(DesignTokens.Colors.dangerDark, bg) >= 4.5)
   }
 }
+
+// Wave 20261203081857-5: the one look of a float control's states
+// (`DesignTokens.floatControl`), used by the tool button and the capture
+// bar's controls alike.
+@Suite struct FloatControlLookTests {
+  private let accents = [
+    T.Colors.accentFallbackDark, T.RGBA(hex: "#989898")!, T.RGBA(hex: "#FFD60A")!, T.RGBA(hex: "#BF5AF2")!,
+    T.RGBA(hex: "#FF453A")!, T.RGBA(hex: "#32D74B")!,
+  ]
+  private let bg = T.Colors.floatBgSolid
+
+  @Test func selectedIsTheAccentWithOnAccentInk() {
+    for accent in accents {
+      let look = T.floatControl(selected: true, accent: accent)
+      #expect(look.fill == accent)
+      #expect(look.ink == T.onAccent(accent) && look.keyInk == look.ink)
+      #expect(look.opacity == 1)
+    }
+  }
+
+  @Test func selectedStandsOutFromTheBacking() {
+    // The old quiet "on" fill (6 % white) was 1.17:1 against the backing.
+    #expect(T.contrast(T.over(T.Colors.floatFill, bg), bg) < 1.2)
+    for accent in accents {
+      let fill = T.floatControl(selected: true, accent: accent).fill!
+      #expect(T.contrast(fill, bg) >= 3, "\(accent.hex6)")
+    }
+  }
+
+  @Test func inkKeepsItsContrastInEveryState() {
+    for accent in accents {
+      let rest = T.floatControl(selected: true, accent: accent)
+      let restRatio = T.contrast(rest.ink, rest.fill!)
+      #expect(restRatio >= T.onAccentThreshold, "\(accent.hex6) rest \(restRatio)")
+      for (hovered, pressed) in [(true, false), (false, true), (true, true)] {
+        let look = T.floatControl(selected: true, hovered: hovered, pressed: pressed, accent: accent)
+        #expect(look.ink == rest.ink, "ink does not flip on hover")
+        #expect(T.contrast(look.ink, look.fill!) >= restRatio, "\(accent.hex6) \(hovered) \(pressed)")
+      }
+    }
+    // Not selected: float-text on the backing under the press step.
+    let pressed = T.floatControl(selected: false, pressed: true, accent: accents[0])
+    #expect(T.contrast(T.Colors.floatText, T.over(pressed.fill!, bg)) >= 4.5)
+  }
+
+  @Test func everyStateIsDistinct() {
+    for accent in accents {
+      let looks = [
+        T.floatControl(selected: false, accent: accent),
+        T.floatControl(selected: false, hovered: true, accent: accent),
+        T.floatControl(selected: false, pressed: true, accent: accent),
+        T.floatControl(selected: true, accent: accent),
+        T.floatControl(selected: true, hovered: true, accent: accent),
+        T.floatControl(selected: true, pressed: true, accent: accent),
+        T.floatControl(selected: true, enabled: false, accent: accent),
+      ]
+      #expect(Set(looks.map { "\($0)" }).count == looks.count, "\(accent.hex6)")
+    }
+    let off = T.floatControl(selected: false, accent: accents[0])
+    #expect(off.fill == nil && off.ink == T.Colors.floatText && off.keyInk == T.Colors.floatSecondary)
+    #expect(T.floatControl(selected: false, hovered: true, accent: accents[0]).fill == T.Colors.floatHover)
+    #expect(abs(T.floatPressAlpha - 0.1728) < 0.0001)
+  }
+
+  @Test func disabledShowsNoFillOrHover() {
+    for selected in [false, true] {
+      let look = T.floatControl(selected: selected, hovered: true, pressed: true, enabled: false, accent: accents[0])
+      #expect(look.fill == nil && look.opacity == T.Floats.disabledOpacity)
+      #expect(look.ink == T.Colors.floatText)
+    }
+  }
+
+  @Test func increaseContrastStrengthensTheKeycap() {
+    let accent = accents[0]
+    let plain = T.floatControl(selected: false, accent: accent, increaseContrast: true)
+    #expect(plain.keyBorder == T.Colors.floatBorderHighContrast)
+    #expect(T.floatControl(selected: false, accent: accent).keyBorder == T.Colors.floatBorder)
+    let selected = T.floatControl(selected: true, accent: accent, increaseContrast: true)
+    #expect(selected.keyBorder == selected.ink)
+    #expect(T.floatControl(selected: true, accent: accent).keyBorder.a == T.Floats.disabledOpacity)
+  }
+}

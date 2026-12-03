@@ -264,10 +264,74 @@ extension EnvironmentValues {
   }
 }
 
-/// 28 by 28, 6 pt radius, a 16 pt icon in `float-text`. Hover is a 12 %
-/// white tint, instant; selected is an accent fill with a white icon (dark
-/// on an accent under 3.5:1 against white). `tint` colours the icon (stop is
-/// Recording Red), `fill` replaces the rest fill (an armed discard).
+// MARK: - Control states (one look for every float control)
+
+private struct FloatPressedKey: EnvironmentKey {
+  static let defaultValue = false
+}
+
+extension EnvironmentValues {
+  /// The float control's button is held down (set by `FloatControlStyle`).
+  var floatPressed: Bool {
+    get { self[FloatPressedKey.self] }
+    set { self[FloatPressedKey.self] = newValue }
+  }
+}
+
+/// The button style of every float control: no chrome of its own (the face
+/// draws it, from `FloatAppearance.look`), and the press passed down so the
+/// face can show the press step.
+struct FloatControlStyle: ButtonStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label.environment(\.floatPressed, configuration.isPressed)
+  }
+}
+
+extension FloatAppearance {
+  /// The look of a float control in a state, with this Mac's accent and
+  /// Increase Contrast: `Tok.floatControl`, the one place it is decided
+  /// (wave 20261203081857-5). The tool button and the capture bar's controls
+  /// both draw from it, so selected cannot drift between them again.
+  func look(selected: Bool, hovered: Bool, pressed: Bool, enabled: Bool) -> Tok.FloatControlLook {
+    Tok.floatControl(
+      selected: selected, hovered: hovered, pressed: pressed, enabled: enabled, accent: accent,
+      increaseContrast: increaseContrast)
+  }
+}
+
+extension View {
+  /// A float control's 6 pt rounded fill from its look, over `rest` (the
+  /// caller's own rest fill: an open fold, an armed discard) when the look
+  /// has none.
+  func floatControlFill(_ look: Tok.FloatControlLook, rest: Color = .clear) -> some View {
+    background(
+      RoundedRectangle(cornerRadius: Tok.Floats.toolRadius, style: .continuous).fill(look.fill?.color ?? rest))
+  }
+}
+
+/// A control's key inside the control: Micro in the look's key ink, inside a
+/// 1 pt box in the look's key border, 4 pt radius.
+struct FloatControlKeycap: View {
+  let key: String
+  let look: Tok.FloatControlLook
+
+  var body: some View {
+    Text(key)
+      .font(Tok.Typography.micro.font())
+      .foregroundColor(look.keyInk.color)
+      .padding(.horizontal, Tok.Floats.keycapPaddingH)
+      .padding(.vertical, Tok.Floats.keycapPaddingV)
+      .overlay(
+        RoundedRectangle(cornerRadius: Tok.Floats.keycapRadius, style: .continuous)
+          .strokeBorder(look.keyBorder.color, lineWidth: Tok.Floats.borderWidth))
+  }
+}
+
+/// 28 by 28, 6 pt radius, a 16 pt icon in `float-text`. Its states are
+/// `FloatAppearance.look`: hover a 12 % white tint, instant; selected the
+/// accent fill with a white icon (dark on an accent under 3.5:1 against
+/// white). `tint` colours the icon when not selected (stop is Recording
+/// Red), `fill` replaces the rest fill (an armed discard).
 struct FloatToolButton: View {
   let icon: ShowOffIcon
   let tip: FloatTipText
@@ -288,9 +352,10 @@ struct FloatToolButton: View {
         icon: icon, id: tip.id, selected: selected, tint: tint, fill: fill, badge: badge, width: width, fold: fold,
         hover: hover ?? FloatHover())
     }
-    .buttonStyle(.plain)
+    .buttonStyle(FloatControlStyle())
     .floatTip(tip)
     .accessibilityLabel(tip.spoken)
+    .accessibilityAddTraits(selected ? .isSelected : [])
   }
 }
 
@@ -306,24 +371,22 @@ private struct FloatToolFace: View {
   @ObservedObject var hover: FloatHover
   @ObservedObject private var appearance = FloatAppearance.shared
   @Environment(\.isEnabled) private var enabled
+  @Environment(\.floatPressed) private var pressed
 
   var body: some View {
-    let hovered = enabled && hover.id == id
+    let look = appearance.look(selected: selected, hovered: hover.id == id, pressed: pressed, enabled: enabled)
     let rest: Color = fold == .open ? Tok.Colors.floatFill.color : (fill ?? Color.clear)
-    let background: Color =
-      selected
-      ? appearance.accent.color : hovered ? Tok.Colors.floatHover.color : rest
-    let ink = selected ? appearance.onAccent.color : (tint ?? Tok.Colors.floatText.color)
+    let ink = selected && enabled ? look.ink.color : (tint ?? look.ink.color)
     ZStack(alignment: .topTrailing) {
       IconView(icon, size: Tok.Floats.icon)
         .foregroundColor(ink)
         .frame(width: width, height: Tok.Floats.toolButton)
-        .background(RoundedRectangle(cornerRadius: Tok.Floats.toolRadius, style: .continuous).fill(background))
+        .floatControlFill(look, rest: rest)
         .overlay(alignment: .bottomTrailing) {
           if let fold { FloatFoldMark(fold: fold).foregroundColor(ink) }
         }
         // Disabled: the icon at half of Secondary (section 5, Buttons).
-        .opacity(enabled ? 1 : Tok.Floats.disabledOpacity)
+        .opacity(look.opacity)
       if let badge {
         Text(badge)
           .font(Tok.Typography.micro.digitsFont(weight: .semibold))
