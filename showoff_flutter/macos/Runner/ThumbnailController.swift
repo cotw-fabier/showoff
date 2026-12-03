@@ -484,7 +484,7 @@ final class ThumbnailView: NSView {
 
     let specs: [(ShowOffIcon, String, ThumbnailController.Action, String)] = [
       (.drawing, "Edit", .edit, "\u{2318}E"), (.copy, "Copy", .copy, "\u{2318}C"),
-      (.text, "Copy text", .copyText, "\u{21E7}\u{2318}C"), (.save, "Save", .save, "\u{2318}S"),
+      (.scanText, "Copy text", .copyText, "\u{21E7}\u{2318}C"), (.save, "Save", .save, "\u{2318}S"),
       (.reveal, "Reveal in Finder", .reveal, "\u{2318}R"), (.trash, "Delete", .delete, "\u{2318}\u{232B}"),
     ]
     for (index, spec) in specs.enumerated() {

@@ -122,6 +122,8 @@ enum ShowOffIcon: String, CaseIterable {
   case pointerOff
   /// Delay or countdown before a capture.
   case timer
+  /// Text recognition: the Text kind and Copy text.
+  case scanText
   /// Listen back.
   case headphones
   /// Drawing on the screen.
@@ -226,6 +228,7 @@ enum ShowOffIcon: String, CaseIterable {
     case .volumeOff: return (0xE1AC, "volume-x")
     case .pointerOff: return (0xE5E7, "mouse-pointer-ban")
     case .timer: return (0xE1E0, "timer")
+    case .scanText: return (0xE538, "scan-text")
     case .headphones: return (0xE0F1, "headphones")
     case .drawing: return (0xE1F9, "pencil")
     case .select: return (0xE1C3, "mouse-pointer-2")

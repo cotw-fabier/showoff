@@ -60,7 +60,11 @@ final class CaptureBarTips: FloatTipModel {
   let hover = FloatHover()
   /// Top-left origin, in the hosting view.
   var anchors: [String: CGRect] = [:]
+  /// The content's size or its controls' frames changed. Called from
+  /// SwiftUI's own update, before that update is drawn, so the host can take
+  /// the new size in the same frame (wave 20261203081857-3).
   var resized: (CGSize) -> Void = { _ in }
+  var anchorsChanged: () -> Void = {}
 }
 
 private struct CaptureBarAnchorKey: PreferenceKey {
@@ -103,9 +107,14 @@ struct CaptureBarView: View {
       }
     }
     .fixedSize()
+    // The whole content's frame: the host is fitted to it (`fitBar`).
+    .barAnchor("content")
     .coordinateSpace(name: captureBarSpace)
     .onPreferenceChange(CaptureBarAnchorKey.self) { anchors in
-      MainActor.assumeIsolated { tips.anchors = anchors }
+      MainActor.assumeIsolated {
+        tips.anchors = anchors
+        tips.anchorsChanged()
+      }
     }
     .floatSize { size in tips.resized(size) }
     .floatTipSpace(tips)
@@ -127,7 +136,7 @@ private struct CaptureBarPanel: View {
           Keycap(key: "V")
           // Text (wave 20261203081857): its own key, so `V` stays the
           // Screenshot / Video switch it was.
-          button(.text, icon: .text, name: "Text")
+          button(.text, icon: .scanText, name: "Text")
         }
         FloatSeparator()
       }
@@ -162,7 +171,7 @@ private struct CaptureBarPanel: View {
             label: CaptureBarState.timerLabel(state.timerS))
           if controls.contains(.copyText) {
             button(
-              .copyText, icon: .copy, name: "Copy text", label: "Text", value: state.options.copyText ? "on" : "off")
+              .copyText, icon: .scanText, name: "Copy text", label: "Text", value: state.options.copyText ? "on" : "off")
           }
           if controls.contains(.edit) {
             button(.edit, icon: .drawing, name: "Open in the editor", value: state.edit ? "on" : "off")

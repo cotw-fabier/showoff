@@ -177,13 +177,24 @@ final class OverlayController {
       container.addSubview(host)
       panel.contentView = container
       let tipController = FloatTipController(window: panel, hosting: host, model: tips)
-      tips.resized = { [weak self] _ in self?.refitBars() }
+      // SwiftUI reports a new size or new control frames from inside its
+      // update, before that update is drawn: the host takes the size there
+      // and then, so a control is never drawn outside it (the click would
+      // fall through to the selection underneath).
+      tips.resized = { [weak self, weak host] _ in
+        guard let host else { return }
+        self?.fitBar(host, reason: "size")
+      }
+      tips.anchorsChanged = { [weak self, weak host] in
+        guard let host else { return }
+        self?.fitBar(host, reason: "layout")
+      }
       let slot = Slot(
         screen: screen, displayID: screen.displayID, panel: panel, view: view, bar: host, tips: tips,
         tipController: tipController)
       return slot
     }
-    for index in slots.indices { placeBar(index, size: slots[index].bar.fittingSize) }
+    for index in slots.indices { placeBar(index, size: barSize(index)) }
     barChanges = bar.objectWillChange.sink { [weak self] _ in self?.refitBars() }
     render()
     for slot in slots {
@@ -205,11 +216,29 @@ final class OverlayController {
     }
   }
 
-  /// Every bar takes its content's size again, one runloop turn on (after
-  /// SwiftUI has laid the change out). The size a bar reports for itself can
-  /// be capped at its host's old width, which left a control that appeared
-  /// later (Record, the video options) outside the host, where clicks fell
-  /// through to the selection underneath. `fittingSize` is the true size.
+  /// One bar takes its content's size now. Called from SwiftUI's update
+  /// (the frame preferences), so the frame change goes out in the same
+  /// transaction as the content: there is no frame in which a control that
+  /// just appeared (Record, the video options, the microphone's level) is
+  /// drawn outside its host. The size is the larger of `fittingSize` and the
+  /// laid-out content's frame: `fittingSize` alone can lag a change made
+  /// inside the bar (the level appearing kept it 7 pt short), and the size a
+  /// bar reports through `floatSize` can be capped at its host's old width.
+  private func fitBar(_ host: NSView, reason: String) {
+    guard let index = slots.firstIndex(where: { $0.bar === host }) else { return }
+    placeBar(index, size: barSize(index))
+    if index == barSlot, isOpen, Self.tracing { trace("frames@\(reason) \(frameLine(index))") }
+  }
+
+  private func barSize(_ index: Int) -> CGSize {
+    let fitting = slots[index].bar.fittingSize
+    let content = slots[index].tips.anchors["content"]?.size ?? .zero
+    return CGSize(width: max(fitting.width, content.width), height: max(fitting.height, content.height))
+  }
+
+  /// Every bar takes its content's size again, one runloop turn on. A
+  /// backstop for a model change that moves no preference; `fitBar` has
+  /// normally done it already.
   private func refitBars() {
     guard !refitPending else { return }
     refitPending = true
@@ -217,7 +246,7 @@ final class OverlayController {
       MainActor.assumeIsolated {
         guard let self else { return }
         self.refitPending = false
-        for index in self.slots.indices { self.placeBar(index, size: self.slots[index].bar.fittingSize) }
+        for index in self.slots.indices { self.placeBar(index, size: self.barSize(index)) }
       }
     }
   }
@@ -327,7 +356,7 @@ final class OverlayController {
   private func revealBar(_ current: Int) {
     guard isOpen, current == session, slots.indices.contains(barSlot) else { return }
     let slot = slots[barSlot]
-    placeBar(barSlot, size: slot.bar.fittingSize)
+    placeBar(barSlot, size: barSize(barSlot))
     slot.bar.alphaValue = 1
     if FloatAppearance.shared.reduceMotion {
       flashBorder()
@@ -433,34 +462,38 @@ final class OverlayController {
 
   /// `SHOWOFF_TRACE` only: every control's frame on the shown bar against
   /// its host's bounds, a moment after a change (once SwiftUI has laid it
-  /// out and `refitBars` has run). A control outside the host would let
-  /// clicks through to the selection view (wave 20261202082141's bug).
+  /// out). `fitBar` also logs it at the moment SwiftUI lays a change out
+  /// (`frames@layout`). A control outside the host would let clicks through
+  /// to the selection view (wave 20261202082141's bug).
   private func traceFrames() {
     guard Self.tracing else { return }
     let current = session
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
       MainActor.assumeIsolated {
         guard let self, self.isOpen, self.session == current, self.slots.indices.contains(self.barSlot) else { return }
-        let slot = self.slots[self.barSlot]
-        let bounds = CGRect(origin: .zero, size: slot.bar.frame.size)
-        let shown = self.bar.state.controls.map(\.rawValue) + ["panel"]
-        var outside: [String] = []
-        var parts: [String] = []
-        for name in shown {
-          let key = name == CaptureBarControl.mic.rawValue ? "mic" : name
-          guard let r = slot.tips.anchors[key] else {
-            parts.append("\(name)=?")
-            continue
-          }
-          let inside = bounds.insetBy(dx: -0.5, dy: -0.5).contains(r)
-          if !inside { outside.append(name) }
-          parts.append(String(format: "%@=%.0f,%.0f,%.0fx%.0f", name, r.minX, r.minY, r.width, r.height))
-        }
-        self.trace(
-          "frames host=\(Int(bounds.width))x\(Int(bounds.height)) kind=\(self.bar.state.kind.rawValue) "
-            + "armed=\(self.bar.state.armed) outside=[\(outside.joined(separator: ","))] \(parts.joined(separator: " "))")
+        self.trace("frames \(self.frameLine(self.barSlot))")
       }
     }
+  }
+
+  private func frameLine(_ index: Int) -> String {
+    let slot = slots[index]
+    let bounds = CGRect(origin: .zero, size: slot.bar.frame.size)
+    let shown = bar.state.controls.map(\.rawValue) + ["panel"]
+    var outside: [String] = []
+    var parts: [String] = []
+    for name in shown {
+      let key = name == CaptureBarControl.mic.rawValue ? "mic" : name
+      guard let r = slot.tips.anchors[key] else {
+        parts.append("\(name)=?")
+        continue
+      }
+      let inside = bounds.insetBy(dx: -0.5, dy: -0.5).contains(r)
+      if !inside { outside.append(name) }
+      parts.append(String(format: "%@=%.0f,%.0f,%.0fx%.0f", name, r.minX, r.minY, r.width, r.height))
+    }
+    return "host=\(Int(bounds.width))x\(Int(bounds.height)) kind=\(bar.state.kind.rawValue) "
+      + "armed=\(bar.state.armed) outside=[\(outside.joined(separator: ","))] \(parts.joined(separator: " "))"
   }
 
   // MARK: The microphone's level (decision 11)

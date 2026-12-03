@@ -261,6 +261,12 @@ abstract final class ShowOffIcons {
   /// Delay or countdown before a capture.
   static const IconData timer = IconData(0xe1e0, fontFamily: family); // timer
 
+  /// Text recognition: the Text kind and Copy text.
+  static const IconData scanText = IconData(
+    0xe538,
+    fontFamily: family,
+  ); // scan-text
+
   /// Listen back.
   static const IconData headphones = IconData(
     0xe0f1,
@@ -414,6 +420,7 @@ abstract final class ShowOffIcons {
     'volumeOff': volumeOff,
     'pointerOff': pointerOff,
     'timer': timer,
+    'scanText': scanText,
     'headphones': headphones,
     'drawing': drawing,
     'select': select,
