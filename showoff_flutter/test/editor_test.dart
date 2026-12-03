@@ -5,6 +5,7 @@ import 'package:showoff_core_api/showoff_core_api.dart';
 import 'package:showoff_core_fake/showoff_core_fake.dart';
 import 'package:showoff_flutter/app/platform_bridge.dart';
 import 'package:showoff_flutter/app/texture_bridge.dart';
+import 'package:showoff_flutter/features/editor/editor_controller.dart';
 import 'package:showoff_flutter/features/editor/editor_screen.dart';
 import 'package:showoff_flutter/features/editor/editor_tools.dart';
 
@@ -318,6 +319,322 @@ void main() {
       final drawn = doc().objects.last.shape as RectangleShape;
       expect(drawn.stroke.color, green);
       expect(drawn.stroke.width, 16);
+    });
+  });
+
+  group('frame and selection set', () {
+    const a = RectangleShape(
+      rect: PixelRect(40, 40, 100, 60),
+      fill: AnnotColor.blue,
+    );
+    final b = a.copyWith(rect: const PixelRect(200, 40, 60, 60));
+
+    /// What the chrome painter is drawing now.
+    EditorChromePainter chrome(WidgetTester tester) =>
+        tester
+                .widget<CustomPaint>(
+                  find.byWidgetPredicate(
+                    (w) => w is CustomPaint && w.painter is EditorChromePainter,
+                  ),
+                )
+                .painter!
+            as EditorChromePainter;
+
+    List<int> selection(WidgetTester tester) => chrome(tester).c.selection;
+
+    Future<void> withKey(
+      WidgetTester tester,
+      LogicalKeyboardKey modifier,
+      Future<void> Function() body,
+    ) async {
+      await tester.sendKeyDownEvent(modifier);
+      await body();
+      await tester.sendKeyUpEvent(modifier);
+      await tester.pumpAndSettle();
+    }
+
+    RectangleShape rectOf(int id) => doc().object(id)!.shape as RectangleShape;
+
+    testWidgets('a pen shows no frame while drawing or after; V selects '
+        'the stroke', (tester) async {
+      await open(tester);
+      await key(tester, LogicalKeyboardKey.keyP);
+      final from = at(tester, 40, 40), to = at(tester, 160, 120);
+      final gesture = await tester.startGesture(from);
+      await tester.pump();
+      for (var i = 1; i <= 6; i++) {
+        await gesture.moveTo(Offset.lerp(from, to, i / 6)!);
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(chrome(tester).bounds, isNull, reason: 'step $i');
+        expect(chrome(tester).handles, isEmpty);
+      }
+      await gesture.up();
+      await tester.pumpAndSettle();
+      final id = doc().objects.single.id;
+      expect(chrome(tester).bounds, isNull);
+      expect(chrome(tester).handles, isEmpty);
+      expect(selection(tester), isEmpty);
+      // The style bar still sets the pen's style.
+      expect(find.text('Pen'), findsOneWidget);
+      expect(find.text('Selected pen'), findsNothing);
+
+      await key(tester, LogicalKeyboardKey.keyV);
+      expect(selection(tester), [id]);
+      expect(chrome(tester).bounds, isNotNull);
+      expect(chrome(tester).handles.keys, containsAll(Handle.box));
+      expect(find.text('Selected pen'), findsOneWidget);
+    });
+
+    testWidgets('a drawing tool hides the selection; Select brings it back', (
+      tester,
+    ) async {
+      final [id, _] = await seed([a, b]);
+      await open(tester);
+      await click(tester, at(tester, 90, 70));
+      expect(selection(tester), [id]);
+      await key(tester, LogicalKeyboardKey.keyR);
+      expect(chrome(tester).bounds, isNull);
+      expect(find.text('Rectangle'), findsOneWidget);
+      await key(tester, LogicalKeyboardKey.keyV);
+      expect(selection(tester), [id]);
+    });
+
+    testWidgets('⇧-click adds and takes out; a plain click selects only one', (
+      tester,
+    ) async {
+      final [ia, ib] = await seed([a, b]);
+      await open(tester);
+      await click(tester, at(tester, 90, 70));
+      await withKey(
+        tester,
+        LogicalKeyboardKey.shiftLeft,
+        () => click(tester, at(tester, 230, 70)),
+      );
+      expect(selection(tester), [ia, ib]);
+      expect(find.text('2 selected'), findsOneWidget);
+      // One frame around both, with the eight box handles.
+      expect(chrome(tester).bounds, const PixelRect(37, 37, 226, 66));
+      expect(chrome(tester).handles.keys.toSet(), Handle.box.toSet());
+      await withKey(
+        tester,
+        LogicalKeyboardKey.shiftLeft,
+        () => click(tester, at(tester, 90, 70)),
+      );
+      expect(selection(tester), [ib]);
+      // ⇧-click on nothing changes nothing.
+      await withKey(
+        tester,
+        LogicalKeyboardKey.shiftLeft,
+        () => click(tester, at(tester, 20, 180)),
+      );
+      expect(selection(tester), [ib]);
+      await click(tester, at(tester, 90, 70));
+      expect(selection(tester), [ia]);
+      await click(tester, at(tester, 20, 180));
+      expect(selection(tester), isEmpty);
+    });
+
+    testWidgets('a drag from empty canvas selects what it touches; with ⇧ '
+        'it adds', (tester) async {
+      final c = a.copyWith(rect: const PixelRect(40, 130, 60, 40));
+      final [ia, ib, ic] = await seed([a, b, c]);
+      await open(tester);
+      final from = at(tester, 20, 20), to = at(tester, 210, 110);
+      final gesture = await tester.startGesture(from);
+      await tester.pump();
+      for (var i = 1; i <= 4; i++) {
+        await gesture.moveTo(Offset.lerp(from, to, i / 4)!);
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(chrome(tester).marquee, const PixelRect(20, 20, 190, 90));
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(chrome(tester).marquee, isNull);
+      expect(selection(tester), [ia, ib]);
+      expect(core.appliedCommands, isEmpty, reason: 'selecting edits nothing');
+
+      await withKey(
+        tester,
+        LogicalKeyboardKey.shiftLeft,
+        () => drag(tester, at(tester, 10, 190), at(tester, 60, 150)),
+      );
+      expect(selection(tester), [ia, ib, ic]);
+
+      // Without ⇧ a new marquee replaces the selection.
+      await drag(tester, at(tester, 10, 190), at(tester, 60, 150));
+      expect(selection(tester), [ic]);
+    });
+
+    testWidgets('clicking again on the same spot reaches the object beneath', (
+      tester,
+    ) async {
+      final [ia, ib] = await seed([
+        a,
+        a.copyWith(rect: const PixelRect(80, 60, 100, 60)),
+      ]);
+      await open(tester);
+      final spot = at(tester, 100, 80);
+      await click(tester, spot);
+      expect(selection(tester), [ib], reason: 'the top one first');
+      await click(tester, spot);
+      expect(selection(tester), [ia]);
+      await click(tester, spot);
+      expect(selection(tester), [ib], reason: 'and round again');
+      // A click elsewhere on the object starts from the top again.
+      await click(tester, at(tester, 60, 50));
+      expect(selection(tester), [ia]);
+    });
+
+    testWidgets('dragging a group moves every member, one undo step', (
+      tester,
+    ) async {
+      final [ia, ib] = await seed([a, b]);
+      await open(tester);
+      await pressCommand(tester, LogicalKeyboardKey.keyA);
+      expect(selection(tester), [ia, ib]);
+      await drag(tester, at(tester, 90, 70), at(tester, 120, 90));
+      final applies = core.editCalls.where((c) => c.op == 'edit.apply');
+      expect(applies.map((c) => c.gesture).toSet(), hasLength(1));
+      expect(rectOf(ia).rect, const PixelRect(70, 60, 100, 60));
+      expect(rectOf(ib).rect, const PixelRect(230, 60, 60, 60));
+      expect(selection(tester), [ia, ib]);
+      await pressCommand(tester, LogicalKeyboardKey.keyZ);
+      expect(rectOf(ia).rect, a.rect);
+      expect(rectOf(ib).rect, b.rect);
+    });
+
+    testWidgets('a group handle scales every member, one undo step', (
+      tester,
+    ) async {
+      final [ia, ib] = await seed([a, b]);
+      await open(tester);
+      await pressCommand(tester, LogicalKeyboardKey.keyA);
+      // The frame is (37, 37, 226, 66); its bottom-right handle doubles it.
+      await drag(tester, at(tester, 263, 103), at(tester, 489, 169));
+      expect(rectOf(ia).rect, const PixelRect(43, 43, 200, 120));
+      expect(rectOf(ib).rect, const PixelRect(363, 43, 120, 120));
+      // Stroke widths stay.
+      expect(rectOf(ia).stroke.width, 6);
+      await pressCommand(tester, LogicalKeyboardKey.keyZ);
+      expect(rectOf(ia).rect, a.rect);
+      expect(rectOf(ib).rect, b.rect);
+    });
+
+    testWidgets('⇧ keeps a box in proportion, ⌥ resizes from its centre', (
+      tester,
+    ) async {
+      final [id] = await seed([a]);
+      await open(tester);
+      await click(tester, at(tester, 90, 70));
+      await withKey(
+        tester,
+        LogicalKeyboardKey.shiftLeft,
+        () => drag(tester, at(tester, 143, 103), at(tester, 243, 103)),
+      );
+      expect(rectOf(id).rect, const PixelRect(40, 40, 200, 120));
+      await pressCommand(tester, LogicalKeyboardKey.keyZ);
+      await withKey(
+        tester,
+        LogicalKeyboardKey.altLeft,
+        () => drag(tester, at(tester, 143, 103), at(tester, 153, 113)),
+      );
+      expect(rectOf(id).rect, const PixelRect(30, 30, 120, 80));
+    });
+
+    testWidgets('a pen stroke has box handles that scale its points', (
+      tester,
+    ) async {
+      final [id] = await seed([
+        const FreehandShape(
+          points: [
+            PixelPoint(40, 40),
+            PixelPoint(90, 60),
+            PixelPoint(140, 100),
+          ],
+        ),
+      ]);
+      await open(tester);
+      await click(tester, at(tester, 90, 60));
+      expect(selection(tester), [id]);
+      expect(chrome(tester).handles.keys.toSet(), Handle.box.toSet());
+      // Bounds are the points' box grown by half the 6 px stroke.
+      await drag(tester, at(tester, 143, 103), at(tester, 243, 163));
+      final stroke = doc().object(id)!.shape as FreehandShape;
+      expect(stroke.points, const [
+        PixelPoint(40, 40),
+        PixelPoint(140, 80),
+        PixelPoint(240, 160),
+      ]);
+      expect(stroke.stroke.width, 6);
+    });
+
+    testWidgets('⌫ and a style change act on the whole set, one step each', (
+      tester,
+    ) async {
+      final [ia, ib] = await seed([a, b]);
+      await open(tester);
+      await pressCommand(tester, LogicalKeyboardKey.keyA);
+      expect(find.text('2 selected'), findsOneWidget);
+      const green = AnnotColor(0x30, 0xd1, 0x58);
+      await tester.tap(semanticsLabelled('Colour #30d158'));
+      await tester.pumpAndSettle();
+      expect(rectOf(ia).stroke.color, green);
+      expect(rectOf(ib).stroke.color, green);
+      await pressCommand(tester, LogicalKeyboardKey.keyZ);
+      expect(rectOf(ia).stroke.color, a.stroke.color);
+      expect(rectOf(ib).stroke.color, a.stroke.color);
+
+      await pressCommand(tester, LogicalKeyboardKey.keyA);
+      await key(tester, LogicalKeyboardKey.arrowRight);
+      expect(rectOf(ia).rect.x, 41);
+      expect(rectOf(ib).rect.x, 201);
+      await key(tester, LogicalKeyboardKey.backspace);
+      expect(doc().objects, isEmpty);
+      await pressCommand(tester, LogicalKeyboardKey.keyZ);
+      expect(doc().objects.map((o) => o.id), [ia, ib]);
+    });
+
+    testWidgets('[ and ] move a set through the paint order together', (
+      tester,
+    ) async {
+      final c = a.copyWith(rect: const PixelRect(40, 130, 60, 40));
+      final d = a.copyWith(rect: const PixelRect(200, 130, 60, 40));
+      final [ia, ib, ic, id] = await seed([a, b, c, d]);
+      await open(tester);
+      await click(tester, at(tester, 90, 70));
+      await withKey(
+        tester,
+        LogicalKeyboardKey.shiftLeft,
+        () => click(tester, at(tester, 70, 150)),
+      );
+      expect(selection(tester), [ia, ic]);
+      await key(tester, LogicalKeyboardKey.bracketRight);
+      expect(doc().objects.map((o) => o.id), [ib, ia, id, ic]);
+      await key(tester, LogicalKeyboardKey.bracketRight);
+      expect(doc().objects.map((o) => o.id), [ib, id, ia, ic]);
+      await key(tester, LogicalKeyboardKey.bracketRight);
+      expect(doc().objects.map((o) => o.id), [ib, id, ia, ic]);
+      await pressCommand(tester, LogicalKeyboardKey.keyZ);
+      expect(doc().objects.map((o) => o.id), [ib, ia, id, ic]);
+      await key(tester, LogicalKeyboardKey.bracketLeft);
+      await key(tester, LogicalKeyboardKey.bracketLeft);
+      expect(doc().objects.map((o) => o.id), [ia, ic, ib, id]);
+    });
+
+    testWidgets('⌘A from a drawing tool arms Select; Esc clears, then closes', (
+      tester,
+    ) async {
+      final ids = await seed([a, b]);
+      await open(tester);
+      await key(tester, LogicalKeyboardKey.keyR);
+      await pressCommand(tester, LogicalKeyboardKey.keyA);
+      expect(chrome(tester).c.tool, EditorTool.select);
+      expect(selection(tester), ids);
+      await key(tester, LogicalKeyboardKey.escape);
+      expect(selection(tester), isEmpty);
+      expect(closed, 0);
+      await key(tester, LogicalKeyboardKey.escape);
+      expect(closed, 1);
     });
   });
 

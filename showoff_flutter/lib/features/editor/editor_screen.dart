@@ -63,6 +63,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       id: widget.id,
       styles: styles.of,
       onStyleDefault: styles.change,
+      frameOnlyInSelect: true,
     )..addListener(_changed);
     _events = ref.read(coreProvider).events.listen((event) {
       if (event is EditClosed &&
@@ -151,6 +152,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         LogicalKeyboardKey.keyZ when shift => _c.redo,
         LogicalKeyboardKey.keyZ => _c.undo,
         LogicalKeyboardKey.keyC => _c.copy,
+        LogicalKeyboardKey.keyA => () async => _c.selectAll(),
         LogicalKeyboardKey.keyS when shift => _saveAs,
         LogicalKeyboardKey.keyS => _c.save,
         LogicalKeyboardKey.keyR when shift => _c.revert,
@@ -205,7 +207,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     if (_c.dragging) return;
     if (_c.tool == EditorTool.crop) {
       _c.finishCrop();
-    } else if (_c.selected != null) {
+    } else if (_c.selection.isNotEmpty) {
       _c.select(null);
     } else if (_c.tool != EditorTool.select) {
       _c.setTool(EditorTool.select);
@@ -249,7 +251,13 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         (e.localPosition - _lastDownAt).distance < kDoubleTapSlop;
     _lastDown = now;
     _lastDownAt = e.localPosition;
-    unawaited(_c.pointerDown(e.localPosition, doubleClick: double));
+    unawaited(
+      _c.pointerDown(
+        e.localPosition,
+        doubleClick: double,
+        shift: HardwareKeyboard.instance.isShiftPressed,
+      ),
+    );
   }
 
   void _hover(PointerHoverEvent e) {
@@ -344,6 +352,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           onPointerMove: (e) => _c.pointerMove(
             e.localPosition,
             constrain: HardwareKeyboard.instance.isShiftPressed,
+            fromCenter: HardwareKeyboard.instance.isAltPressed,
           ),
           onPointerUp: (e) => unawaited(_c.pointerUp(e.localPosition)),
           onPointerCancel: (e) => unawaited(_c.pointerUp(e.localPosition)),
@@ -384,7 +393,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                         view: view,
                         objects: doc.objects,
                         stepNumbers: _c.state?.stepNumbers ?? const {},
-                        replaced: _c.draggedShape,
+                        changed: _c.draggedShapes,
                         drawing: _c.drawingShape,
                       ),
                     ),
@@ -464,7 +473,7 @@ class _RectClipper extends CustomClipper<Rect> {
   bool shouldReclip(_RectClipper old) => old.rect != rect;
 }
 
-/// The selection frame and its handles, and the crop frame.
+/// The selection frame and its handles, the marquee, and the crop frame.
 class EditorChromePainter extends CustomPainter {
   EditorChromePainter({
     required this.c,
@@ -472,6 +481,7 @@ class EditorChromePainter extends CustomPainter {
     required this.colors,
   }) : bounds = c.selectedBounds,
        handles = c.handles,
+       marquee = c.marquee,
        crop = c.tool == EditorTool.crop ? c.cropDraft : null,
        cropHandles = c.cropHandles;
 
@@ -480,6 +490,7 @@ class EditorChromePainter extends CustomPainter {
   final ShowOffColors colors;
   final PixelRect? bounds;
   final Map<Handle, PixelPoint> handles;
+  final PixelRect? marquee;
   final PixelRect? crop;
   final Map<Handle, PixelPoint> cropHandles;
 
@@ -518,6 +529,22 @@ class EditorChromePainter extends CustomPainter {
         _square(canvas, view.toView(p), accent);
       }
       return;
+    }
+    final m = marquee;
+    if (m != null) {
+      final r = view.rectToView(m);
+      canvas
+        ..drawRect(
+          r,
+          Paint()..color = accent.withValues(alpha: ShowOffCanvas.marqueeFill),
+        )
+        ..drawRect(
+          r.deflate(0.5),
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1
+            ..color = accent,
+        );
     }
     final b = bounds;
     if (b == null) return;
@@ -952,14 +979,19 @@ class EditorStyleBar extends StatelessWidget {
       final current = c.currentStyle;
       if (current == null) {
         body = Text(
-          c.tool == EditorTool.select
-              ? 'Click to select, drag to move. Arrows nudge (⇧ 10 px), '
-                    '⌫ deletes, [ and ] reorder, Return edits text.'
-              : '',
+          c.tool != EditorTool.select
+              ? ''
+              : c.selection.isNotEmpty
+              ? '${c.selection.length} selected. Drag to move, a handle '
+                    'to resize (⇧ keeps proportion, ⌥ from the centre). '
+                    '⌫ deletes, [ and ] reorder.'
+              : 'Click to select, ⇧-click to add, drag across to select '
+                    'several, ⌘A all. Arrows nudge (⇧ 10 px), ⌫ deletes, '
+                    '[ and ] reorder, Return edits text.',
           style: small,
         );
       } else {
-        body = _styleControls(context, current.$1, current.$2);
+        body = _styleControls(context, current);
       }
     }
     return Container(
@@ -974,8 +1006,8 @@ class EditorStyleBar extends StatelessWidget {
     );
   }
 
-  Widget _styleControls(BuildContext context, EditorTool tool, ToolStyle s) {
-    final controls = tool.controls;
+  Widget _styleControls(BuildContext context, EditorStyleSubject subject) {
+    final (:tool, style: s, :controls, :count) = subject;
     final colors = context.colors;
     Widget label(String text) => Padding(
       padding: const EdgeInsets.only(right: 6, left: 10),
@@ -991,7 +1023,9 @@ class EditorStyleBar extends StatelessWidget {
     return Row(
       children: [
         Text(
-          c.selected != null
+          count > 1
+              ? '$count selected'
+              : count == 1
               ? 'Selected ${tool.label.toLowerCase()}'
               : tool.label,
           style: const TextStyle(

@@ -10,6 +10,7 @@
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:material_ui/material_ui.dart';
 import 'package:showoff_core_api/showoff_core_api.dart';
 
@@ -25,6 +26,7 @@ class FallbackPainter extends CustomPainter {
     required this.objects,
     required this.stepNumbers,
     this.replaced,
+    this.changed = const {},
     this.drawing,
   });
 
@@ -39,6 +41,9 @@ class FallbackPainter extends CustomPainter {
 
   /// An object a drag is changing, as it looks now.
   final (int, AnnotShape)? replaced;
+
+  /// The objects a drag is changing, as they look now (with [replaced]).
+  final Map<int, AnnotShape> changed;
 
   /// An object being drawn that the core has not named yet.
   final AnnotShape? drawing;
@@ -55,7 +60,10 @@ class FallbackPainter extends CustomPainter {
       for (final o in objects)
         (
           o.id,
-          replaced != null && replaced!.$1 == o.id ? replaced!.$2 : o.shape,
+          changed[o.id] ??
+              (replaced != null && replaced!.$1 == o.id
+                  ? replaced!.$2
+                  : o.shape),
         ),
       if (drawing != null) (-1, drawing!),
     ];
@@ -319,5 +327,6 @@ class FallbackPainter extends CustomPainter {
       old.view.area != view.area ||
       !identical(old.objects, objects) ||
       old.replaced != replaced ||
+      !mapEquals(old.changed, changed) ||
       old.drawing != drawing;
 }

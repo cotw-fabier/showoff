@@ -6,6 +6,7 @@ import 'package:flutter/widgets.dart';
 import 'package:showoff_core_api/showoff_core_api.dart';
 
 import 'editor_tools.dart';
+import 'selection_geometry.dart';
 
 /// A handle of the selection frame or the crop frame. [dx] and [dy] say
 /// which edges it moves: -1 the left (top), 1 the right (bottom), 0 none.
@@ -85,33 +86,64 @@ class TextEdit {
   };
 }
 
-/// An object being drawn, moved or resized, as this window sees it before
-/// the core's reply: the handles follow this, not the last reply.
+/// An object being drawn, or the selection being moved or resized, as this
+/// window sees it before the core's reply: the handles follow this, not the
+/// last reply.
 class _Drag {
   _Drag({
     required this.kind,
     required this.start,
-    this.id,
-    this.shape0,
-    this.bounds0,
+    this.rect0,
     this.handle,
+    this.additive = false,
   });
 
   final _DragKind kind;
   final PixelPoint start;
-  int? id;
-  final AnnotShape? shape0;
-  final PixelRect? bounds0;
+
+  /// The crop frame when the drag began.
+  final PixelRect? rect0;
   final Handle? handle;
 
-  AnnotShape? shape;
-  PixelRect? bounds;
+  /// A marquee that adds to the selection (Shift).
+  final bool additive;
+
+  // Drawing: the new object, once the core has named it.
+  int? id;
+  AnnotShape? drawn;
+  PixelRect? drawnBounds;
+
+  // Moving and resizing: every selected object, before and now.
+  var shapes0 = <int, AnnotShape>{};
+  var bounds0 = <int, PixelRect>{};
+  final shapes = <int, AnnotShape>{};
+  final bounds = <int, PixelRect>{};
+
+  /// The group's frame when the drag began, and now (a group resize).
+  PixelRect? frame0;
+  PixelRect? frame;
+
+  /// What was under the pointer when it went down, if asked already.
+  List<int>? hits;
+
+  /// The pointer now (a marquee).
+  PixelPoint? at;
+
   bool moved = false;
   bool sent = false;
   final points = <PixelPoint>[];
 }
 
-enum _DragKind { draw, move, resize, crop, cropMove, cropResize, pending }
+enum _DragKind {
+  draw,
+  move,
+  resize,
+  marquee,
+  crop,
+  cropMove,
+  cropResize,
+  pending,
+}
 
 /// How the picture is placed in the canvas: [scale] view points per image
 /// pixel, and the view position of the displayed area's top-left corner.
@@ -147,6 +179,16 @@ class EditorView {
   );
 }
 
+/// What the style bar shows: [tool]'s look in [style], with [controls]
+/// (fewer than the tool's own when several kinds are selected), for
+/// [count] selected objects (0: the armed tool itself).
+typedef EditorStyleSubject = ({
+  EditorTool tool,
+  ToolStyle style,
+  Set<StyleControl> controls,
+  int count,
+});
+
 /// What a click on a selection's handle or body would do.
 typedef _Grab = ({Handle? handle, bool body});
 
@@ -160,7 +202,16 @@ class EditorController extends ChangeNotifier {
     required this.styles,
     required this.onStyleDefault,
     this.devicePixelRatio = 2,
+    this.frameOnlyInSelect = false,
   });
+
+  /// Whether the selection frame belongs to Select alone (the still
+  /// editor): a drawing tool shows no frame and leaves what it drew
+  /// unselected, and arming Select picks the drawing up. Off, what is drawn
+  /// is selected under the drawing tool, frame and all (the presenter, the
+  /// stage and the video editor, whose timeline and inspector follow the
+  /// selection).
+  final bool frameOnlyInSelect;
 
   /// The core.
   final CoreApi core;
@@ -198,8 +249,33 @@ class EditorController extends ChangeNotifier {
   /// The armed tool.
   EditorTool tool = EditorTool.select;
 
-  /// The selected object.
-  int? selected;
+  final _selection = <int>[];
+
+  /// The selected objects, in the order they were selected. With
+  /// [frameOnlyInSelect], empty under a drawing tool: the frame and its
+  /// handles belong to Select.
+  List<int> get selection => List.unmodifiable(_selection);
+
+  /// The first selected object, or null with nothing selected. Setting it
+  /// selects only that object (or nothing).
+  int? get selected => _selection.firstOrNull;
+
+  set selected(int? id) {
+    _selection.clear();
+    if (id != null) _selection.add(id);
+  }
+
+  /// The selected object when exactly one is.
+  int? get single => _selection.length == 1 ? _selection.single : null;
+
+  // What Select picks up again when it is armed: the object drawn last
+  // under a drawing tool, or else the selection it had.
+  int? _lastDrawn;
+  var _stash = <int>[];
+
+  // Where the last click landed; a click on the same spot goes one object
+  // deeper.
+  PixelPoint? _lastClick;
 
   /// The text being typed.
   TextEdit? textEdit;
@@ -224,8 +300,8 @@ class EditorController extends ChangeNotifier {
   int _gesture = 0;
   _Drag? _drag;
 
-  // A drag's commands: the newest is sent on the next frame.
-  EditCommand Function(int? id)? _pending;
+  // A drag's commands: the newest are sent on the next frame.
+  List<EditCommand> Function(int? id)? _pending;
   bool _addInFlight = false;
   bool _frameAsked = false;
   final _outstanding = <Future<void>>{};
@@ -313,9 +389,7 @@ class EditorController extends ChangeNotifier {
     if (s.isFull) {
       final cropChanged = state?.document?.crop != s.document!.crop;
       state = s;
-      if (selected != null && s.document!.object(selected!) == null) {
-        selected = null;
-      }
+      _selection.removeWhere((id) => s.document!.object(id) == null);
       if (cropChanged) _cropChanged();
     }
   }
@@ -364,24 +438,86 @@ class EditorController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Sends [commands] as one undo step: one command as it is, several as
+  /// one gesture of the core's history.
+  Future<void> _sendAll(List<EditCommand> commands) async {
+    if (commands.isEmpty) return;
+    if (commands.length == 1) {
+      await send(commands.single);
+      return;
+    }
+    final s = state;
+    if (s == null || _closed) return;
+    final gesture = ++_gesture;
+    try {
+      for (final command in commands) {
+        _apply(
+          await _serial(
+            () => core.editApply(s.session, command, gesture: gesture),
+          ),
+        );
+      }
+    } on Object catch (e) {
+      _failed(e);
+    }
+    try {
+      _apply(await _serial(() => core.editEndGesture(s.session)));
+    } on Object catch (e) {
+      _failed(e);
+    }
+    notifyListeners();
+  }
+
   // Tools.
 
-  /// Arms [tool].
+  /// Arms [tool]. Leaving Select puts the selection away (a drawing tool
+  /// shows no frame); coming back selects what was drawn last, or else
+  /// what was selected before.
   void setTool(EditorTool tool) {
     if (textEdit != null) return;
-    final leavingCrop = this.tool == EditorTool.crop && tool != EditorTool.crop;
+    final was = this.tool;
+    final leavingCrop = was == EditorTool.crop && tool != EditorTool.crop;
     this.tool = tool;
+    if (!frameOnlyInSelect) {
+      // The selection stays as it is.
+    } else if (was == EditorTool.select && tool != EditorTool.select) {
+      _stash = List.of(_selection);
+      _selection.clear();
+      _lastDrawn = null;
+    } else if (was != EditorTool.select && tool == EditorTool.select) {
+      final d = document;
+      final last = _lastDrawn;
+      _selection.clear();
+      if (last != null && d?.object(last) != null) {
+        _selection.add(last);
+      } else if (d != null) {
+        _selection.addAll(_stash.where((id) => d.object(id) != null));
+      }
+      _stash = [];
+      _lastDrawn = null;
+    }
+    _lastClick = null;
     if (leavingCrop) {
       cropDraft = null;
       // The area on show goes back from the whole image to the output.
       _cropChanged();
     }
     if (tool == EditorTool.crop) {
-      selected = null;
+      _selection.clear();
       cropDraft = document?.outputRect;
       _cropChanged();
     }
     notifyListeners();
+  }
+
+  /// Remembers [id] as just made: selected under Select, otherwise picked
+  /// up when Select is armed.
+  void _made(int id) {
+    if (tool == EditorTool.select || !frameOnlyInSelect) {
+      selected = id;
+    } else {
+      _lastDrawn = id;
+    }
   }
 
   // The view.
@@ -493,44 +629,97 @@ class EditorController extends ChangeNotifier {
 
   // Selection and its frame.
 
-  /// The selected object's shape as this window sees it now.
-  AnnotShape? get selectedShape {
+  /// [id]'s shape as this window sees it now (a drag's, before the reply).
+  AnnotShape? shapeOf(int id) {
     final d = _drag;
-    if (d != null && d.id == selected && d.shape != null) return d.shape;
-    final id = selected;
-    return id == null ? null : document?.object(id)?.shape;
+    if (d != null) {
+      final dragged = d.shapes[id];
+      if (dragged != null) return dragged;
+      if (d.kind == _DragKind.draw && d.id == id && d.drawn != null) {
+        return d.drawn;
+      }
+    }
+    return document?.object(id)?.shape;
   }
 
-  /// The selected object's frame, base-image pixels.
-  PixelRect? get selectedBounds {
+  /// [id]'s frame as this window sees it now, base-image pixels.
+  PixelRect? boundsOf(int id) {
     final d = _drag;
-    if (d != null && d.id == selected && d.bounds != null) return d.bounds;
-    final id = selected;
-    return id == null
-        ? null
-        : state?.bounds?[id] ?? selectedShape?.estimatedBounds();
+    if (d != null) {
+      final dragged = d.bounds[id];
+      if (dragged != null) return dragged;
+      if (d.kind == _DragKind.draw && d.id == id && d.drawnBounds != null) {
+        return d.drawnBounds;
+      }
+    }
+    return state?.bounds?[id] ?? shapeOf(id)?.estimatedBounds();
+  }
+
+  /// The selected object's shape, when exactly one is selected.
+  AnnotShape? get selectedShape {
+    final id = single;
+    return id == null ? null : shapeOf(id);
+  }
+
+  /// The selection's frame, base-image pixels: one object's bounds, or the
+  /// union of several. Null under any tool but Select.
+  PixelRect? get selectedBounds {
+    if (_selection.isEmpty) return null;
+    if (frameOnlyInSelect && tool != EditorTool.select) return null;
+    final d = _drag;
+    if (d != null && d.kind == _DragKind.resize && d.frame != null) {
+      return d.frame;
+    }
+    PixelRect? frame;
+    for (final id in _selection) {
+      final b = boundsOf(id);
+      if (b != null) frame = frame == null ? b : frame.union(b);
+    }
+    return frame;
+  }
+
+  /// The marquee being dragged, base-image pixels.
+  PixelRect? get marquee {
+    final d = _drag;
+    if (d == null || d.kind != _DragKind.marquee || !d.moved) return null;
+    final at = d.at;
+    return at == null ? null : PixelRect.fromPoints(d.start, at);
   }
 
   /// The object being drawn before the core has named it, for the fallback
   /// picture.
   AnnotShape? get drawingShape {
     final d = _drag;
-    return d != null && d.kind == _DragKind.draw ? d.shape : null;
+    return d != null && d.kind == _DragKind.draw ? d.drawn : null;
   }
 
-  /// The object a drag is changing and how it looks now, for the fallback
+  /// The objects a drag is changing and how they look now, for the fallback
   /// picture.
-  (int, AnnotShape)? get draggedShape {
+  Map<int, AnnotShape> get draggedShapes {
     final d = _drag;
-    if (d == null || d.id == null || d.shape == null) return null;
-    return (d.id!, d.shape!);
+    if (d == null) return const {};
+    if (d.kind == _DragKind.draw) {
+      final id = d.id, shape = d.drawn;
+      return id == null || shape == null ? const {} : {id: shape};
+    }
+    return Map.unmodifiable(d.shapes);
   }
 
-  /// The handles of the selection, base-image pixels.
+  /// The first of [draggedShapes], for a window that shows one.
+  (int, AnnotShape)? get draggedShape {
+    final first = draggedShapes.entries.firstOrNull;
+    return first == null ? null : (first.key, first.value);
+  }
+
+  /// The handles of the selection, base-image pixels. Several objects
+  /// share the eight box handles of their frame; endpoints and a callout's
+  /// tip are a single object's.
   Map<Handle, PixelPoint> get handles {
-    final shape = selectedShape;
     final b = selectedBounds;
-    if (shape == null || b == null || textEdit != null) return const {};
+    if (b == null || textEdit != null) return const {};
+    if (_selection.length > 1) return _boxHandles(b);
+    final shape = selectedShape;
+    if (shape == null) return const {};
     switch (shape) {
       case ArrowShape(:final from, :final to) ||
           LineShape(:final from, :final to):
@@ -563,34 +752,78 @@ class EditorController extends ChangeNotifier {
       h: PixelPoint(r.x + r.w * (h.dx + 1) / 2, r.y + r.h * (h.dy + 1) / 2),
   };
 
-  /// Selects [id] (or nothing).
+  /// Selects only [id] (or nothing).
   void select(int? id) {
     selected = id;
     notifyListeners();
   }
 
-  /// The style the style bar shows, and the tool it belongs to.
-  (EditorTool, ToolStyle)? get currentStyle {
-    final shape = selectedShape;
-    if (shape != null) {
-      final tool = EditorTool.forKind(shape.kind);
-      if (tool == null) return null;
-      return (tool, ToolStyle.of(shape, styles(tool)));
-    }
-    if (tool.controls.isEmpty) return null;
-    return (tool, styles(tool));
+  /// Adds [id] to the selection, or takes it out (Shift-click).
+  void toggle(int id) {
+    if (!_selection.remove(id)) _selection.add(id);
+    notifyListeners();
   }
 
-  /// Applies [change] to the selection, and makes it its tool's default
-  /// (or the armed tool's, with nothing selected).
+  /// ⌘A: arms Select and selects every object.
+  void selectAll() {
+    final d = document;
+    if (d == null || textEdit != null || _drag != null) return;
+    if (tool != EditorTool.select) setTool(EditorTool.select);
+    _selection
+      ..clear()
+      ..addAll(d.objects.map((o) => o.id));
+    notifyListeners();
+  }
+
+  /// The style bar's subject: the selection's (the controls every selected
+  /// kind has, in the first one's style) or the armed tool's.
+  EditorStyleSubject? get currentStyle {
+    if (_selection.isNotEmpty) {
+      EditorTool? first;
+      ToolStyle? style;
+      Set<StyleControl>? controls;
+      for (final id in _selection) {
+        final shape = shapeOf(id);
+        final t = shape == null ? null : EditorTool.forKind(shape.kind);
+        if (t == null) return null;
+        if (first == null) {
+          first = t;
+          style = ToolStyle.of(shape!, styles(t));
+          controls = t.controls;
+        } else {
+          controls = controls!.intersection(t.controls);
+        }
+      }
+      if (first == null) return null;
+      return (
+        tool: first,
+        style: style!,
+        controls: controls!,
+        count: _selection.length,
+      );
+    }
+    if (tool.controls.isEmpty) return null;
+    return (tool: tool, style: styles(tool), controls: tool.controls, count: 0);
+  }
+
+  /// Applies [change] to every selected object as one undo step, and makes
+  /// it their tools' default (or the armed tool's, with nothing selected).
   Future<void> changeStyle(StyleChange change) async {
-    final shape = selectedShape;
-    final id = selected;
-    if (shape != null && id != null) {
-      final tool = EditorTool.forKind(shape.kind);
-      if (tool != null) onStyleDefault(tool, change);
-      final next = restyle(shape, change);
-      if (next != shape) await send(EditCommand.update(id, next));
+    if (_selection.isNotEmpty) {
+      final commands = <EditCommand>[];
+      final tools = <EditorTool>{};
+      for (final id in List.of(_selection)) {
+        final shape = shapeOf(id);
+        if (shape == null) continue;
+        final t = EditorTool.forKind(shape.kind);
+        if (t != null) tools.add(t);
+        final next = restyle(shape, change);
+        if (next != shape) commands.add(EditCommand.update(id, next));
+      }
+      for (final t in tools) {
+        onStyleDefault(t, change);
+      }
+      await _sendAll(commands);
     } else if (tool.controls.isNotEmpty) {
       onStyleDefault(tool, change);
     }
@@ -600,28 +833,65 @@ class EditorController extends ChangeNotifier {
   // Keyboard actions.
 
   /// Moves the selection by ([dx], [dy]) pixels.
-  Future<void> nudge(double dx, double dy) async {
-    final id = selected;
-    if (id == null) return;
-    await send(EditCommand.move(id, dx, dy));
-  }
+  Future<void> nudge(double dx, double dy) =>
+      _sendAll([for (final id in _selection) EditCommand.move(id, dx, dy)]);
 
   /// Deletes the selection.
   Future<void> deleteSelected() async {
-    final id = selected;
-    if (id == null) return;
-    selected = null;
-    await send(EditCommand.remove(id));
+    final ids = List.of(_selection);
+    if (ids.isEmpty) return;
+    _selection.clear();
+    await _sendAll([for (final id in ids) EditCommand.remove(id)]);
   }
 
   /// Moves the selection one place back (-1) or forward (1) in paint order.
+  /// Selected objects keep their order among themselves; one that is
+  /// already at the end, or blocked by another selected one, stays.
   Future<void> reorder(int direction) async {
-    final id = selected;
     final d = document;
-    if (id == null || d == null) return;
-    final index = d.indexOf(id) + direction;
-    if (index < 0 || index >= d.objects.length) return;
-    await send(EditCommand.reorder(id, index));
+    if (_selection.isEmpty || d == null) return;
+    final chosen = _selection.toSet();
+    final order = [for (final o in d.objects) o.id];
+    final target = List.of(order);
+    void swap(int i, int j) {
+      final t = target[i];
+      target[i] = target[j];
+      target[j] = t;
+    }
+
+    if (direction > 0) {
+      for (var i = target.length - 2; i >= 0; i--) {
+        if (chosen.contains(target[i]) && !chosen.contains(target[i + 1])) {
+          swap(i, i + 1);
+        }
+      }
+    } else {
+      for (var i = 1; i < target.length; i++) {
+        if (chosen.contains(target[i]) && !chosen.contains(target[i - 1])) {
+          swap(i, i - 1);
+        }
+      }
+    }
+    // Move the selected objects to their places, front first going forward
+    // and back first going back; then whatever is still out of place.
+    final commands = <EditCommand>[];
+    final now = List.of(order);
+    void place(int id, int index) {
+      if (now[index] == id) return;
+      now
+        ..remove(id)
+        ..insert(index, id);
+      commands.add(EditCommand.reorder(id, index));
+    }
+
+    final moving = order.where(chosen.contains).toList();
+    for (final id in direction > 0 ? moving.reversed : moving) {
+      place(id, target.indexOf(id));
+    }
+    for (var k = 0; k < target.length; k++) {
+      place(target[k], k);
+    }
+    await _sendAll(commands);
   }
 
   /// ⌘Z.
@@ -688,9 +958,12 @@ class EditorController extends ChangeNotifier {
 
   /// Opens the inline field on the selected text or callout.
   void editSelectedText() {
-    final id = selected;
-    final shape = selectedShape;
-    if (id == null || (shape is! TextShape && shape is! CalloutShape)) return;
+    final id = single;
+    if (id != null) _editText(id, selectedShape);
+  }
+
+  void _editText(int id, AnnotShape? shape) {
+    if (shape is! TextShape && shape is! CalloutShape) return;
     textEdit = TextEdit(id: id, shape: shape!);
     notifyListeners();
   }
@@ -699,7 +972,6 @@ class EditorController extends ChangeNotifier {
   void startNewText(PixelPoint at) {
     final shape = shapeFor(EditorTool.text, at, at, styles(EditorTool.text));
     if (shape == null) return;
-    selected = null;
     textEdit = TextEdit(shape: shape);
     notifyListeners();
   }
@@ -717,12 +989,15 @@ class EditorController extends ChangeNotifier {
     if (id == null) {
       if (text.trim().isEmpty || shape is! TextShape) return;
       final reply = await send(EditCommand.add(shape.copyWith(text: text)));
-      if (reply?.touched != null) select(reply!.touched);
+      if (reply?.touched != null) {
+        _made(reply!.touched!);
+        notifyListeners();
+      }
       return;
     }
     switch (shape) {
       case TextShape() when text.trim().isEmpty:
-        selected = null;
+        _selection.remove(id);
         await send(EditCommand.remove(id));
       case TextShape():
         await send(EditCommand.update(id, shape.copyWith(text: text)));
@@ -764,14 +1039,20 @@ class EditorController extends ChangeNotifier {
     return null;
   }
 
-  /// A pointer went down at [viewPoint].
-  Future<void> pointerDown(Offset viewPoint, {bool doubleClick = false}) async {
+  /// A pointer went down at [viewPoint]. With Select, [shift] adds to the
+  /// selection: a click toggles an object, a drag adds what its marquee
+  /// touches.
+  Future<void> pointerDown(
+    Offset viewPoint, {
+    bool doubleClick = false,
+    bool shift = false,
+  }) async {
     if (!ready || textEdit != null) return;
     final p = view.toImage(viewPoint);
     switch (tool) {
       case EditorTool.select:
         final grab = _grabAt(viewPoint);
-        if (doubleClick && grab.body) {
+        if (doubleClick && grab.body && !shift) {
           final shape = selectedShape;
           if (shape is TextShape || shape is CalloutShape) {
             editSelectedText();
@@ -780,36 +1061,13 @@ class EditorController extends ChangeNotifier {
         }
         if (grab.handle != null) {
           _beginEdit(_DragKind.resize, p, handle: grab.handle);
+        } else if (shift) {
+          _drag = _Drag(kind: _DragKind.marquee, start: p, additive: true);
         } else if (grab.body) {
+          // A drag moves the selection; a click is decided on release.
           _beginEdit(_DragKind.move, p);
         } else {
-          // What is under the pointer is the core's to say.
-          final drag = _drag = _Drag(kind: _DragKind.pending, start: p);
-          final s = state!;
-          List<int> ids;
-          try {
-            ids = await _serial(() => core.editHitTest(s.session, p));
-          } on Object catch (e) {
-            _failed(e);
-            ids = const [];
-          }
-          if (_drag != drag) {
-            // Released already: it was a click.
-            selected = ids.firstOrNull;
-            notifyListeners();
-            if (doubleClick) editSelectedText();
-            return;
-          }
-          selected = ids.firstOrNull;
-          if (selected == null) {
-            _drag = null;
-          } else {
-            _beginEdit(_DragKind.move, p);
-            final last = drag.points.lastOrNull;
-            if (last != null) pointerMove(view.toView(last));
-          }
-          notifyListeners();
-          if (doubleClick) editSelectedText();
+          await _pressOutside(p, doubleClick);
         }
       case EditorTool.crop:
         final c = cropDraft ?? area;
@@ -818,40 +1076,130 @@ class EditorController extends ChangeNotifier {
           _drag = _Drag(
             kind: _DragKind.cropResize,
             start: p,
-            bounds0: c,
+            rect0: c,
             handle: handle,
           );
         } else if (c.contains(p) && c != document!.base.rect) {
-          _drag = _Drag(kind: _DragKind.cropMove, start: p, bounds0: c);
+          _drag = _Drag(kind: _DragKind.cropMove, start: p, rect0: c);
         } else {
-          _drag = _Drag(kind: _DragKind.crop, start: p, bounds0: c);
+          _drag = _Drag(kind: _DragKind.crop, start: p, rect0: c);
         }
       case EditorTool.text:
         _drag = _Drag(kind: _DragKind.pending, start: p);
       case _:
-        selected = null;
+        _selection.clear();
         _drag = _Drag(kind: _DragKind.draw, start: p);
         notifyListeners();
     }
   }
 
-  void _beginEdit(_DragKind kind, PixelPoint p, {Handle? handle}) {
-    final id = selected;
-    final shape = selectedShape;
-    final bounds = selectedBounds;
-    if (id == null || shape == null || bounds == null) return;
-    _drag = _Drag(
-      kind: kind,
-      start: p,
-      id: id,
-      shape0: shape,
-      bounds0: bounds,
-      handle: handle,
-    );
+  /// Select, pressed outside the selection: what is under the pointer is
+  /// the core's to say. An object is selected and a drag moves it; nothing
+  /// starts a marquee.
+  Future<void> _pressOutside(PixelPoint p, bool doubleClick) async {
+    final drag = _drag = _Drag(kind: _DragKind.pending, start: p);
+    final ids = await _hitTest(p);
+    if (_drag != drag) {
+      // Released already.
+      final last = drag.points.lastOrNull;
+      if (drag.moved && ids.isEmpty && last != null) {
+        _marqueeSelect(PixelRect.fromPoints(p, last), additive: false);
+      } else {
+        _clicked(p, ids);
+      }
+      notifyListeners();
+      if (doubleClick) editSelectedText();
+      return;
+    }
+    if (ids.isEmpty) {
+      _selection.clear();
+      final m = _drag = _Drag(kind: _DragKind.marquee, start: p)
+        ..moved = drag.moved;
+      m.at = drag.points.lastOrNull;
+    } else {
+      selected = ids.first;
+      _beginEdit(_DragKind.move, p);
+      _drag?.hits = ids;
+      final last = drag.points.lastOrNull;
+      if (last != null) pointerMove(view.toView(last));
+    }
+    notifyListeners();
+    if (doubleClick) editSelectedText();
   }
 
-  /// The pointer moved to [viewPoint]. [constrain] is Shift.
-  void pointerMove(Offset viewPoint, {bool constrain = false}) {
+  Future<List<int>> _hitTest(PixelPoint p) async {
+    final s = state;
+    if (s == null) return const [];
+    try {
+      return await _serial(() => core.editHitTest(s.session, p));
+    } on Object catch (e) {
+      _failed(e);
+      return const [];
+    }
+  }
+
+  /// A click at [p] over [ids] (topmost first): selects the top one, or,
+  /// clicking again on the same spot over the one selected, the next one
+  /// down (and round again), so a covered object can be reached.
+  void _clicked(PixelPoint p, List<int> ids) {
+    final current = single;
+    final last = _lastClick;
+    final v = view;
+    final again =
+        last != null && (v.toView(last) - v.toView(p)).distance < _dragSlop;
+    if (ids.isEmpty) {
+      _selection.clear();
+    } else if (again && current != null && ids.contains(current)) {
+      selected = ids[(ids.indexOf(current) + 1) % ids.length];
+    } else {
+      selected = ids.first;
+    }
+    _lastClick = p;
+  }
+
+  /// Selects what [rect] touches, in paint order; [additive] keeps the
+  /// selection there was.
+  void _marqueeSelect(PixelRect rect, {required bool additive}) {
+    final d = document;
+    if (d == null) return;
+    if (!additive) _selection.clear();
+    for (final o in d.objects) {
+      final b = boundsOf(o.id);
+      if (b != null && touches(b, rect) && !_selection.contains(o.id)) {
+        _selection.add(o.id);
+      }
+    }
+    _lastClick = null;
+  }
+
+  void _beginEdit(_DragKind kind, PixelPoint p, {Handle? handle}) {
+    final shapes0 = <int, AnnotShape>{};
+    final bounds0 = <int, PixelRect>{};
+    for (final id in _selection) {
+      final shape = shapeOf(id), bounds = boundsOf(id);
+      if (shape == null || bounds == null) continue;
+      shapes0[id] = shape;
+      bounds0[id] = bounds;
+    }
+    if (shapes0.isEmpty) return;
+    PixelRect? frame;
+    for (final b in bounds0.values) {
+      frame = frame == null ? b : frame.union(b);
+    }
+    _drag = _Drag(kind: kind, start: p, handle: handle)
+      ..shapes0 = shapes0
+      ..bounds0 = bounds0
+      ..frame0 = frame;
+  }
+
+  /// The pointer moved to [viewPoint]. [constrain] is Shift: square boxes,
+  /// 45-degree lines, a resize that keeps proportion. [fromCenter] is
+  /// Option: a resize about the frame's centre.
+  void pointerMove(
+    Offset viewPoint, {
+    bool constrain = false,
+    bool fromCenter = false,
+  }) {
     final d = _drag;
     if (d == null) return;
     final v = view;
@@ -867,14 +1215,34 @@ class EditorController extends ChangeNotifier {
           ..add(p);
       case _DragKind.draw:
         _draw(d, p, constrain);
+      case _DragKind.marquee:
+        d.at = p;
+        notifyListeners();
       case _DragKind.move:
         final dx = p.x - d.start.x, dy = p.y - d.start.y;
-        d.shape = d.shape0!.translate(dx, dy);
-        d.bounds = d.bounds0!.translate(dx, dy);
-        _queueUpdate(d);
+        for (final MapEntry(key: id, value: shape) in d.shapes0.entries) {
+          d.shapes[id] = shape.translate(dx, dy);
+          d.bounds[id] = d.bounds0[id]!.translate(dx, dy);
+        }
+        _queueUpdates(d);
       case _DragKind.resize:
-        _resize(d, p);
-        _queueUpdate(d);
+        if (d.shapes0.length == 1) {
+          final MapEntry(key: id, value: shape0) = d.shapes0.entries.single;
+          final (shape, bounds) = _resize(
+            shape0,
+            d.bounds0[id]!,
+            d.handle!,
+            d.start,
+            p,
+            keepRatio: constrain,
+            fromCenter: fromCenter,
+          );
+          d.shapes[id] = shape;
+          d.bounds[id] = bounds;
+        } else {
+          _resizeGroup(d, p, keepRatio: constrain, fromCenter: fromCenter);
+        }
+        _queueUpdates(d);
       case _DragKind.crop:
         cropDraft = PixelRect.fromPoints(
           d.start,
@@ -882,13 +1250,13 @@ class EditorController extends ChangeNotifier {
         ).intersect(document!.base.rect);
         notifyListeners();
       case _DragKind.cropMove:
-        final b = d.bounds0!, base = document!.base.rect;
+        final b = d.rect0!, base = document!.base.rect;
         final dx = (p.x - d.start.x).clamp(-b.x, base.right - b.right);
         final dy = (p.y - d.start.y).clamp(-b.y, base.bottom - b.bottom);
         cropDraft = b.translate(dx.toDouble(), dy.toDouble());
         notifyListeners();
       case _DragKind.cropResize:
-        final b = d.bounds0!, h = d.handle!;
+        final b = d.rect0!, h = d.handle!;
         final dx = p.x - d.start.x, dy = p.y - d.start.y;
         cropDraft = PixelRect.fromEdges(
           b.x + (h.dx < 0 ? dx : 0),
@@ -915,35 +1283,42 @@ class EditorController extends ChangeNotifier {
       shape = shapeFor(tool, d.start, p, style, constrain: constrain);
     }
     if (shape == null) return;
-    d.shape = shape;
-    d.bounds = shape.estimatedBounds();
+    d.drawn = shape;
+    d.drawnBounds = shape.estimatedBounds();
     _queue(
-      (id) =>
-          id == null ? EditCommand.add(shape!) : EditCommand.update(id, shape!),
+      (id) => [
+        id == null ? EditCommand.add(shape!) : EditCommand.update(id, shape!),
+      ],
     );
     notifyListeners();
   }
 
-  void _resize(_Drag d, PixelPoint p) {
-    final shape0 = d.shape0!, b0 = d.bounds0!, h = d.handle!;
-    final dx = p.x - d.start.x, dy = p.y - d.start.y;
+  /// One object's handle dragged from [start] to [p]: its new shape and
+  /// frame.
+  (AnnotShape, PixelRect) _resize(
+    AnnotShape shape0,
+    PixelRect b0,
+    Handle h,
+    PixelPoint start,
+    PixelPoint p, {
+    bool keepRatio = false,
+    bool fromCenter = false,
+  }) {
+    final dx = p.x - start.x, dy = p.y - start.y;
     switch (shape0) {
       case ArrowShape():
-        d.shape = h == Handle.from
+        final s = h == Handle.from
             ? shape0.copyWith(from: p)
             : shape0.copyWith(to: p);
-        d.bounds = d.shape!.estimatedBounds();
-        return;
+        return (s, s.estimatedBounds());
       case LineShape():
-        d.shape = h == Handle.from
+        final s = h == Handle.from
             ? shape0.copyWith(from: p)
             : shape0.copyWith(to: p);
-        d.bounds = d.shape!.estimatedBounds();
-        return;
+        return (s, s.estimatedBounds());
       case CalloutShape() when h == Handle.tip:
-        d.shape = shape0.copyWith(tip: p);
-        d.bounds = d.shape!.estimatedBounds();
-        return;
+        final s = shape0.copyWith(tip: p);
+        return (s, s.estimatedBounds());
       case TextShape():
         final pad = shape0.background == null
             ? 0.0
@@ -951,48 +1326,96 @@ class EditorController extends ChangeNotifier {
         final left = b0.x + (h.dx < 0 ? dx : 0);
         final right = b0.right + (h.dx > 0 ? dx : 0);
         final width = math.max(shape0.fontSize, right - left - 2 * pad);
-        d.shape = shape0.copyWith(
-          origin: PixelPoint(
-            h.dx < 0 ? right - width - pad : shape0.origin.x,
-            shape0.origin.y,
+        return (
+          shape0.copyWith(
+            origin: PixelPoint(
+              h.dx < 0 ? right - width - pad : shape0.origin.x,
+              shape0.origin.y,
+            ),
+            width: width,
           ),
-          width: width,
+          PixelRect(
+            h.dx < 0 ? right - width - 2 * pad : b0.x,
+            b0.y,
+            width + 2 * pad,
+            b0.h,
+          ),
         );
-        d.bounds = PixelRect(
-          h.dx < 0 ? right - width - 2 * pad : b0.x,
-          b0.y,
-          width + 2 * pad,
-          b0.h,
-        );
-        return;
       default:
         final box = shape0.box;
-        if (box == null) return;
-        final dl = h.dx < 0 ? dx : 0.0, dr = h.dx > 0 ? dx : 0.0;
-        final dt = h.dy < 0 ? dy : 0.0, db = h.dy > 0 ? dy : 0.0;
+        if (box == null) return (shape0, b0);
         final n = box.normalized();
-        d.shape = shape0.withBox(
-          PixelRect.fromEdges(n.x + dl, n.y + dt, n.right + dr, n.bottom + db),
+        final e = resizeEdges(
+          n,
+          h,
+          dx,
+          dy,
+          keepRatio: keepRatio,
+          fromCenter: fromCenter,
         );
-        d.bounds = shape0 is CalloutShape
-            ? d.shape!.estimatedBounds()
-            : PixelRect.fromEdges(
-                b0.x + dl,
-                b0.y + dt,
-                b0.right + dr,
-                b0.bottom + db,
-              );
+        final s = shape0.withBox(PixelRect.fromEdges(e.l, e.t, e.r, e.b));
+        return (
+          s,
+          shape0 is CalloutShape
+              ? s.estimatedBounds()
+              : PixelRect.fromEdges(
+                  b0.x + e.l - n.x,
+                  b0.y + e.t - n.y,
+                  b0.right + e.r - n.right,
+                  b0.bottom + e.b - n.bottom,
+                ),
+        );
     }
   }
 
-  void _queueUpdate(_Drag d) {
-    final shape = d.shape!;
-    final id = d.id!;
-    _queue((_) => EditCommand.update(id, shape));
+  /// Several objects: the group's frame follows the handle and every
+  /// object scales with it, about the opposite handle (or the centre).
+  void _resizeGroup(
+    _Drag d,
+    PixelPoint p, {
+    required bool keepRatio,
+    required bool fromCenter,
+  }) {
+    final frame0 = d.frame0!;
+    final edges = resizeEdges(
+      frame0,
+      d.handle!,
+      p.x - d.start.x,
+      p.y - d.start.y,
+      keepRatio: keepRatio,
+      fromCenter: fromCenter,
+    );
+    final map = FrameMap(frame0, edges);
+    d.frame = PixelRect.fromEdges(edges.l, edges.t, edges.r, edges.b);
+    for (final MapEntry(key: id, value: shape0) in d.shapes0.entries) {
+      final b0 = d.bounds0[id]!;
+      final shape = scaleShape(shape0, b0, map);
+      d.shapes[id] = shape;
+      d.bounds[id] = switch (shape0) {
+        // A text keeps its size; its frame moves with it.
+        TextShape() => b0.translate(
+          (shape as TextShape).origin.x - shape0.origin.x,
+          shape.origin.y - shape0.origin.y,
+        ),
+        StepShape() || LaserShape() || UnknownShape() => b0.translate(
+          map.rect(b0).center.x - b0.center.x,
+          map.rect(b0).center.y - b0.center.y,
+        ),
+        _ => map.rect(b0),
+      };
+    }
+  }
+
+  void _queueUpdates(_Drag d) {
+    final commands = [
+      for (final MapEntry(key: id, value: shape) in d.shapes.entries)
+        EditCommand.update(id, shape),
+    ];
+    _queue((_) => commands);
     notifyListeners();
   }
 
-  void _queue(EditCommand Function(int? id) make) {
+  void _queue(List<EditCommand> Function(int? id) make) {
     final d = _drag;
     if (d != null && !d.sent) {
       d.sent = true;
@@ -1012,17 +1435,22 @@ class EditorController extends ChangeNotifier {
     SchedulerBinding.instance.scheduleFrame();
   }
 
-  /// Sends the newest pending command of the drag. Calls are not held back
-  /// for replies (the core draws the latest state once and answers every
-  /// call it covered), except that nothing follows an `add` until its
-  /// reply has named the new object.
+  /// Sends the newest pending commands of the drag, one gesture. Calls are
+  /// not held back for replies (the core draws the latest state once and
+  /// answers every call it covered), except that nothing follows an `add`
+  /// until its reply has named the new object.
   void _sendPending() {
     final make = _pending;
     final s = state;
     final d = _drag;
     if (make == null || s == null || _closed || _addInFlight) return;
     _pending = null;
-    final command = make(d?.id);
+    for (final command in make(d?.id)) {
+      _sendOne(s, command, d);
+    }
+  }
+
+  void _sendOne(EditState s, EditCommand command, _Drag? d) {
     final isAdd = command is AddCommand;
     if (isAdd) _addInFlight = true;
     final gesture = _gesture;
@@ -1040,7 +1468,9 @@ class EditorController extends ChangeNotifier {
             _apply(r);
             if (isAdd && d != null && r.touched != null) {
               d.id = r.touched;
-              if (identical(_drag, d)) selected = d.id;
+              // Without [frameOnlyInSelect] the drawing is selected as it
+              // is drawn.
+              if (!frameOnlyInSelect && identical(_drag, d)) selected = d.id;
             }
           },
           onError: (Object e) {
@@ -1069,6 +1499,24 @@ class EditorController extends ChangeNotifier {
         _drag = null;
         if (tool == EditorTool.text && !d.moved) await _textClick(p);
         return;
+      case _DragKind.marquee:
+        _drag = null;
+        if (d.moved) {
+          _marqueeSelect(
+            PixelRect.fromPoints(d.start, p),
+            additive: d.additive,
+          );
+        } else if (d.additive) {
+          final top = (await _hitTest(p)).firstOrNull;
+          if (top != null) {
+            if (!_selection.remove(top)) _selection.add(top);
+          }
+          _lastClick = null;
+        } else {
+          _lastClick = p;
+        }
+        notifyListeners();
+        return;
       case _DragKind.crop || _DragKind.cropMove || _DragKind.cropResize:
         _drag = null;
         await _commitCrop();
@@ -1077,7 +1525,15 @@ class EditorController extends ChangeNotifier {
         _drag = null;
         await _click(p);
         return;
-      case _DragKind.move || _DragKind.resize when !d.moved:
+      case _DragKind.move when !d.moved:
+        _drag = null;
+        notifyListeners();
+        if (tool == EditorTool.select) {
+          _clicked(p, d.hits ?? await _hitTest(p));
+          notifyListeners();
+        }
+        return;
+      case _DragKind.resize when !d.moved:
         _drag = null;
         notifyListeners();
         return;
@@ -1103,12 +1559,15 @@ class EditorController extends ChangeNotifier {
     }
     if (identical(_drag, d)) _drag = null;
     if (d.kind == _DragKind.draw && d.id != null) {
-      selected = d.id;
+      // With [frameOnlyInSelect] not selected: the frame would cover what
+      // is being drawn. Select picks it up.
+      _made(d.id!);
       if (tool == EditorTool.callout) {
         final shape = document?.object(d.id!)?.shape;
         if (shape is CalloutShape) textEdit = TextEdit(id: d.id, shape: shape);
       }
     }
+    _lastClick = null;
     notifyListeners();
   }
 
@@ -1118,7 +1577,10 @@ class EditorController extends ChangeNotifier {
       case EditorTool.step:
         final shape = shapeFor(EditorTool.step, p, p, style)!;
         final reply = await send(EditCommand.add(shape));
-        if (reply?.touched != null) select(reply!.touched);
+        if (reply?.touched != null) {
+          _made(reply!.touched!);
+          notifyListeners();
+        }
       case EditorTool.callout:
         final box = PixelRect(p.x, p.y, 240, 90);
         final shape = CalloutShape(
@@ -1133,7 +1595,7 @@ class EditorController extends ChangeNotifier {
         final reply = await send(EditCommand.add(shape));
         final id = reply?.touched;
         if (id != null) {
-          selected = id;
+          _made(id);
           textEdit = TextEdit(id: id, shape: shape);
           notifyListeners();
         }
@@ -1143,19 +1605,11 @@ class EditorController extends ChangeNotifier {
   }
 
   Future<void> _textClick(PixelPoint p) async {
-    final s = state;
-    if (s == null) return;
-    try {
-      final ids = await _serial(() => core.editHitTest(s.session, p));
-      final top = ids.isEmpty ? null : document?.object(ids.first);
-      if (top != null &&
-          (top.shape is TextShape || top.shape is CalloutShape)) {
-        selected = top.id;
-        editSelectedText();
-        return;
-      }
-    } on Object catch (e) {
-      _failed(e);
+    final ids = await _hitTest(p);
+    final top = ids.isEmpty ? null : document?.object(ids.first);
+    if (top != null && (top.shape is TextShape || top.shape is CalloutShape)) {
+      _editText(top.id, top.shape);
+      return;
     }
     startNewText(p);
   }

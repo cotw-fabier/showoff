@@ -162,6 +162,10 @@ abstract final class ShowOffCanvas {
   /// A crop frame and the fill of a handle.
   static const handle = ShowOffPalette.white;
 
+  /// The opacity of the accent filling a selection marquee (its outline is
+  /// the accent itself).
+  static const marqueeFill = 0.10;
+
   /// The stand-in for a blur or pixelate effect where the core cannot draw
   /// it, and its hatching.
   static const effect = Color(0x99808080);
